@@ -3550,13 +3550,22 @@ window.__ModuleLoader__.load({
             else loadRef.current()
           })
           .catch(reason => {
-            const isStale = reason && (reason.status === 409 || /409/.test(String(reason.message || '')))
+            const status = reason && reason.status
+            const isStale = status === 409 || /409/.test(String(reason.message || ''))
+            const isGone = status === 404
             const text = isStale ? t('dock.stale') : errText(reason, t('errorPrefix'))
             notifyDone(text, 'error')
             setNote(text)
             // 409（标记已被后续回撤取代 / 已恢复）时这一行已经失效：重拉列表把它摘掉，
             // 否则用户会对着一个点了就报错的死按钮继续点。
-            emitChanged()
+            // 0.36.2（ui-errors P3-1）：404 = 会话日志已不存在（被外部删除/移走）。
+            // 与 409 同分支摘行，并直接隐藏 dock —— 否则留下一个点了就报错的死行。
+            if (isStale || isGone) emitChanged()
+            if (isGone) {
+              setMarkers([])
+              setShadowCount(0)
+              setOpen(false)
+            }
           })
           .finally(() => setRestoring(null))
       }

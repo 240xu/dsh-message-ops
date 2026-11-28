@@ -241,3 +241,11 @@ empty-replay-recovery），并保留 ui-live3 的真机 6/6 PASS 记录（0.35.0
 | --- | --- |
 | 0.36.0 | `message_ops` 工具 `upToSeq` 透传（此前声明未用，模型只能整段恢复）；`applyRestore` 标记 @deprecated（运行时用 applyScriptLive） |
 | 0.36.1 | HTTP 路由契约测试：405/415/400/404、no-store/nosniff、GET 回收站零副作用 |
+
+### 11.10 0.36.2 · 真机错误态/交互审计（ui-errors）
+
+11 项全部 PASS（回撤/恢复/面板/回收站/删除 500、编辑双路径、Esc 分层/焦点/Tab 环、
+双击防护、跨标签删除、console 0 未捕获异常）。唯一 P3 修复：
+
+- dock Restore 遇 404（会话日志已不存在）原先只在 dock 内报错并留下死行；
+  现在与 409 同分支摘行并隐藏 dock（toast 保留错误）。
