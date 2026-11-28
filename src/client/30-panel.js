@@ -145,9 +145,8 @@
         loadMessages(false)
       }, [open, sid, loadMessages])
 
-      useEffect(() => {
-        if (!open || tab !== 'messages') return
-        const scheduleRunningRecheck = useCallback(() => {
+      // 409 之后的有限重查（1s/3s/8s）：loadMessages 会把 running 同步回权威值
+      const scheduleRunningRecheck = useCallback(() => {
         for (const ms of [1000, 3000, 8000]) {
           const timer = setTimeout(() => {
             loadMessages(true).catch(() => {})
@@ -156,7 +155,9 @@
         }
       }, [loadMessages])
 
-      const q = query.trim()
+      useEffect(() => {
+        if (!open || tab !== 'messages') return
+        const q = query.trim()
         if (!q) {
           setHits(null)
           setSearching(false)

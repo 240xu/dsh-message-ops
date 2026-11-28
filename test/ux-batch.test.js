@@ -90,3 +90,37 @@ test('分隔线：第一个插件按钮打 data-mops-first（:first-of-type 永�
   assert.match(src, /data-mops-first/, '必须有标记')
   assert.doesNotMatch(src, /\.mopsUserRevert:first-of-type/, '旧选择器实测 0 命中')
 })
+
+/** 取出每个 useEffect(...) 的实参文本（按括号配平），用于查「effect 里调 hook」。 */
+function effectBodies(source) {
+  const out = []
+  let i = 0
+  while ((i = source.indexOf('useEffect(', i)) >= 0) {
+    const open = source.indexOf('(', i + 9)
+    if (open < 0) break
+    let depth = 0
+    let j = open
+    for (; j < source.length; j++) {
+      if (source[j] === '(') depth++
+      else if (source[j] === ')') {
+        depth--
+        if (depth === 0) break
+      }
+    }
+    out.push(source.slice(open, j + 1))
+    i = j + 1
+  }
+  return out
+}
+
+test('面板/组件：useEffect 里不得调用 hook（真机曾因此整块 shell.overlay 崩溃 #321）', () => {
+  const bodies = effectBodies(src)
+  assert.ok(bodies.length > 8, '解析到的 useEffect 太少，检查提取器')
+  for (const body of bodies) {
+    assert.doesNotMatch(
+      body,
+      /\buse(Callback|Effect|Ref|State|Memo|LayoutEffect)\(/,
+      'effect 内出现 hook 调用（React #321「Invalid hook call」）：' + body.replace(/\s+/g, ' ').slice(0, 140),
+    )
+  }
+})

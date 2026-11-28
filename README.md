@@ -1828,3 +1828,17 @@ catch 里。成功路径的第二个 postamble 被引擎拒（或 flush 抛错�
 
 验证：**502 tests / 498 pass / 4 skip / 0 fail**；真机复验 toast 出现且不挡输入框、贴条头部键盘
 可达、`data-mops-first` 生效、分叉全文、Esc 语义。
+
+### 0.31.1 · 修复 0.31.0 引入的面板崩溃（hooks 顺序）
+
+0.31.0 给面板加「409 后有限重查」时，`useCallback` 被插到了 `useEffect` 回调体内部 ——
+React 报 **#321 Invalid hook call**，宿主直接丢弃整个 `shell.overlay` 插槽，
+面板点了**完全打不开**（控制台可见 `slot entry crashed in 'shell.overlay'`）。
+单测全绿也发现不了（无 React 渲染），是靠真机控制台抓到的。
+
+修法：把 `scheduleRunningRecheck` 移到组件作用域（`loadMessages` 之后）。
+并发锁：`test/ux-batch.test.js` 新增「按括号配平提取每个 useEffect 实参，禁止其中出现
+use(Callback|Effect|Ref|State|Memo|LayoutEffect)」——这类错误以后在 `npm test` 就会红。
+
+验证：502 tests / 498 pass / 4 skip / 0 fail；真机复验面板可打开、tabs `role=tab`/`aria-selected`、
+搜索框 Enter 后焦点进入列表。
