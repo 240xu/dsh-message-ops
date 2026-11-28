@@ -328,63 +328,6 @@ function assertTrashId(trashId) {
   if (typeof trashId !== 'string' || !TRASH_ID_RE.test(trashId)) throw new OpsError('invalid trashId', 400)
 }
 
-// 0.34.0：官方 Unarchive 会调用 workspace/session-unarchiving；插件自己 restore 时
-// 需要放行（先 unarchive 再清 manifest），用这个集合区分「用户点官方 Unarchive」
-// 与「插件回收站恢复」。
-const allowedUnarchive = new Set()
-
-/** 会话是否仍躺在回收站（按 manifest 扫描；用于拦截官方 Unarchive）。 */
-export function findTrashBySession(sessionId) {
-  let names = []
-  try {
-    names = fs.readdirSync(trashRoot(), { withFileTypes: true })
-  } catch {
-    return null
-  }
-  const variants = sessionIdVariants(sessionId)
-  for (const name of names) {
-    if (!name.isDirectory() || !TRASH_ID_RE.test(name.name)) continue
-    let manifest
-    try {
-      manifest = readManifest(name.name)
-    } catch {
-      continue
-    }
-    if (variants.includes(manifest.sessionId)) {
-      return { trashId: name.name, state: manifest.state || 'trashed' }
-    }
-  }
-  return null
-}
-
-/**
- * 官方 Unarchive 前置闸：会话在回收站里时拒绝（用户应走插件 Restore）。
- * @param {string} sessionId 会话 id
- * @throws {OpsError} 409 = 已在回收站，必须先恢复或永久删除
- */
-export function assertUnarchiveAllowed(sessionId) {
-  // 0.35.4：宿主事件里的 id 拼写不一定等于 manifest 里的那一种（裸 uuid vs
-  // session-<uuid>）。允许集合与判断都按全变体归一，否则插件自己的 restore
-  // 会被自己的闸 409，随后 unarchive 被吞掉 → 侧栏永远不回来（真机 P1）。
-  if (isSessionId(sessionId) && sessionIdVariants(sessionId).some(v => allowedUnarchive.has(v))) return
-  const hit = isSessionId(sessionId) ? findTrashBySession(sessionId) : null
-  if (!hit) return
-  // 0.35.5：pending-move 表示**文件从未搬走**（live 删除只 archive）。此时官方
-  // Unarchive 是安全的：会话还在原路径、能正常打开。只有已搬进 trash 的条目
-  // 才必须拦（否则侧栏出现一条打不开的会话）。
-  if (hit.state === 'pending-move') return
-  throw new OpsError('session is in message-ops trash; use its Restore action instead of unarchive', 409)
-}
-
-/** 插件 restore 期间放行官方 unarchiving 事件（按全变体登记）。 */
-function markUnarchiveAllowed(sessionId) {
-  const variants = sessionIdVariants(sessionId)
-  for (const variant of variants) allowedUnarchive.add(variant)
-  return () => {
-    for (const variant of variants) allowedUnarchive.delete(variant)
-  }
-}
-
 function readManifest(trashId) {
   assertTrashId(trashId)
   const file = path.join(trashRoot(), trashId, 'manifest.json')
@@ -748,12 +691,7 @@ export async function restoreTrash(ctx, trashId) {
   // 0.33.11：live 会话删除只做了 archive（文件没搬）→ 恢复 = 取消 archive + 恢复 pin。
   if (manifest.state === 'pending-move') {
     if (registry) {
-      const release = markUnarchiveAllowed(manifest.sessionId)
-      try {
-        await unarchiveByVariant(registry, manifest.sessionId)
-      } finally {
-        release()
-      }
+      await unarchiveByVariant(registry, manifest.sessionId)
       if (manifest.pinned) {
         try {
           await registry.pinSession(manifest.archivedVariant || manifest.sessionId)
@@ -789,12 +727,7 @@ export async function restoreTrash(ctx, trashId) {
       // archive 模式：membership 未被剥掉，只需恢复投影行 + 取消归档（+ pin）。
       await restoreProjection(ctx, manifest.sessionId, manifest)
       if (registry) {
-        const release = markUnarchiveAllowed(manifest.sessionId)
-        try {
-          await unarchiveByVariant(registry, manifest.sessionId)
-        } finally {
-          release()
-        }
+        await unarchiveByVariant(registry, manifest.sessionId)
         if (manifest.pinned) {
           try {
             await registry.pinSession(manifest.archivedVariant || manifest.sessionId)

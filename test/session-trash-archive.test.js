@@ -18,8 +18,6 @@ const {
   restoreTrash,
   purgeTrash,
   trashRoot,
-  findTrashBySession,
-  assertUnarchiveAllowed,
 } = await import('../src/session-trash.js')
 
 const SID = 'session-55555555-6666-4777-8888-999999999999'
@@ -36,9 +34,8 @@ function setup(t, { live = false, archiveFails = false, unarchiveRejects = false
   const workspaces = { w1: { path: '/tmp/project', sessionIds: [SID] } }
   const global = { initialized: true, archivedSessionIds: [], pinnedSessionIds: [SID] }
   const calls = { archive: [], unarchive: [], pin: [], workspacePuts: 0, globalSets: 0 }
-  // 真机宿主的 unarchiveSession 只接受一种 id 拼写，并且会先触发
-  // workspace/session-unarchiving（= assertUnarchiveAllowed）。这里按真实语义模拟：
-  // 只有裸 uuid 可识别；插件自己的放行集合必须覆盖全变体（0.35.4 P1）。
+  // 真机宿主语义：unarchiveSession 对不在 archived 集合里的 id 是**静默 no-op**
+  // （不抛错、也不清集合）。0.35.5 起由 unarchiveByVariant 选对拼写并校验结果。
   const canonicalId = SID.replace(/^session-/, '')
   const registry = {
     async archiveSession(id) {
@@ -48,7 +45,6 @@ function setup(t, { live = false, archiveFails = false, unarchiveRejects = false
       global.pinnedSessionIds = global.pinnedSessionIds.filter(x => x !== id)
     },
     async unarchiveSession(id) {
-      assertUnarchiveAllowed(id)
       if (unarchiveRejects) throw new Error('injected unarchive failure')
       calls.unarchive.push(id)
       // 真实宿主：不在 archived 集合里的 id 是**静默 no-op**（不抛错）。
@@ -162,25 +158,6 @@ test('archive 模式下 restore：搬回文件 + 恢复投影 + unarchive + pin'
   assert.equal(global.archivedSessionIds.includes(SID), false, '取消归档必须真正生效')
   assert.deepEqual(calls.pin, [SID])
   assert.equal(fs.existsSync(path.join(trashRoot(), trashId)), false, 'manifest 清理')
-})
-
-
-test('pending-move（文件还在原处）允许官方 Unarchive，trashed 才拦', async (t) => {
-  const { ctx } = setup(t, { live: true })
-  await deleteSessionToTrash(ctx, SID, '会话标题')
-  assert.deepEqual(findTrashBySession(SID).state, 'pending-move')
-  assert.doesNotThrow(() => assertUnarchiveAllowed(SID), '文件未搬走 → 官方 Unarchive 安全')
-})
-
-test('官方 Unarchive 不得放出回收站里的会话（插件自己的 restore 放行）', async (t) => {
-  const { ctx } = setup(t)
-  const { trashId } = await deleteSessionToTrash(ctx, SID, '会话标题')
-  assert.deepEqual(findTrashBySession(SID), { trashId, state: 'trashed' })
-  assert.throws(() => assertUnarchiveAllowed(SID), e => e instanceof OpsError && e.status === 409)
-  // 插件自己的 restore 会临时放行 unarchive，随后清理 manifest
-  await restoreTrash(ctx, trashId)
-  assert.equal(findTrashBySession(SID), null)
-  assert.doesNotThrow(() => assertUnarchiveAllowed(SID))
 })
 
 

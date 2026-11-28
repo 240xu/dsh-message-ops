@@ -1890,21 +1890,11 @@ export function apply(ctx) {
     sessionAction('/api/message-ops/session/purge', (c, b) => purgeTrash(c, b.trashId))
   }
 
-  // 0.34.0（delete-seam）：官方 Unarchive 不能把回收站里的会话放出来 ——
-  // 文件可能已经移进 trash，unarchive 后侧栏会出现一条打不开的会话。
-  // `workspace/session-unarchiving` 是 parallel 事件，抛错即拒绝（archived 保持不变）。
-  try {
-    if (ctx && typeof ctx.on === 'function' && typeof ctx.effect === 'function') {
-      ctx.effect(() =>
-        ctx.on('workspace/session-unarchiving', request => {
-          const id = request && request.sessionId
-          if (typeof id === 'string') assertUnarchiveAllowed(id)
-        }),
-      )
-    }
-  } catch {
-    /* 老宿主没有该事件：跳过保护 */
-  }
+  // 0.35.6：**不得**在 `workspace/session-unarchiving` 上注册 listener。
+  // 真机 A/B 证明：只要注册（即使 listener 立即返回、不抛错），宿主的
+  // unarchive RPC 就报 `gateway/internal`（诊断版 listener 内日志从未执行）。
+  // 保护性拦截因此放弃；回收站恢复走插件自己的 Restore，宿主限制记录在
+  // docs/revert-restore-audit.md。
 
   const ws = ctx.get('webServer')
   if (ws !== undefined) registerHttp(ws, ctx)
