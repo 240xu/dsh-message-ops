@@ -201,3 +201,14 @@
 | live 派生 | `derivedAndLive`：live 有事件时用内存派生，否则退回文件缓存；WeakMap 按数组+长度失效 |
 | 基准 | 100k 事件 / 4.2MB：disk 770ms → live 286ms（冷进程首调）；131MB 日志避免全量解码 |
 | 测试 | 磁盘写坏仍能 /messages /search /text；append 自动刷新；无 sessions 退回文件路径 |
+
+### 11.6 0.35.2 · 对抗审计（ops-write-audit）
+
+| 缺陷 | 严重度 | 根因 | 修复 |
+| --- | --- | --- | --- |
+| 失败闭合用 finalStep | P1（日志损坏） | closeWindow 不知道实际打开的 step | 跟踪 `state.stepOpened`，按它闭合；未开 step 不补 step/end |
+| 未开窗口也闭合 | P2 | closeWindow 未判 windowOpened | 入口先判；turn/start 失败时零事件落盘 |
+| 空重放通知省略字段 | P2（永久 409） | buildRestoreNoticeEvent 空数组省略 → restoreProgress 判 legacy | 非 discard 恒写 `restoredSourceSeqs: []` |
+
+新增 4 个测试文件（parity-extended / failure-atomicity（宿主校验器）/ live-derived-parity /
+empty-replay-recovery），并保留 ui-live3 的真机 6/6 PASS 记录（0.35.0）。

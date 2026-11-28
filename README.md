@@ -1978,3 +1978,10 @@ use(Callback|Effect|Ref|State|Memo|LayoutEffect)」——这类错误以后在 `
   写路径落盘后的首屏不再对 131MB 日志做全量解压+解析。
 - 基准（100k 事件 / 4.2MB，冷进程）：disk 770ms → live 286ms；收益随单事件体积增长。
 - 磁盘文件损坏时 live 路径仍可服务（新增测试锁定「不读盘」）；无 sessions 服务时退回文件缓存。
+
+### 0.35.2 · 写路径缺陷修复（对抗审计）
+
+- 失败闭合按**实际打开的 step**（`state.stepOpened`）而不是脚本 finalStep；否则中途失败会写出
+  宿主拒绝的 `step/end`，整份日志不可加载。
+- 窗口未打开时不再写任何闭合事件。
+- 空重放通知非 discard 恒写 `restoredSourceSeqs: []`，避免 restoreProgress 判 legacy 后永久 409。
