@@ -60,7 +60,9 @@ function msg(type, seq, text, sourceKind, turn = 1) {
 }
 
 /** 造一个「轮起点是注入行」的会话：seq2 是 system-reminder 注入、seq3 是真回复。 */
+let lastDiskEvents = []
 function writeSession(events) {
+  lastDiskEvents = events
   const logPath = path.join(process.env.DSH_HOME, 'sessions', 'proj-prev', SID, 'session.v3.jsonl.zstd')
   fs.mkdirSync(path.dirname(logPath), { recursive: true })
   fs.writeFileSync(logPath, encodeSessionFile(header(), events))
@@ -70,8 +72,11 @@ function writeSession(events) {
 function ctxFor({ log = null } = {}) {
   const session = { id: SID, surface: { nodes: [0, 1, 2, 3] } }
   // log = 宿主内存事件日志（$B/dsh-session/lib/index.js:516 this.log）。
+  // 真实宿主的 log 是**完整历史**（0.35.0 起 opsList 直接用它派生；见
+  // live-derived 注释）。测试里的 log 参数仍表达「磁盘之后新增的事件」，
+  // 这里拼上刚写入磁盘的部分，模拟真实语义。
   // 传 null 模拟「会话不在内存里 / 读不到」→ 必须退回磁盘派生语义。
-  if (log) session.log = log
+  if (log) session.log = [...lastDiskEvents, ...log]
   const sessions = { get: () => session, list: () => [session] }
   const agents = { get: () => ({ status: 'idle' }) }
   return { sessions, agents, get: (n) => (n === 'sessions' ? sessions : n === 'agents' ? agents : undefined) }

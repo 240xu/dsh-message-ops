@@ -687,6 +687,20 @@ const derivedTexts = new WeakMap() // derived -> Map<seq, string>
 async function buildDerived(logPath) {
   // 大日志的逐帧解压走异步让出路径，避免阻塞 GUI 事件循环（评审 P1）。
   const { header, events } = await readSessionFileAsync(logPath)
+  return deriveFromEvents(header, events)
+}
+
+/**
+ * 纯函数：事件数组 → 文件派生结果（消息 / 遮蔽集 / marker 进度 / turn 边界）。
+ *
+ * 0.35.0：从 buildDerived 拆出，供 live 会话复用 —— 写路径落盘后文件已变化，
+ * 但宿主内存里的 `session.log` 是权威，直接派生可跳过 131MB 的 zstd 解压+JSON 解析
+ * （实测 20–40s → 秒级）。
+ * @param {object} header 会话头（live 可能缺字段，调用方补齐）
+ * @param {Array} events 事件数组
+ * @returns {{header:object, messages:Array, shadowed:Set<number>, turnEndSeq:number}} 派生结果
+ */
+function deriveFromEvents(header, events) {
   const messages = listMessages(events)
   const shadowed = computeShadowed(events)
   // 0.8.0 按轮步进：为每个回撤/删除标记附恢复进度与"待恢复轮"。
@@ -856,6 +870,48 @@ async function buildDerived(logPath) {
   return derived
 }
 
+// 0.35.0：live 会话的派生结果按「事件数组引用 + 长度」缓存。宿主 append 会让
+// 长度变化，自动重算；surface replace 也追加事件，因此长度是足够的失效信号。
+const liveDerivedCache = new WeakMap() // events -> { length, derived }
+
+/**
+ * 从宿主内存事件派生（不读盘）。
+ * @param {object} live 宿主会话
+ * @param {Array} events live 事件数组
+ * @param {string} sessionId 会话 id（header 缺 id 时兜底）
+ * @returns {object} 派生结果
+ */
+function deriveFromLive(live, events, sessionId) {
+  const cached = liveDerivedCache.get(events)
+  if (cached && cached.length === events.length) return cached.derived
+  const length = events.length
+  const liveHeader = (live && live.header) || {}
+  const header = {
+    ...liveHeader,
+    id: liveHeader.id || sessionId,
+    createdAt: typeof liveHeader.createdAt === 'number' ? liveHeader.createdAt : 0,
+  }
+  const derived = deriveFromEvents(header, events)
+  liveDerivedCache.set(events, { length, derived })
+  return derived
+}
+
+/**
+ * 取派生结果：live 有内存事件时优先（跳过读盘），否则走文件缓存。
+ * @param {object|undefined} ctx 插件上下文（无 sessions 服务时为 undefined）
+ * @param {string} sessionId 会话 id
+ * @param {string} logPath 日志路径
+ * @returns {Promise<{derived:object, live:object|null}>} 派生结果与 live 会话
+ */
+async function derivedAndLive(ctx, sessionId, logPath) {
+  const live = ctx ? resolveSession(ctx, sessionId) : null
+  const events = live ? sessionLogOf(live) : null
+  if (Array.isArray(events) && events.length > 0) {
+    return { derived: deriveFromLive(live, events, sessionId), live }
+  }
+  return { derived: await loadDerived(logPath), live }
+}
+
 /**
  * 取文件派生结果（带缓存）。见上方「文件派生缓存」注释块：stat 在读取**前**
  * 打，mtimeMs+size 不符即重算；同 key 的在途请求共享同一个 Promise。
@@ -887,7 +943,8 @@ async function opsList(targetCtx, sessionId, opts = {}) {
   const { logPath } = pickSessionDir(sessionId)
   // 文件派生段（读日志 → 消息 → 遮蔽集 → marker 进度 → turn 边界）走缓存：
   // key = logPath、失效看读前 stat 的 mtimeMs+size，见 loadDerived 注释。
-  const { header, messages: baseMessages, shadowed, turnEndSeq } = await loadDerived(logPath)
+  const { derived, live } = await derivedAndLive(targetCtx, sessionId, logPath)
+  const { header, messages: baseMessages, shadowed, turnEndSeq } = derived
   // 每请求**浅拷贝**一份再挂 per-request 字段：缓存对象永不被改写，
   // 并发请求之间零串扰（浅拷 3633 个小对象实测 0.56ms / 请求）。
   //
@@ -900,7 +957,6 @@ async function opsList(targetCtx, sessionId, opts = {}) {
   //   · 可选的微优化（已评估、不采纳）：把 `{...m}` 换成 `Object.assign({}, m)` 或
   //     预建模板 —— V8 上差异在噪声内（实测 0.5~0.6ms 区间抖动）。
   const messages = baseMessages.map(m => ({ ...m }))
-  const live = resolveSession(targetCtx, sessionId)
   // R2 根治：磁盘派生可能还停在落盘批窗之前，用 live.log 补算 committed。
   // 必须在 messages 浅拷贝之后（绝不改写 derivedCache 里的对象）。
   applyLiveCommitted(messages, live)
@@ -1036,7 +1092,7 @@ async function opsSearch(targetCtx, sessionId, query, opts = {}) {
   const limit = Number.isSafeInteger(opts && opts.limit) ? Math.max(1, Math.min(100, opts.limit)) : 50
   const { logPath } = pickSessionDir(sessionId)
   // 与 /messages 共用同一条缓存：命中时为 0 读盘、语料重建 2.0ms。
-  const corpus = searchCorpusOf(await loadDerived(logPath))
+  const corpus = searchCorpusOf((await derivedAndLive(targetCtx, sessionId, logPath)).derived)
   const needle = q.toLowerCase()
   const results = []
   let total = 0
@@ -1070,14 +1126,14 @@ async function opsSearch(targetCtx, sessionId, query, opts = {}) {
  * @returns {Promise<string>} 全文（未索引的行返回 '')
  * @throws {OpsError} 404 = 该 seq 在日志里不存在；400 = 参数非法
  */
-async function opsText(sessionId, seq) {
+async function opsText(sessionId, seq, targetCtx) {
   if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
   if (!Number.isSafeInteger(seq) || seq < 0) throw new OpsError('invalid seq', 400)
   // seq 0 在日志头里是结构事件区（permission/preset 等，实测恒非消息），
   // messageText 恒空串；引用按钮/编辑框不可能点它 —— 保持 404 而不是 200 {text:""}。
   if (seq === 0) throw new OpsError('no quotable message at seq 0', 404)
   const { logPath } = pickSessionDir(sessionId)
-  const derived = await loadDerived(logPath)
+  const derived = (await derivedAndLive(targetCtx, sessionId, logPath)).derived
   const texts = derivedTexts.get(derived)
   if (texts && texts.has(seq)) return texts.get(seq)
   // 冷分支：缓存里没有这条 seq。两种可能 ——
@@ -1652,7 +1708,7 @@ export function apply(ctx) {
               const url = new URL(req.url, 'http://localhost')
               const sessionId = url.searchParams.get('sessionId') || ''
               const seq = Number.parseInt(url.searchParams.get('seq') || '', 10)
-              return sendJson(res, 200, { ok: true, seq, text: await opsText(sessionId, seq) })
+              return sendJson(res, 200, { ok: true, seq, text: await opsText(sessionId, seq, targetCtx) })
             } catch (err) {
               return sendJson(res, err instanceof OpsError ? err.status : 500, {
                 ok: false,
