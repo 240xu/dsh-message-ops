@@ -90,6 +90,16 @@
       }, [])
 
       const sid = target && target.sessionId
+      // PA-1：409 会把 target.running 锁成 true；面板没有轮询 → 用户停掉会话后按钮仍全灰。
+      // overlay 槽不保证有 useSessions，故用有限次重查：1s/3s/8s 各拉一次 /messages，
+      // loadMessages 会把 running 同步回权威值（停下来了就自动解锁）。
+      const runningRecheckRef = useRef([])
+      useEffect(
+        () => () => {
+          for (const timer of runningRecheckRef.current) clearTimeout(timer)
+        },
+        [],
+      )
 
       const loadMessages = useCallback(
         async quiet => {
@@ -119,7 +129,7 @@
             setState('ready')
           } catch (reason) {
             if (requestId !== loadSeqRef.current) return
-            const message = errText(reason, t('panel.loadFail'))
+            const message = timeoutText(reason, t('panel.loadFail'))
             if (quiet) setError(message)
             else {
               setLoadError(message)
@@ -137,7 +147,16 @@
 
       useEffect(() => {
         if (!open || tab !== 'messages') return
-        const q = query.trim()
+        const scheduleRunningRecheck = useCallback(() => {
+        for (const ms of [1000, 3000, 8000]) {
+          const timer = setTimeout(() => {
+            loadMessages(true).catch(() => {})
+          }, ms)
+          runningRecheckRef.current.push(timer)
+        }
+      }, [loadMessages])
+
+      const q = query.trim()
         if (!q) {
           setHits(null)
           setSearching(false)
@@ -525,7 +544,7 @@
               notifyDone(t('panel.branchDone', { id: String(created || '') }))
               return
             }
-            const res = await fetch('/api/message-ops/' + mode, {
+            const res = await fetchWithTimeout('/api/message-ops/' + mode, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ sessionId: target.sessionId, seq: picked.seq }),
@@ -534,7 +553,10 @@
             if (sessionRef.current !== actionSid) return
             if (!r.ok) {
               // 409 → 面板立刻切「运行中」（组件语义，留在调用点）
-              if (r.status === 409) setTarget(prev => (prev ? { ...prev, running: true } : prev))
+              if (r.status === 409) {
+                setTarget(prev => (prev ? { ...prev, running: true } : prev))
+                scheduleRunningRecheck()
+              }
               throw opsError(r.status, r.data)
             }
             if (mode === 'revert') {
@@ -564,7 +586,7 @@
             }, 650)
           } catch (reason) {
             if (sessionRef.current !== actionSid) return
-            setError(errText(reason, t('errorPrefix')))
+            setError(timeoutText(reason, t('errorPrefix')))
           } finally {
             setBusy('')
           }
@@ -581,7 +603,7 @@
         setDeleteError(null)
         setDone('')
         try {
-          const res = await fetch('/api/message-ops/session/delete', {
+          const res = await fetchWithTimeout('/api/message-ops/session/delete', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ sessionId: target.sessionId, confirmTitle: confirmTitle }),
@@ -589,7 +611,10 @@
           const r = await readOpsJson(res)
           if (sessionRef.current !== actionSid) return
           if (!r.ok) {
-            if (r.status === 409) setTarget(prev => (prev ? { ...prev, running: true } : prev))
+            if (r.status === 409) {
+              setTarget(prev => (prev ? { ...prev, running: true } : prev))
+              scheduleRunningRecheck()
+            }
             throw opsError(r.status, r.data)
           }
           setConfirmDelete(false)
@@ -605,7 +630,7 @@
           }, 700)
         } catch (reason) {
           if (sessionRef.current !== actionSid) return
-          setDeleteError(errText(reason, t('errorPrefix')))
+          setDeleteError(timeoutText(reason, t('errorPrefix')))
         } finally {
           setBusy('')
         }
@@ -621,7 +646,7 @@
           setError(null)
           setDone('')
           try {
-            const res = await fetch('/api/message-ops/session/restore', {
+            const res = await fetchWithTimeout('/api/message-ops/session/restore', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ trashId }),
@@ -640,7 +665,7 @@
               }
             }, 700)
           } catch (reason) {
-            setError(errText(reason, t('errorPrefix')))
+            setError(timeoutText(reason, t('errorPrefix')))
           } finally {
             setBusy('')
           }
@@ -659,7 +684,7 @@
           setError(null)
           setDone('')
           try {
-            const res = await fetch('/api/message-ops/session/purge', {
+            const res = await fetchWithTimeout('/api/message-ops/session/purge', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ trashId }),
@@ -671,7 +696,7 @@
             setDone(t('panel.purged'))
             notifyDone(t('panel.purged'))
           } catch (reason) {
-            setError(errText(reason, t('errorPrefix')))
+            setError(timeoutText(reason, t('errorPrefix')))
           } finally {
             setBusy('')
           }
@@ -774,12 +799,14 @@
           ),
           React.createElement(
             'div',
-            { className: 'mopsTabs' },
+            { className: 'mopsTabs', role: 'tablist', 'aria-label': t('panel.messages') },
             React.createElement(
               'button',
               {
                 type: 'button',
                 className: 'mopsTab' + (tab === 'messages' ? ' on' : ''),
+                role: 'tab',
+                'aria-selected': tab === 'messages',
                 onClick: () => {
                   setTab('messages')
                   setConfirmDelete(false)
@@ -794,6 +821,8 @@
               {
                 type: 'button',
                 className: 'mopsTab' + (tab === 'trash' ? ' on' : ''),
+                role: 'tab',
+                'aria-selected': tab === 'trash',
                 onClick: () => {
                   setTab('trash')
                   setConfirmDelete(false)
@@ -804,7 +833,9 @@
               t('panel.trash') + (trash.length ? ' ' + trash.length : ''),
             ),
           ),
-          target.running && tab === 'messages' ? React.createElement('div', { className: 'mopsBanner warn' }, t('panel.running')) : null,
+          target.running && tab === 'messages' && !confirmAction
+            ? React.createElement('div', { className: 'mopsBanner warn' }, t('panel.running'))
+            : null,
           error ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, error) : null,
           done
             ? React.createElement(
@@ -840,6 +871,14 @@
                     value: query,
                     placeholder: t('panel.searchHint'),
                     'aria-label': t('panel.search'),
+                    // PA-3：Enter/↓ 直接进列表并选中第一条（不必 Tab 过全部 chips）
+                    onKeyDown: e => {
+                      if (e.key !== 'Enter' && e.key !== 'ArrowDown') return
+                      e.preventDefault()
+                      if (listRef.current) listRef.current.focus()
+                      const first = rows[0]
+                      if (first) pick(first)
+                    },
                     onChange: e => {
                       setQuery(e.target.value)
                       clearPick()
@@ -1043,6 +1082,9 @@
                                   seq: String(pickedLive.seq),
                                 }),
                               ),
+                              error
+                                ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, error)
+                                : null,
                               React.createElement(
                                 'div',
                                 { className: 'mopsImpact' },
@@ -1131,6 +1173,9 @@
                         { className: 'mopsImpact', id: 'mops-delete-impact' },
                         t('panel.deleteSessionImpact', { n: String(totalCount) }),
                       ),
+                      deleteBlockedReason
+                        ? React.createElement('div', { className: 'mopsBanner warn', role: 'status' }, deleteBlockedReason)
+                        : null,
                       target.running
                         ? React.createElement('div', { className: 'mopsBanner warn', role: 'status' }, t('panel.running'))
                         : null,

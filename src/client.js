@@ -273,6 +273,8 @@ window.__ModuleLoader__.load({
       'done.revertNoRefill': '已回滚，但原文未能放回输入框（会话可能尚未挂载）；可重试或从消息操作面板手动复制',
       errorPrefix: '操作失败：',
       'dock.title': '已回撤 {n} 条消息',
+      'dock.titleTurns': '已回撤 {n} 条记录',
+      'dock.stale': '这条回撤已被后续回撤取代，已从列表移除。',
       'dock.expand': '展开回撤列表',
       'dock.collapse': '折叠回撤列表',
       'dock.restore': '恢复',
@@ -311,7 +313,8 @@ window.__ModuleLoader__.load({
       // 告知内容一条没少：AI 看不到 / 原文仍在本地文件 / 可恢复。只是不再分两层说。
       'panel.revertConfirmBody':
         '将遮蔽 #{start}–#{end} 共 {n} 条消息（可见 {v} 条）。AI 将看不到它们，但原文仍保留在本地会话文件、可恢复。',
-      'panel.deleteConfirmTitle': '仅删除 #{seq}？',
+      'panel.deleteConfirmTitle': '仅遮蔽 #{seq}？',
+      'panel.timeout': '请求超时（结果未知，请刷新确认后再操作）。',
       'panel.deleteConfirmBody': '将遮蔽这 1 条消息，其他内容不动；日志仍保留，可恢复。',
       'panel.confirmRevert': '确认回滚',
       'panel.confirmDeleteOne': '确认遮蔽',
@@ -387,6 +390,8 @@ window.__ModuleLoader__.load({
         'Reverted, but the original text could not be put back in the composer (the view may not be mounted yet); retry or copy it manually from Message Ops',
       errorPrefix: 'Operation failed: ',
       'dock.title': '{n} rolled back messages',
+      'dock.titleTurns': '{n} revert records',
+      'dock.stale': 'This revert was superseded by a later one; removed from the list.',
       'dock.expand': 'Expand revert list',
       'dock.collapse': 'Collapse revert list',
       'dock.restore': 'Restore',
@@ -423,7 +428,8 @@ window.__ModuleLoader__.load({
       'panel.revertConfirmTitle': 'Revert to #{seq}?',
       'panel.revertConfirmBody':
         'Shadows {n} messages (#{start}–#{end}, {v} visible). The AI will no longer see them, but the original text stays in the local session file and can be restored.',
-      'panel.deleteConfirmTitle': 'Delete only #{seq}?',
+      'panel.deleteConfirmTitle': 'Hide only #{seq}?',
+      'panel.timeout': 'Request timed out (result unknown — refresh before retrying).',
       'panel.deleteConfirmBody': 'This shadows this one message; everything else stays. The log stays append-only and can be restored.',
       'panel.confirmRevert': 'Confirm revert',
       'panel.confirmDeleteOne': 'Confirm hide',
@@ -858,6 +864,16 @@ window.__ModuleLoader__.load({
       }, [])
 
       const sid = target && target.sessionId
+      // PA-1：409 会把 target.running 锁成 true；面板没有轮询 → 用户停掉会话后按钮仍全灰。
+      // overlay 槽不保证有 useSessions，故用有限次重查：1s/3s/8s 各拉一次 /messages，
+      // loadMessages 会把 running 同步回权威值（停下来了就自动解锁）。
+      const runningRecheckRef = useRef([])
+      useEffect(
+        () => () => {
+          for (const timer of runningRecheckRef.current) clearTimeout(timer)
+        },
+        [],
+      )
 
       const loadMessages = useCallback(
         async quiet => {
@@ -887,7 +903,7 @@ window.__ModuleLoader__.load({
             setState('ready')
           } catch (reason) {
             if (requestId !== loadSeqRef.current) return
-            const message = errText(reason, t('panel.loadFail'))
+            const message = timeoutText(reason, t('panel.loadFail'))
             if (quiet) setError(message)
             else {
               setLoadError(message)
@@ -905,7 +921,16 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (!open || tab !== 'messages') return
-        const q = query.trim()
+        const scheduleRunningRecheck = useCallback(() => {
+        for (const ms of [1000, 3000, 8000]) {
+          const timer = setTimeout(() => {
+            loadMessages(true).catch(() => {})
+          }, ms)
+          runningRecheckRef.current.push(timer)
+        }
+      }, [loadMessages])
+
+      const q = query.trim()
         if (!q) {
           setHits(null)
           setSearching(false)
@@ -1293,7 +1318,7 @@ window.__ModuleLoader__.load({
               notifyDone(t('panel.branchDone', { id: String(created || '') }))
               return
             }
-            const res = await fetch('/api/message-ops/' + mode, {
+            const res = await fetchWithTimeout('/api/message-ops/' + mode, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ sessionId: target.sessionId, seq: picked.seq }),
@@ -1302,7 +1327,10 @@ window.__ModuleLoader__.load({
             if (sessionRef.current !== actionSid) return
             if (!r.ok) {
               // 409 → 面板立刻切「运行中」（组件语义，留在调用点）
-              if (r.status === 409) setTarget(prev => (prev ? { ...prev, running: true } : prev))
+              if (r.status === 409) {
+                setTarget(prev => (prev ? { ...prev, running: true } : prev))
+                scheduleRunningRecheck()
+              }
               throw opsError(r.status, r.data)
             }
             if (mode === 'revert') {
@@ -1332,7 +1360,7 @@ window.__ModuleLoader__.load({
             }, 650)
           } catch (reason) {
             if (sessionRef.current !== actionSid) return
-            setError(errText(reason, t('errorPrefix')))
+            setError(timeoutText(reason, t('errorPrefix')))
           } finally {
             setBusy('')
           }
@@ -1349,7 +1377,7 @@ window.__ModuleLoader__.load({
         setDeleteError(null)
         setDone('')
         try {
-          const res = await fetch('/api/message-ops/session/delete', {
+          const res = await fetchWithTimeout('/api/message-ops/session/delete', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ sessionId: target.sessionId, confirmTitle: confirmTitle }),
@@ -1357,7 +1385,10 @@ window.__ModuleLoader__.load({
           const r = await readOpsJson(res)
           if (sessionRef.current !== actionSid) return
           if (!r.ok) {
-            if (r.status === 409) setTarget(prev => (prev ? { ...prev, running: true } : prev))
+            if (r.status === 409) {
+              setTarget(prev => (prev ? { ...prev, running: true } : prev))
+              scheduleRunningRecheck()
+            }
             throw opsError(r.status, r.data)
           }
           setConfirmDelete(false)
@@ -1373,7 +1404,7 @@ window.__ModuleLoader__.load({
           }, 700)
         } catch (reason) {
           if (sessionRef.current !== actionSid) return
-          setDeleteError(errText(reason, t('errorPrefix')))
+          setDeleteError(timeoutText(reason, t('errorPrefix')))
         } finally {
           setBusy('')
         }
@@ -1389,7 +1420,7 @@ window.__ModuleLoader__.load({
           setError(null)
           setDone('')
           try {
-            const res = await fetch('/api/message-ops/session/restore', {
+            const res = await fetchWithTimeout('/api/message-ops/session/restore', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ trashId }),
@@ -1408,7 +1439,7 @@ window.__ModuleLoader__.load({
               }
             }, 700)
           } catch (reason) {
-            setError(errText(reason, t('errorPrefix')))
+            setError(timeoutText(reason, t('errorPrefix')))
           } finally {
             setBusy('')
           }
@@ -1427,7 +1458,7 @@ window.__ModuleLoader__.load({
           setError(null)
           setDone('')
           try {
-            const res = await fetch('/api/message-ops/session/purge', {
+            const res = await fetchWithTimeout('/api/message-ops/session/purge', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ trashId }),
@@ -1439,7 +1470,7 @@ window.__ModuleLoader__.load({
             setDone(t('panel.purged'))
             notifyDone(t('panel.purged'))
           } catch (reason) {
-            setError(errText(reason, t('errorPrefix')))
+            setError(timeoutText(reason, t('errorPrefix')))
           } finally {
             setBusy('')
           }
@@ -1542,12 +1573,14 @@ window.__ModuleLoader__.load({
           ),
           React.createElement(
             'div',
-            { className: 'mopsTabs' },
+            { className: 'mopsTabs', role: 'tablist', 'aria-label': t('panel.messages') },
             React.createElement(
               'button',
               {
                 type: 'button',
                 className: 'mopsTab' + (tab === 'messages' ? ' on' : ''),
+                role: 'tab',
+                'aria-selected': tab === 'messages',
                 onClick: () => {
                   setTab('messages')
                   setConfirmDelete(false)
@@ -1562,6 +1595,8 @@ window.__ModuleLoader__.load({
               {
                 type: 'button',
                 className: 'mopsTab' + (tab === 'trash' ? ' on' : ''),
+                role: 'tab',
+                'aria-selected': tab === 'trash',
                 onClick: () => {
                   setTab('trash')
                   setConfirmDelete(false)
@@ -1572,7 +1607,9 @@ window.__ModuleLoader__.load({
               t('panel.trash') + (trash.length ? ' ' + trash.length : ''),
             ),
           ),
-          target.running && tab === 'messages' ? React.createElement('div', { className: 'mopsBanner warn' }, t('panel.running')) : null,
+          target.running && tab === 'messages' && !confirmAction
+            ? React.createElement('div', { className: 'mopsBanner warn' }, t('panel.running'))
+            : null,
           error ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, error) : null,
           done
             ? React.createElement(
@@ -1608,6 +1645,14 @@ window.__ModuleLoader__.load({
                     value: query,
                     placeholder: t('panel.searchHint'),
                     'aria-label': t('panel.search'),
+                    // PA-3：Enter/↓ 直接进列表并选中第一条（不必 Tab 过全部 chips）
+                    onKeyDown: e => {
+                      if (e.key !== 'Enter' && e.key !== 'ArrowDown') return
+                      e.preventDefault()
+                      if (listRef.current) listRef.current.focus()
+                      const first = rows[0]
+                      if (first) pick(first)
+                    },
                     onChange: e => {
                       setQuery(e.target.value)
                       clearPick()
@@ -1811,6 +1856,9 @@ window.__ModuleLoader__.load({
                                   seq: String(pickedLive.seq),
                                 }),
                               ),
+                              error
+                                ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, error)
+                                : null,
                               React.createElement(
                                 'div',
                                 { className: 'mopsImpact' },
@@ -1899,6 +1947,9 @@ window.__ModuleLoader__.load({
                         { className: 'mopsImpact', id: 'mops-delete-impact' },
                         t('panel.deleteSessionImpact', { n: String(totalCount) }),
                       ),
+                      deleteBlockedReason
+                        ? React.createElement('div', { className: 'mopsBanner warn', role: 'status' }, deleteBlockedReason)
+                        : null,
                       target.running
                         ? React.createElement('div', { className: 'mopsBanner warn', role: 'status' }, t('panel.running'))
                         : null,
@@ -2320,6 +2371,17 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** 周期刷新编辑区的运行态（scan 每帧调用；编辑器没开时是空操作）。 */
+    function paintInlineEdit() {
+      if (inlineEdit && typeof inlineEdit.paint === 'function') {
+        try {
+          inlineEdit.paint()
+        } catch (e) {
+          console.warn('[message-ops] inline editor paint failed:', e)
+        }
+      }
+    }
+
     /** 回撤已成功但发送被拒：文本放回该会话草稿（并更新活着的编辑器）。 */
     function stageDraft(rawSid, text) {
       try {
@@ -2436,6 +2498,8 @@ window.__ModuleLoader__.load({
         sendBtn.disabled = saving || running || ta.value.trim() === ''
         sendBtn.textContent = saving ? __t('edit.sending') : __t('edit.send')
         sendBtn.title = running ? __t('edit.running') : __t('edit.shortcut')
+        // 运行中不能只靠 tooltip：把原因写进可见的说明行（D-3 文案保留）
+        hint.textContent = running ? __t('edit.replaceHint') + ' · ' + __t('edit.running') : __t('edit.replaceHint')
       }
       const fail = msg => {
         status.textContent = msg
@@ -2495,12 +2559,14 @@ window.__ModuleLoader__.load({
         clearFail()
         paint()
       })
-      ta.addEventListener('keydown', e => {
+      // IE-2：Esc 挂在整块上 —— 焦点 Tab 到按钮后仍然有效；Enter 只在输入框里提交
+      wrap.addEventListener('keydown', e => {
         if (e.key === 'Escape') {
           e.preventDefault()
           if (!saving) closeInlineEdit()
           return
         }
+        if (e.target !== ta) return
         if (e.key !== 'Enter' || e.shiftKey) return
         // IME 组词中的 Enter 是选词，不是提交（keyCode 229 是旧引擎的组词信号）
         if (e.isComposing || e.keyCode === 229) return
@@ -2508,7 +2574,7 @@ window.__ModuleLoader__.load({
         submit()
       })
 
-      inlineEdit = { seq: seq, rawSid: rawSid, el: wrap, block: block, ta: ta, btn: btn || null, focused: false, sel: null }
+      inlineEdit = { seq: seq, rawSid: rawSid, el: wrap, block: block, ta: ta, btn: btn || null, focused: false, sel: null, paint: paint, original: ta.value }
       ta.addEventListener('focus', () => {
         if (inlineEdit && inlineEdit.ta === ta) inlineEdit.focused = true
       })
@@ -2541,6 +2607,10 @@ window.__ModuleLoader__.load({
       if (!inlineEdit) return
       // 只有「确实切到了另一个会话」才关；当前会话未知（测试/宿主尚未挂载）时不猜。
       if (__currentSessionId && inlineEdit.rawSid !== __currentSessionId) {
+        // IE-13：切会话时编辑区会被摘掉。改过的文本必须落回**原会话**草稿，
+        // 否则用户打了一半的字凭空消失（原先 detach 分支不保存）。
+        const text = inlineEdit.ta ? inlineEdit.ta.value : ''
+        if (text && text !== inlineEdit.original) stageDraft(inlineEdit.rawSid, text)
         closeInlineEdit('detach')
         return
       }
@@ -2712,6 +2782,27 @@ window.__ModuleLoader__.load({
     }
 
     // 成功反馈统一出口：devkit 标准 toast 优先，无 devkit 时对话框内文案兜底。
+    /**
+     * 带超时的 JSON 请求（PA-2）：后端挂起/断网未收敛时，面板不能永久锁在 busy。
+     * @param {string} url 请求地址
+     * @param {object} init fetch 选项
+     * @param {number} [timeoutMs] 超时（默认 15s）
+     * @returns {Promise<Response>} fetch 响应
+     */
+    function fetchWithTimeout(url, init, timeoutMs) {
+      const limit = Number.isSafeInteger(timeoutMs) ? timeoutMs : 15000
+      if (typeof AbortController !== 'function') return fetch(url, init)
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), limit)
+      return fetch(url, Object.assign({}, init, { signal: controller.signal })).finally(() => clearTimeout(timer))
+    }
+
+    /** 把超时/中止错误转成可读文案（其它错误原样交给 errText）。 */
+    function timeoutText(reason, prefix) {
+      if (reason && (reason.name === 'AbortError' || reason.code === 'ABORT_ERR')) return prefix + __t('panel.timeout')
+      return errText(reason, prefix)
+    }
+
     /** 把焦点送回输入框：回撤/发送后那一行会被重建，焦点本来会掉到 body。 */
     function focusComposer() {
       try {
@@ -2722,13 +2813,79 @@ window.__ModuleLoader__.load({
       }
     }
 
+    const TOAST_HOST_ID = 'dsh-message-ops-toasts'
+
+    /** 自绘 toast 的样式（宿主 devkit 缺席时唯一的反馈通道）。 */
+    function ensureToastStyle() {
+      if (typeof document === 'undefined' || !document.head) return
+      if (document.getElementById('dsh-message-ops-toast-style')) return
+      const tag = document.createElement('style')
+      tag.id = 'dsh-message-ops-toast-style'
+      tag.textContent = [
+        '#' + TOAST_HOST_ID + '{position:fixed;left:50%;top:calc(64px + env(safe-area-inset-top, 0px));transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:8px;z-index:2147483000;pointer-events:none}',
+        '.mopsToast{max-width:min(560px,80vw);padding:8px 12px;border-radius:8px;font-size:13px;line-height:1.5;background:var(--dsw-alias-bg-layer-2,#2c2c2e);color:var(--dsw-alias-label-primary,#0f1115);border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.25));box-shadow:0 4px 16px rgba(0,0,0,.18)}',
+        '.mopsToast.warn{border-color:var(--dsw-alias-state-warning-primary,#c99a06)}',
+        '.mopsToast.err{border-color:var(--dsw-alias-state-error-primary,#c63b32)}',
+        '@media(prefers-reduced-motion:no-preference){.mopsToast{animation:mopsToastIn .16s ease-out}}',
+        '@keyframes mopsToastIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}',
+      ].join('')
+      document.head.appendChild(tag)
+    }
+
+    /**
+     * 宿主 devkit 缺席时的自绘 toast。
+     *
+     * 背景：本机 0.2.2-rc.5 的 `window.__dshDevkit` **是 undefined**（实测），
+     * 于是 `notifyDone` 一直是空操作 —— 回滚成功、恢复失败、409 全都没有任何反馈。
+     * 这里补一个最小实现：底部居中、3.5s 自动消失、最多 3 条、error 用 alert 播报。
+     */
+    function showFallbackToast(msg, kind) {
+      try {
+        if (typeof document === 'undefined' || !document.body) return
+        ensureToastStyle()
+        let host = document.getElementById(TOAST_HOST_ID)
+        if (!host) {
+          host = document.createElement('div')
+          host.id = TOAST_HOST_ID
+          host.setAttribute('aria-live', 'polite')
+          document.body.appendChild(host)
+        }
+        const el = document.createElement('div')
+        el.className = 'mopsToast' + (kind === 'error' ? ' err' : kind === 'warn' ? ' warn' : '')
+        el.setAttribute('role', kind === 'error' ? 'alert' : 'status')
+        el.textContent = msg
+        host.appendChild(el)
+        // 用 children[0] 而不是 firstChild：真实 DOM 两者等价，但测试/旧引擎里
+        // firstChild 可能缺失（undefined 会让 removeChild 抛错，被 catch 后静默失效）。
+        while (host.children.length > 3) {
+          const oldest = host.children[0]
+          if (!oldest) break
+          host.removeChild(oldest)
+        }
+        setTimeout(() => {
+          try {
+            el.remove()
+          } catch {
+            /* 已移除 */
+          }
+        }, 4000)
+      } catch (e) {
+        console.warn('[message-ops] toast fallback failed:', e)
+      }
+    }
+
     function notifyDone(msg, kind) {
+      if (!msg) return
       try {
         const dk = window.__dshDevkit
-        if (dk && typeof dk.toast === 'function') dk.toast(msg, { kind: kind || 'ok' })
+        if (dk && typeof dk.toast === 'function') {
+          dk.toast(msg, { kind: kind || 'ok' })
+          return
+        }
       } catch {
-        /* toast 缺席不阻断成功反馈 */
+        /* 宿主 toast 抛错 → 走自绘 */
       }
+      showFallbackToast(msg, kind)
     }
 
     function OpsButton(props) {
@@ -3000,6 +3157,7 @@ window.__ModuleLoader__.load({
       const [markers, setMarkers] = useState(null) // 活跃回撤标记（已恢复的自动消失）
       const [shadowCount, setShadowCount] = useState(0) // 标记 range 内被遮蔽消息数（标题口径）
       const [restoring, setRestoring] = useState(null)
+      const [note, setNote] = useState('')
       const [styleInjected, setStyleInjected] = useState(false)
 
       // opencode SessionRevertDock 视觉（v2 布局，DSH 令牌等价映射）
@@ -3016,14 +3174,16 @@ window.__ModuleLoader__.load({
           // 0.6.0 贴条（对齐 opencode）：宽度锁到输入卡片同源变量（uV2eYG_card 同款
           // max-width），居中；margin-bottom:-5px 把 composerStack 的6px gap 压成
           // **1px 视觉贴合**（实测基线 gap14→目标1）。
-          '.mopsRd{width:100%;max-width:var(--dsh-composer-card-max-width);margin-inline:auto;margin-bottom:-5px;overflow:hidden;border-radius:var(--dsw-radius-md,12px);border:.5px solid var(--dsw-alias-border-l1,rgba(128,128,128,.25));background:var(--dsw-alias-bg-layer-1,#1e1e20)}',
+          '.mopsRd{width:100%;max-width:var(--dsh-composer-card-max-width);margin-inline:auto;margin-bottom:calc(1px - var(--dsh-composer-stack-gap,6px));overflow:hidden;border-radius:var(--dsw-radius-md,12px);border:.5px solid var(--dsw-alias-border-l1,rgba(128,128,128,.25));background:var(--dsw-alias-bg-layer-1,#1e1e20)}',
           // 头部 42px：图标 + label + 折叠预览 + 旋转 chevron
-          '.mopsRdHead{display:flex;height:40px;align-items:center;gap:8px;padding-left:16px;padding-right:8px;cursor:pointer;user-select:none}',
+          '.mopsRdHead{display:flex;width:100%;height:40px;align-items:center;gap:8px;padding:0 8px 0 16px;cursor:pointer;user-select:none;font:inherit;text-align:left;color:inherit;background:none;border:0;border-radius:0}',
           '.mopsRdIcon{display:inline-flex;color:var(--dsw-alias-label-tertiary,#9a9aa0);flex:none}',
           '.mopsRdLabel{font-size:13px;font-weight:500;line-height:20px;letter-spacing:-.04px;flex:none;cursor:default;color:var(--dsw-alias-label-primary,inherit)}',
           '.mopsRdLabelCollapsed{color:var(--dsw-alias-label-secondary,#a8a8ae)}',
           '.mopsRdPreview{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:400;line-height:20px;letter-spacing:-.04px;cursor:default;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
-          '.mopsRdChevron{margin-left:auto;flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:none;border-radius:999px;background:transparent;color:var(--dsw-alias-label-tertiary,#9a9aa0);cursor:pointer;transition:transform .15s ease}',
+          '.mopsRdChevronWrap{margin-left:auto;flex:none;display:inline-flex;align-items:center}',
+          '.mopsRdChevron{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
+          '.mopsRdNote{padding:2px 16px 8px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary,#a8a8ae)}',
           // 列表：24px 行 + neutral 小按钮（非文字链）
           '.mopsRdList{display:flex;flex-direction:column;gap:8px;max-height:168px;overflow-y:auto;padding:1px 16px 12px}',
           '.mopsRdRow{display:flex;height:24px;min-width:0;align-items:center;gap:8px}',
@@ -3140,6 +3300,13 @@ window.__ModuleLoader__.load({
         if (step.reload) loadRef.current()
       }, [sessionId, activityAt])
 
+      // 行内反馈 4s 后淡出（toast 只是增强，宿主没提供 devkit 时这里是唯一反馈）
+      useEffect(() => {
+        if (!note) return undefined
+        const timer = setTimeout(() => setNote(''), 4000)
+        return () => clearTimeout(timer)
+      }, [note])
+
       // 0.19.0（spec §3.4）：去掉「markers 变化就自动折叠」。
       // 用户反馈：点开 dock 后一操作就被收回去，很烦。折叠状态只由用户
       // 点击 header / chevron 改变；恢复=重放的语义与文案保持不变。
@@ -3163,12 +3330,12 @@ window.__ModuleLoader__.load({
             const r = await readOpsJson(res)
             if (!r.ok) throw opsError(r.status, r.data)
             const data = r.data
-            notifyDone(
-              t('done.restore', {
-                n: String(data.restoredCount != null ? data.restoredCount : '?'),
-                s: String(data.skipped != null ? data.skipped : 0),
-              }),
-            )
+            const doneText = t('done.restore', {
+              n: String(data.restoredCount != null ? data.restoredCount : '?'),
+              s: String(data.skipped != null ? data.skipped : 0),
+            })
+            notifyDone(doneText)
+            setNote(doneText)
             // 0.30.0：复位只留在 finally —— 重拉（约 30–150ms）窗口内按钮不能再次可点，
             // 否则连点会重复重放同一批消息。
             // 0.5.0：恢复后重建会话视图（重放消息立即可见）
@@ -3185,7 +3352,10 @@ window.__ModuleLoader__.load({
             if (fresh && fresh.ok) setMarkers(activeMarkers(fresh.messages || []))
           })
           .catch(reason => {
-            notifyDone(errText(reason, t('errorPrefix')), 'error')
+            const isStale = reason && (reason.status === 409 || /409/.test(String(reason.message || '')))
+            const text = isStale ? t('dock.stale') : errText(reason, t('errorPrefix'))
+            notifyDone(text, 'error')
+            setNote(text)
             // 409（标记已被后续回撤取代 / 已恢复）时这一行已经失效：重拉列表把它摘掉，
             // 否则用户会对着一个点了就报错的死按钮继续点。
             emitChanged()
@@ -3195,7 +3365,7 @@ window.__ModuleLoader__.load({
 
       // 0.5.2（P2）：标题报「被遮蔽消息数」而非标记数——一个 revert 可遮蔽数百条，
       // 用标记数会严重低报（0.4.2 文案引入的错口径）；无 range 数据时回退标记数
-      const label = t('dock.title', { n: String(shadowCount || markers.length) })
+      const label = shadowCount > 0 ? t('dock.title', { n: String(shadowCount) }) : t('dock.titleTurns', { n: String(markers.length) })
 
       // 0.8.0：行 = 待恢复"轮"（对齐 opencode 按轮步进）；无可重放轮的标记
       // 保留旧式整段行（空区间 → 停用 notice 路径）。restoring 键区分同标记多轮。
@@ -3256,19 +3426,10 @@ window.__ModuleLoader__.load({
       // 折叠态预览 = 第一条待恢复轮的内容（不是 marker 自己的「[消息回滚] …seq N」notice）。
       const preview = dockPreviewOf(dockRows)
 
+      // 装饰性 chevron：展开/收起由头部 button 负责（避免嵌套交互元素）
       const chevron = React.createElement(
-        'button',
-        {
-          type: 'button',
-          'aria-label': open ? t('dock.collapse') : t('dock.expand'),
-          'aria-expanded': open,
-          'aria-controls': LIST_ID,
-          className: 'mopsRdChevron',
-          onClick: e => {
-            e.stopPropagation()
-            setOpen(v => !v)
-          },
-        },
+        'span',
+        { className: 'mopsRdChevron' },
         React.createElement(
           'svg',
           {
@@ -3293,12 +3454,14 @@ window.__ModuleLoader__.load({
         'div',
         { className: 'mopsRd', role: 'region', 'aria-label': label },
         React.createElement(
-          'div',
+          'button',
           {
+            type: 'button',
             className: 'mopsRdHead',
-            // 交互控件是右侧的 chevron（aria-expanded）；头部只做鼠标点击区。
-            // 旧实现把头部也设成 role=button，里面再嵌一个 <button> —— 嵌套交互元素，
-            // 读屏器会把它念成两个按钮。
+            // 头部自己就是展开/收起控件：键盘可达、有 aria-expanded/aria-controls；
+            // chevron 只是装饰（aria-hidden），避免嵌套交互元素。
+            'aria-expanded': open,
+            'aria-controls': LIST_ID,
             onClick: () => setOpen(v => !v),
           },
           React.createElement(
@@ -3322,10 +3485,13 @@ window.__ModuleLoader__.load({
               }),
             ),
           ),
-          React.createElement('span', { className: 'mopsRdLabel' + (open ? '' : ' mopsRdLabelCollapsed') }, label),
+          React.createElement('span', { className: 'mopsRdLabel' + (open ? ' mopsRdLabelCollapsed' : '') }, label),
           open ? null : React.createElement('span', { className: 'mopsRdPreview', title: preview }, preview),
-          React.createElement('span', { style: { marginLeft: 'auto', flex: 'none' } }, chevron),
+          React.createElement('span', { className: 'mopsRdChevronWrap', 'aria-hidden': 'true' }, chevron),
         ),
+        note
+          ? React.createElement('div', { className: 'mopsRdNote', role: 'status' }, note)
+          : null,
         open ? React.createElement('div', { id: LIST_ID, className: 'mopsRdList' }, dockRows.map(rowEl)) : null,
       )
     }
@@ -3866,6 +4032,9 @@ window.__ModuleLoader__.load({
           runUserRevert(btn, block)
         })
         host.appendChild(btn)
+        // 0.30.1：这组插件按钮的第一颗打标记 —— CSS 用 [data-mops-first] 画分隔线，
+        // 旧选择器 :first-of-type 永远命中宿主的「时间文本」而不是我们的按钮（实测 0 命中）。
+        if (!host.querySelector('[data-mops-first="1"]')) btn.setAttribute('data-mops-first', '1')
         // 0.9.7（P2-1）：新按钮按块的**当前**打标状态立刻同步一次。
         // 门控之后 assignSeqs 可能被跳过（签名未变），靠这里保证「宿主重建了
         // 动作行 → 按钮重新挂上」这种情况仍然是 disabled/title 正确的。
@@ -3879,8 +4048,13 @@ window.__ModuleLoader__.load({
         // 0.23.0：行内 fork 按钮已删 —— dsh 官方在 AI 回合尾部已有
         // sessions.fork（conversation.chat.assistant-actions / TurnTailNodeView）。
         // 分叉能力统一由官方按钮 + 面板 branch（同样走官方 sessions.fork）承担。
-        ensureBtn(block)
+        const first = ensureBtn(block)
         ensureEditBtn(block)
+        // 宿主重建动作行后旧按钮可能被替换：保证标记只落在第一颗上
+        if (first && !first.hasAttribute('data-mops-first')) {
+          const marked = block.querySelector('[class*="' + HOST_CLS.actions + '"] [data-mops-first="1"]')
+          if (!marked) first.setAttribute('data-mops-first', '1')
+        }
       }
       // 0.9.7（P0-2 读合并）/ 0.25.0（手感）：写操作后的兜底刷新 = **一次**真网络请求。
       //
@@ -3936,6 +4110,8 @@ window.__ModuleLoader__.load({
           }
           // 0.28.0：宿主重建消息块后把就地编辑区挂回去（文本随元素保留）。
           rehydrateInlineEdit()
+          // 运行态随宿主刷新（编辑器开着时会话开始/停止运行）
+          paintInlineEdit()
           // 0.9.1：**始终**刷新（原先只在按钮未打标时刷）——
           // 打标后 transcript 再变化（openSession 重建 / 分页 / restore 重放）
           // 就再也不会重算隐藏，导致「界面停在旧状态，必须重载页面才对」。
@@ -4099,8 +4275,8 @@ window.__ModuleLoader__.load({
             // 触屏上 28px 按钮的命中区紧贴时间文本，点时间很容易滑到回滚上。
             // 修：给插件按钮组加一道**视觉与命中分隔**（左侧细线 + 额外间距），
             // 让"消息元信息（时间/复制）"和"破坏性操作"在视觉上分成两组。
-            '.mopsUserRevert:first-of-type{margin-left:10px;position:relative}',
-            '.mopsUserRevert:first-of-type::before{content:"";position:absolute;left:-9px;top:50%;transform:translateY(-50%);width:1px;height:14px;background:var(--dsw-alias-border-l1,rgba(128,128,128,.28));pointer-events:none}',
+            '.mopsUserRevert[data-mops-first="1"]{margin-left:10px;position:relative}',
+            '.mopsUserRevert[data-mops-first="1"]::before{content:"";position:absolute;left:-9px;top:50%;transform:translateY(-50%);width:1px;height:14px;background:var(--dsw-alias-border-l1,rgba(128,128,128,.28));pointer-events:none}',
             '.mopsUserActionsRow{height:28px;display:flex;align-items:center;gap:8px;margin-left:-6px}',
             '@media (hover:none){.mopsUserActionsRow{opacity:1}}',
           ].join('')
@@ -4627,6 +4803,8 @@ window.__ModuleLoader__.load({
         openInlineEdit,
         closeInlineEdit,
         rehydrateInlineEdit,
+        // 0.31.0：宿主 devkit 缺席时的自绘反馈（真执行测试用）
+        notifyDone,
         // 0.24.0 P4：按会话隔离的 InputActions 访问面（真执行测试用）
         rememberInputActions,
         forgetInputActions,

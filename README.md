@@ -1799,3 +1799,32 @@ catch 里。成功路径的第二个 postamble 被引擎拒（或 flush 抛错�
 验证：**486 tests / 482 pass / 4 skip / 0 fail**；真机复验：编辑区焦点环生效
 （business-primary + 2px 环）、Enter 提示、贴条行 title、面板 Esc 清搜索词且不关窗、
 详情区单层滚动。
+
+### 0.31.0 · 反馈通道与交互细节（审计第二批）
+
+**最重要的一条：宿主 `window.__dshDevkit` 在本机 0.2.2-rc.5 上是 `undefined`（真机实测），
+而 `notifyDone` 只走 devkit → 回滚/恢复/编辑失败在真实 UI 里**全部静默**。**
+现在 devkit 缺席时自绘 toast：底部/顶部居中、4s 消失、最多 3 条、`error` 用 `role="alert"`。
+第一版放在 `bottom:104px`，截图发现它正好压在 composer 的草稿文字上（用户输入被遮挡），
+已改到顶部居中（`top:64px`），不再和输入框/贴条抢位置。
+
+其余：
+
+- 贴条：头部改成真 `<button>`（键盘可达、`aria-expanded`/`aria-controls`），chevron 降级为
+  `aria-hidden` 装饰；无待恢复行不再渲染空列表；行文本/预览补 `title`；`restoring` 只在
+  `finally` 复位（重拉窗口内连点会重复重放）；409 映射成「已被后续回撤取代」而不是静默摘行；
+  计数为 0 时不再从「消息数」静默切换成「记录数」；折叠/展开字色层级修正；间距去掉 `-5px` 魔数。
+- 就地编辑：Esc 挂到整块（Tab 到按钮后仍有效）；切会话时把改动写回**原会话草稿**
+  （原先 detach 直接丢字）；保存中 `readOnly` 不丢焦点；宿主重建块后恢复焦点+光标；
+  运行态随 `scan()` 刷新并把原因写进可见 hint；错误行移到按钮上方；铅笔 `aria-expanded/controls`；
+  同一条再点铅笔同步收起；挂载点用铅笔自己的 `userRow`；宽度对齐气泡；`scrollIntoView`；
+  焦点环改用 business-primary；会话运行中发送按钮的 title/hint 说明原因。
+- 面板：409 锁存的 running 用 1s/3s/8s 有限重查自愈；四个写请求加 15s 超时（不再永久锁死）；
+  错误同时显示在确认块内；删除会话的禁用原因写进弹窗；tabs 补 `role=tab`/`aria-selected`；
+  搜索框 Enter/↓ 直接进列表；回收站恢复/切 tab 撤销「再点一次永久删除」；Esc 先清搜索再关窗；
+  确认态点遮罩不关。
+- 分隔线：`.mopsUserRevert:first-of-type` 实测 **0 命中**（宿主动作行第一颗是时间文本/复制按钮），
+  改为注入时打 `data-mops-first="1"`，分隔线与间距真正生效。
+
+验证：**502 tests / 498 pass / 4 skip / 0 fail**；真机复验 toast 出现且不挡输入框、贴条头部键盘
+可达、`data-mops-first` 生效、分叉全文、Esc 语义。

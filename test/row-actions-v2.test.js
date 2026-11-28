@@ -75,8 +75,11 @@ test('2 / 0.25：引用让位宿主（dsh-message-quotes），本插件不造第
 
 // ── 3 · 时间文本与破坏性操作必须有视觉分隔 ───────────────────────────────────
 test('3：插件按钮组与「时间/复制」之间必须有分隔（防误触回滚）', () => {
-  assert.match(src, /\.mopsUserRevert:first-of-type\{margin-left/, '首按钮要有额外间距')
-  assert.match(src, /\.mopsUserRevert:first-of-type::before/, '要有视觉分隔线')
+  // 0.31.0：`:first-of-type` 永远不可能命中我们注入的按钮（宿主动作行第一颗是时间文本/
+  // 复制按钮，实测 0 命中）→ 改由注入时打 data-mops-first 标记。
+  assert.match(src, /\.mopsUserRevert\[data-mops-first="1"\]\{margin-left/, '首按钮要有额外间距')
+  assert.match(src, /\.mopsUserRevert\[data-mops-first="1"\]::before/, '要有视觉分隔线')
+  assert.match(src, /setAttribute\('data-mops-first', '1'\)/, '注入时必须真的打标记，否则样式不生效')
 })
 
 test('3：回滚按钮独立于宿主的时钟/复制元素（不被绑定到时间上）', () => {

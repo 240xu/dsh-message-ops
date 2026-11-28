@@ -1,0 +1,92 @@
+/**
+ * 0.31.0 · UX 批次的行为锁（源码级，防止「改回去了还绿」）。
+ *
+ * 这些点在无 React 的测试环境里无法真执行（贴条/面板是 React 组件），
+ * 但每一条都对应真实用户可见的错误，锁住关键调用形态比不锁强。
+ * 真执行部分见 notify-fallback / edit-inplace / restore-paths。
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+
+const src = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
+
+test('贴条头部是 button（键盘可达）+ chevron 只是装饰', () => {
+  const at = src.indexOf("className: 'mopsRdHead'")
+  assert.ok(at > 0)
+  const head = src.slice(at - 120, at + 320)
+  assert.match(head, /type: 'button'/, '头部必须真的是 button（div+onClick 键盘不可达）')
+  assert.match(head, /'aria-expanded': open/, '头部必须带 aria-expanded')
+  assert.match(head, /'aria-controls': LIST_ID/, '头部必须带 aria-controls')
+  // 头部内不得再嵌 button（嵌套交互元素会被读屏念两遍）
+  assert.doesNotMatch(src, /'aria-label': open \? t\('dock\.collapse'\)/, 'chevron 不该再是独立 button')
+})
+
+test('贴条：无待恢复行时不渲染空列表', () => {
+  assert.match(src, /if \(dockRows\.length === 0\) return null/, '空 dock 会让用户点开一个空盒子')
+})
+
+test('贴条：restoring 只在 finally 复位（重拉窗口内不能重复点）', () => {
+  const start = src.indexOf('const restoreRow = row =>')
+  assert.ok(start > 0, '找不到 restoreRow')
+  const body = src.slice(start, start + 2600)
+  const thenPart = body.slice(0, body.indexOf('.finally('))
+  assert.doesNotMatch(thenPart, /setRestoring\(null\)/, '.then 里提前复位 → 连点会重复重放')
+  assert.match(body.slice(body.indexOf('.finally(')), /setRestoring\(null\)/, 'finally 仍必须复位')
+})
+
+test('贴条：409 有本地化说明，不是静默摘行', () => {
+  assert.match(src, /dock\.stale/, '409 需要解释（默认静默 → 用户以为恢复成功）')
+})
+
+test('编辑区：Esc 挂在整块上（焦点在按钮时也生效）', () => {
+  assert.match(src, /wrap\.addEventListener\('keydown'/, 'Esc 只挂 textarea 时，Tab 到按钮就失效')
+})
+
+test('编辑区：detach 时把改动写回原会话草稿（不静默丢字）', () => {
+  const at = src.indexOf("closeInlineEdit('detach')")
+  const block = src.slice(at - 420, at + 20)
+  assert.match(block, /stageDraft\(inlineEdit\.rawSid, text\)/, '切换会话必须把改过的文本落草稿')
+})
+
+test('面板：分叉前取全文，取不到就报错取消', () => {
+  assert.match(src, /await loadPanelText\(actionSid, picked\.seq\)/, '分叉必须拿全文')
+  assert.match(src, /panel\.textFail/, '取不到全文要明确失败')
+})
+
+test('面板：键盘导航走全文（pick），不再有只塞 snippet 的路径', () => {
+  assert.doesNotMatch(src, /previewRow/, 'snippet-only 预览必须删除')
+  const at = src.indexOf('const handleListKeyDown')
+  const block = src.slice(at, at + 1600)
+  assert.match(block, /pick\(row\)/, '方向键必须走取全文路径')
+})
+
+test('面板：写请求带超时（后端挂起不能永久锁死弹窗）', () => {
+  assert.match(src, /function fetchWithTimeout\(/, '必须有超时封装')
+  const calls = (src.match(/await fetchWithTimeout\('\/api\/message-ops\//g) || []).length
+  assert.ok(calls >= 4, `四个写请求都要走超时封装，实际 ${calls} 处`)
+})
+
+test('面板：回收站恢复/重新加载时撤防「再点一次删除」', () => {
+  assert.match(src, /setPurgeId\(null\)/, '撤防 purge armed 态')
+})
+
+test('面板：tabs 有 role=tab/aria-selected；搜索框 Enter 进列表', () => {
+  assert.match(src, /role: 'tab'/)
+  assert.match(src, /'aria-selected': tab ===/)
+  const at = src.indexOf("className: 'mopsSearch'")
+  const block = src.slice(at, at + 700)
+  assert.match(block, /onKeyDown/, '搜索框必须能 Enter/↓ 进列表')
+})
+
+test('反馈：devkit 缺席时自绘 toast 在顶部居中（不挡输入框）', () => {
+  assert.match(src, /function showFallbackToast/, 'devkit 缺席必须自绘')
+  const at = src.indexOf("'#' + TOAST_HOST_ID + '{position:fixed")
+  assert.ok(at > 0)
+  assert.match(src.slice(at, at + 160), /top:calc\(64px/, 'toast 不能压在 composer 上（原先 bottom:104px 会盖住输入框）')
+})
+
+test('分隔线：第一个插件按钮打 data-mops-first（:first-of-type 永远命中宿主元素）', () => {
+  assert.match(src, /data-mops-first/, '必须有标记')
+  assert.doesNotMatch(src, /\.mopsUserRevert:first-of-type/, '旧选择器实测 0 命中')
+})

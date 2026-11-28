@@ -38,6 +38,8 @@
       'done.revertNoRefill': '已回滚，但原文未能放回输入框（会话可能尚未挂载）；可重试或从消息操作面板手动复制',
       errorPrefix: '操作失败：',
       'dock.title': '已回撤 {n} 条消息',
+      'dock.titleTurns': '已回撤 {n} 条记录',
+      'dock.stale': '这条回撤已被后续回撤取代，已从列表移除。',
       'dock.expand': '展开回撤列表',
       'dock.collapse': '折叠回撤列表',
       'dock.restore': '恢复',
@@ -76,7 +78,8 @@
       // 告知内容一条没少：AI 看不到 / 原文仍在本地文件 / 可恢复。只是不再分两层说。
       'panel.revertConfirmBody':
         '将遮蔽 #{start}–#{end} 共 {n} 条消息（可见 {v} 条）。AI 将看不到它们，但原文仍保留在本地会话文件、可恢复。',
-      'panel.deleteConfirmTitle': '仅删除 #{seq}？',
+      'panel.deleteConfirmTitle': '仅遮蔽 #{seq}？',
+      'panel.timeout': '请求超时（结果未知，请刷新确认后再操作）。',
       'panel.deleteConfirmBody': '将遮蔽这 1 条消息，其他内容不动；日志仍保留，可恢复。',
       'panel.confirmRevert': '确认回滚',
       'panel.confirmDeleteOne': '确认遮蔽',
@@ -152,6 +155,8 @@
         'Reverted, but the original text could not be put back in the composer (the view may not be mounted yet); retry or copy it manually from Message Ops',
       errorPrefix: 'Operation failed: ',
       'dock.title': '{n} rolled back messages',
+      'dock.titleTurns': '{n} revert records',
+      'dock.stale': 'This revert was superseded by a later one; removed from the list.',
       'dock.expand': 'Expand revert list',
       'dock.collapse': 'Collapse revert list',
       'dock.restore': 'Restore',
@@ -188,7 +193,8 @@
       'panel.revertConfirmTitle': 'Revert to #{seq}?',
       'panel.revertConfirmBody':
         'Shadows {n} messages (#{start}–#{end}, {v} visible). The AI will no longer see them, but the original text stays in the local session file and can be restored.',
-      'panel.deleteConfirmTitle': 'Delete only #{seq}?',
+      'panel.deleteConfirmTitle': 'Hide only #{seq}?',
+      'panel.timeout': 'Request timed out (result unknown — refresh before retrying).',
       'panel.deleteConfirmBody': 'This shadows this one message; everything else stays. The log stays append-only and can be restored.',
       'panel.confirmRevert': 'Confirm revert',
       'panel.confirmDeleteOne': 'Confirm hide',

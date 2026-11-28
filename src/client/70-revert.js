@@ -176,6 +176,7 @@
       const [markers, setMarkers] = useState(null) // 活跃回撤标记（已恢复的自动消失）
       const [shadowCount, setShadowCount] = useState(0) // 标记 range 内被遮蔽消息数（标题口径）
       const [restoring, setRestoring] = useState(null)
+      const [note, setNote] = useState('')
       const [styleInjected, setStyleInjected] = useState(false)
 
       // opencode SessionRevertDock 视觉（v2 布局，DSH 令牌等价映射）
@@ -192,14 +193,16 @@
           // 0.6.0 贴条（对齐 opencode）：宽度锁到输入卡片同源变量（uV2eYG_card 同款
           // max-width），居中；margin-bottom:-5px 把 composerStack 的6px gap 压成
           // **1px 视觉贴合**（实测基线 gap14→目标1）。
-          '.mopsRd{width:100%;max-width:var(--dsh-composer-card-max-width);margin-inline:auto;margin-bottom:-5px;overflow:hidden;border-radius:var(--dsw-radius-md,12px);border:.5px solid var(--dsw-alias-border-l1,rgba(128,128,128,.25));background:var(--dsw-alias-bg-layer-1,#1e1e20)}',
+          '.mopsRd{width:100%;max-width:var(--dsh-composer-card-max-width);margin-inline:auto;margin-bottom:calc(1px - var(--dsh-composer-stack-gap,6px));overflow:hidden;border-radius:var(--dsw-radius-md,12px);border:.5px solid var(--dsw-alias-border-l1,rgba(128,128,128,.25));background:var(--dsw-alias-bg-layer-1,#1e1e20)}',
           // 头部 42px：图标 + label + 折叠预览 + 旋转 chevron
-          '.mopsRdHead{display:flex;height:40px;align-items:center;gap:8px;padding-left:16px;padding-right:8px;cursor:pointer;user-select:none}',
+          '.mopsRdHead{display:flex;width:100%;height:40px;align-items:center;gap:8px;padding:0 8px 0 16px;cursor:pointer;user-select:none;font:inherit;text-align:left;color:inherit;background:none;border:0;border-radius:0}',
           '.mopsRdIcon{display:inline-flex;color:var(--dsw-alias-label-tertiary,#9a9aa0);flex:none}',
           '.mopsRdLabel{font-size:13px;font-weight:500;line-height:20px;letter-spacing:-.04px;flex:none;cursor:default;color:var(--dsw-alias-label-primary,inherit)}',
           '.mopsRdLabelCollapsed{color:var(--dsw-alias-label-secondary,#a8a8ae)}',
           '.mopsRdPreview{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:400;line-height:20px;letter-spacing:-.04px;cursor:default;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
-          '.mopsRdChevron{margin-left:auto;flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:none;border-radius:999px;background:transparent;color:var(--dsw-alias-label-tertiary,#9a9aa0);cursor:pointer;transition:transform .15s ease}',
+          '.mopsRdChevronWrap{margin-left:auto;flex:none;display:inline-flex;align-items:center}',
+          '.mopsRdChevron{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
+          '.mopsRdNote{padding:2px 16px 8px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary,#a8a8ae)}',
           // 列表：24px 行 + neutral 小按钮（非文字链）
           '.mopsRdList{display:flex;flex-direction:column;gap:8px;max-height:168px;overflow-y:auto;padding:1px 16px 12px}',
           '.mopsRdRow{display:flex;height:24px;min-width:0;align-items:center;gap:8px}',
@@ -316,6 +319,13 @@
         if (step.reload) loadRef.current()
       }, [sessionId, activityAt])
 
+      // 行内反馈 4s 后淡出（toast 只是增强，宿主没提供 devkit 时这里是唯一反馈）
+      useEffect(() => {
+        if (!note) return undefined
+        const timer = setTimeout(() => setNote(''), 4000)
+        return () => clearTimeout(timer)
+      }, [note])
+
       // 0.19.0（spec §3.4）：去掉「markers 变化就自动折叠」。
       // 用户反馈：点开 dock 后一操作就被收回去，很烦。折叠状态只由用户
       // 点击 header / chevron 改变；恢复=重放的语义与文案保持不变。
@@ -339,12 +349,12 @@
             const r = await readOpsJson(res)
             if (!r.ok) throw opsError(r.status, r.data)
             const data = r.data
-            notifyDone(
-              t('done.restore', {
-                n: String(data.restoredCount != null ? data.restoredCount : '?'),
-                s: String(data.skipped != null ? data.skipped : 0),
-              }),
-            )
+            const doneText = t('done.restore', {
+              n: String(data.restoredCount != null ? data.restoredCount : '?'),
+              s: String(data.skipped != null ? data.skipped : 0),
+            })
+            notifyDone(doneText)
+            setNote(doneText)
             // 0.30.0：复位只留在 finally —— 重拉（约 30–150ms）窗口内按钮不能再次可点，
             // 否则连点会重复重放同一批消息。
             // 0.5.0：恢复后重建会话视图（重放消息立即可见）
@@ -361,7 +371,10 @@
             if (fresh && fresh.ok) setMarkers(activeMarkers(fresh.messages || []))
           })
           .catch(reason => {
-            notifyDone(errText(reason, t('errorPrefix')), 'error')
+            const isStale = reason && (reason.status === 409 || /409/.test(String(reason.message || '')))
+            const text = isStale ? t('dock.stale') : errText(reason, t('errorPrefix'))
+            notifyDone(text, 'error')
+            setNote(text)
             // 409（标记已被后续回撤取代 / 已恢复）时这一行已经失效：重拉列表把它摘掉，
             // 否则用户会对着一个点了就报错的死按钮继续点。
             emitChanged()
@@ -371,7 +384,7 @@
 
       // 0.5.2（P2）：标题报「被遮蔽消息数」而非标记数——一个 revert 可遮蔽数百条，
       // 用标记数会严重低报（0.4.2 文案引入的错口径）；无 range 数据时回退标记数
-      const label = t('dock.title', { n: String(shadowCount || markers.length) })
+      const label = shadowCount > 0 ? t('dock.title', { n: String(shadowCount) }) : t('dock.titleTurns', { n: String(markers.length) })
 
       // 0.8.0：行 = 待恢复"轮"（对齐 opencode 按轮步进）；无可重放轮的标记
       // 保留旧式整段行（空区间 → 停用 notice 路径）。restoring 键区分同标记多轮。
@@ -432,19 +445,10 @@
       // 折叠态预览 = 第一条待恢复轮的内容（不是 marker 自己的「[消息回滚] …seq N」notice）。
       const preview = dockPreviewOf(dockRows)
 
+      // 装饰性 chevron：展开/收起由头部 button 负责（避免嵌套交互元素）
       const chevron = React.createElement(
-        'button',
-        {
-          type: 'button',
-          'aria-label': open ? t('dock.collapse') : t('dock.expand'),
-          'aria-expanded': open,
-          'aria-controls': LIST_ID,
-          className: 'mopsRdChevron',
-          onClick: e => {
-            e.stopPropagation()
-            setOpen(v => !v)
-          },
-        },
+        'span',
+        { className: 'mopsRdChevron' },
         React.createElement(
           'svg',
           {
@@ -469,12 +473,14 @@
         'div',
         { className: 'mopsRd', role: 'region', 'aria-label': label },
         React.createElement(
-          'div',
+          'button',
           {
+            type: 'button',
             className: 'mopsRdHead',
-            // 交互控件是右侧的 chevron（aria-expanded）；头部只做鼠标点击区。
-            // 旧实现把头部也设成 role=button，里面再嵌一个 <button> —— 嵌套交互元素，
-            // 读屏器会把它念成两个按钮。
+            // 头部自己就是展开/收起控件：键盘可达、有 aria-expanded/aria-controls；
+            // chevron 只是装饰（aria-hidden），避免嵌套交互元素。
+            'aria-expanded': open,
+            'aria-controls': LIST_ID,
             onClick: () => setOpen(v => !v),
           },
           React.createElement(
@@ -498,10 +504,13 @@
               }),
             ),
           ),
-          React.createElement('span', { className: 'mopsRdLabel' + (open ? '' : ' mopsRdLabelCollapsed') }, label),
+          React.createElement('span', { className: 'mopsRdLabel' + (open ? ' mopsRdLabelCollapsed' : '') }, label),
           open ? null : React.createElement('span', { className: 'mopsRdPreview', title: preview }, preview),
-          React.createElement('span', { style: { marginLeft: 'auto', flex: 'none' } }, chevron),
+          React.createElement('span', { className: 'mopsRdChevronWrap', 'aria-hidden': 'true' }, chevron),
         ),
+        note
+          ? React.createElement('div', { className: 'mopsRdNote', role: 'status' }, note)
+          : null,
         open ? React.createElement('div', { id: LIST_ID, className: 'mopsRdList' }, dockRows.map(rowEl)) : null,
       )
     }

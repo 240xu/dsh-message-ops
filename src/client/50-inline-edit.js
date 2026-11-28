@@ -67,6 +67,17 @@
       }
     }
 
+    /** 周期刷新编辑区的运行态（scan 每帧调用；编辑器没开时是空操作）。 */
+    function paintInlineEdit() {
+      if (inlineEdit && typeof inlineEdit.paint === 'function') {
+        try {
+          inlineEdit.paint()
+        } catch (e) {
+          console.warn('[message-ops] inline editor paint failed:', e)
+        }
+      }
+    }
+
     /** 回撤已成功但发送被拒：文本放回该会话草稿（并更新活着的编辑器）。 */
     function stageDraft(rawSid, text) {
       try {
@@ -183,6 +194,8 @@
         sendBtn.disabled = saving || running || ta.value.trim() === ''
         sendBtn.textContent = saving ? __t('edit.sending') : __t('edit.send')
         sendBtn.title = running ? __t('edit.running') : __t('edit.shortcut')
+        // 运行中不能只靠 tooltip：把原因写进可见的说明行（D-3 文案保留）
+        hint.textContent = running ? __t('edit.replaceHint') + ' · ' + __t('edit.running') : __t('edit.replaceHint')
       }
       const fail = msg => {
         status.textContent = msg
@@ -242,12 +255,14 @@
         clearFail()
         paint()
       })
-      ta.addEventListener('keydown', e => {
+      // IE-2：Esc 挂在整块上 —— 焦点 Tab 到按钮后仍然有效；Enter 只在输入框里提交
+      wrap.addEventListener('keydown', e => {
         if (e.key === 'Escape') {
           e.preventDefault()
           if (!saving) closeInlineEdit()
           return
         }
+        if (e.target !== ta) return
         if (e.key !== 'Enter' || e.shiftKey) return
         // IME 组词中的 Enter 是选词，不是提交（keyCode 229 是旧引擎的组词信号）
         if (e.isComposing || e.keyCode === 229) return
@@ -255,7 +270,7 @@
         submit()
       })
 
-      inlineEdit = { seq: seq, rawSid: rawSid, el: wrap, block: block, ta: ta, btn: btn || null, focused: false, sel: null }
+      inlineEdit = { seq: seq, rawSid: rawSid, el: wrap, block: block, ta: ta, btn: btn || null, focused: false, sel: null, paint: paint, original: ta.value }
       ta.addEventListener('focus', () => {
         if (inlineEdit && inlineEdit.ta === ta) inlineEdit.focused = true
       })
@@ -288,6 +303,10 @@
       if (!inlineEdit) return
       // 只有「确实切到了另一个会话」才关；当前会话未知（测试/宿主尚未挂载）时不猜。
       if (__currentSessionId && inlineEdit.rawSid !== __currentSessionId) {
+        // IE-13：切会话时编辑区会被摘掉。改过的文本必须落回**原会话**草稿，
+        // 否则用户打了一半的字凭空消失（原先 detach 分支不保存）。
+        const text = inlineEdit.ta ? inlineEdit.ta.value : ''
+        if (text && text !== inlineEdit.original) stageDraft(inlineEdit.rawSid, text)
         closeInlineEdit('detach')
         return
       }

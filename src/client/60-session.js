@@ -146,6 +146,27 @@
     }
 
     // 成功反馈统一出口：devkit 标准 toast 优先，无 devkit 时对话框内文案兜底。
+    /**
+     * 带超时的 JSON 请求（PA-2）：后端挂起/断网未收敛时，面板不能永久锁在 busy。
+     * @param {string} url 请求地址
+     * @param {object} init fetch 选项
+     * @param {number} [timeoutMs] 超时（默认 15s）
+     * @returns {Promise<Response>} fetch 响应
+     */
+    function fetchWithTimeout(url, init, timeoutMs) {
+      const limit = Number.isSafeInteger(timeoutMs) ? timeoutMs : 15000
+      if (typeof AbortController !== 'function') return fetch(url, init)
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), limit)
+      return fetch(url, Object.assign({}, init, { signal: controller.signal })).finally(() => clearTimeout(timer))
+    }
+
+    /** 把超时/中止错误转成可读文案（其它错误原样交给 errText）。 */
+    function timeoutText(reason, prefix) {
+      if (reason && (reason.name === 'AbortError' || reason.code === 'ABORT_ERR')) return prefix + __t('panel.timeout')
+      return errText(reason, prefix)
+    }
+
     /** 把焦点送回输入框：回撤/发送后那一行会被重建，焦点本来会掉到 body。 */
     function focusComposer() {
       try {
@@ -156,13 +177,79 @@
       }
     }
 
+    const TOAST_HOST_ID = 'dsh-message-ops-toasts'
+
+    /** 自绘 toast 的样式（宿主 devkit 缺席时唯一的反馈通道）。 */
+    function ensureToastStyle() {
+      if (typeof document === 'undefined' || !document.head) return
+      if (document.getElementById('dsh-message-ops-toast-style')) return
+      const tag = document.createElement('style')
+      tag.id = 'dsh-message-ops-toast-style'
+      tag.textContent = [
+        '#' + TOAST_HOST_ID + '{position:fixed;left:50%;top:calc(64px + env(safe-area-inset-top, 0px));transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:8px;z-index:2147483000;pointer-events:none}',
+        '.mopsToast{max-width:min(560px,80vw);padding:8px 12px;border-radius:8px;font-size:13px;line-height:1.5;background:var(--dsw-alias-bg-layer-2,#2c2c2e);color:var(--dsw-alias-label-primary,#0f1115);border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.25));box-shadow:0 4px 16px rgba(0,0,0,.18)}',
+        '.mopsToast.warn{border-color:var(--dsw-alias-state-warning-primary,#c99a06)}',
+        '.mopsToast.err{border-color:var(--dsw-alias-state-error-primary,#c63b32)}',
+        '@media(prefers-reduced-motion:no-preference){.mopsToast{animation:mopsToastIn .16s ease-out}}',
+        '@keyframes mopsToastIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}',
+      ].join('')
+      document.head.appendChild(tag)
+    }
+
+    /**
+     * 宿主 devkit 缺席时的自绘 toast。
+     *
+     * 背景：本机 0.2.2-rc.5 的 `window.__dshDevkit` **是 undefined**（实测），
+     * 于是 `notifyDone` 一直是空操作 —— 回滚成功、恢复失败、409 全都没有任何反馈。
+     * 这里补一个最小实现：底部居中、3.5s 自动消失、最多 3 条、error 用 alert 播报。
+     */
+    function showFallbackToast(msg, kind) {
+      try {
+        if (typeof document === 'undefined' || !document.body) return
+        ensureToastStyle()
+        let host = document.getElementById(TOAST_HOST_ID)
+        if (!host) {
+          host = document.createElement('div')
+          host.id = TOAST_HOST_ID
+          host.setAttribute('aria-live', 'polite')
+          document.body.appendChild(host)
+        }
+        const el = document.createElement('div')
+        el.className = 'mopsToast' + (kind === 'error' ? ' err' : kind === 'warn' ? ' warn' : '')
+        el.setAttribute('role', kind === 'error' ? 'alert' : 'status')
+        el.textContent = msg
+        host.appendChild(el)
+        // 用 children[0] 而不是 firstChild：真实 DOM 两者等价，但测试/旧引擎里
+        // firstChild 可能缺失（undefined 会让 removeChild 抛错，被 catch 后静默失效）。
+        while (host.children.length > 3) {
+          const oldest = host.children[0]
+          if (!oldest) break
+          host.removeChild(oldest)
+        }
+        setTimeout(() => {
+          try {
+            el.remove()
+          } catch {
+            /* 已移除 */
+          }
+        }, 4000)
+      } catch (e) {
+        console.warn('[message-ops] toast fallback failed:', e)
+      }
+    }
+
     function notifyDone(msg, kind) {
+      if (!msg) return
       try {
         const dk = window.__dshDevkit
-        if (dk && typeof dk.toast === 'function') dk.toast(msg, { kind: kind || 'ok' })
+        if (dk && typeof dk.toast === 'function') {
+          dk.toast(msg, { kind: kind || 'ok' })
+          return
+        }
       } catch {
-        /* toast 缺席不阻断成功反馈 */
+        /* 宿主 toast 抛错 → 走自绘 */
       }
+      showFallbackToast(msg, kind)
     }
 
     function OpsButton(props) {

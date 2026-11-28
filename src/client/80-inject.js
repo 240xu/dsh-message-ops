@@ -534,6 +534,9 @@
           runUserRevert(btn, block)
         })
         host.appendChild(btn)
+        // 0.30.1：这组插件按钮的第一颗打标记 —— CSS 用 [data-mops-first] 画分隔线，
+        // 旧选择器 :first-of-type 永远命中宿主的「时间文本」而不是我们的按钮（实测 0 命中）。
+        if (!host.querySelector('[data-mops-first="1"]')) btn.setAttribute('data-mops-first', '1')
         // 0.9.7（P2-1）：新按钮按块的**当前**打标状态立刻同步一次。
         // 门控之后 assignSeqs 可能被跳过（签名未变），靠这里保证「宿主重建了
         // 动作行 → 按钮重新挂上」这种情况仍然是 disabled/title 正确的。
@@ -547,8 +550,13 @@
         // 0.23.0：行内 fork 按钮已删 —— dsh 官方在 AI 回合尾部已有
         // sessions.fork（conversation.chat.assistant-actions / TurnTailNodeView）。
         // 分叉能力统一由官方按钮 + 面板 branch（同样走官方 sessions.fork）承担。
-        ensureBtn(block)
+        const first = ensureBtn(block)
         ensureEditBtn(block)
+        // 宿主重建动作行后旧按钮可能被替换：保证标记只落在第一颗上
+        if (first && !first.hasAttribute('data-mops-first')) {
+          const marked = block.querySelector('[class*="' + HOST_CLS.actions + '"] [data-mops-first="1"]')
+          if (!marked) first.setAttribute('data-mops-first', '1')
+        }
       }
       // 0.9.7（P0-2 读合并）/ 0.25.0（手感）：写操作后的兜底刷新 = **一次**真网络请求。
       //
@@ -604,6 +612,8 @@
           }
           // 0.28.0：宿主重建消息块后把就地编辑区挂回去（文本随元素保留）。
           rehydrateInlineEdit()
+          // 运行态随宿主刷新（编辑器开着时会话开始/停止运行）
+          paintInlineEdit()
           // 0.9.1：**始终**刷新（原先只在按钮未打标时刷）——
           // 打标后 transcript 再变化（openSession 重建 / 分页 / restore 重放）
           // 就再也不会重算隐藏，导致「界面停在旧状态，必须重载页面才对」。
@@ -767,8 +777,8 @@
             // 触屏上 28px 按钮的命中区紧贴时间文本，点时间很容易滑到回滚上。
             // 修：给插件按钮组加一道**视觉与命中分隔**（左侧细线 + 额外间距），
             // 让"消息元信息（时间/复制）"和"破坏性操作"在视觉上分成两组。
-            '.mopsUserRevert:first-of-type{margin-left:10px;position:relative}',
-            '.mopsUserRevert:first-of-type::before{content:"";position:absolute;left:-9px;top:50%;transform:translateY(-50%);width:1px;height:14px;background:var(--dsw-alias-border-l1,rgba(128,128,128,.28));pointer-events:none}',
+            '.mopsUserRevert[data-mops-first="1"]{margin-left:10px;position:relative}',
+            '.mopsUserRevert[data-mops-first="1"]::before{content:"";position:absolute;left:-9px;top:50%;transform:translateY(-50%);width:1px;height:14px;background:var(--dsw-alias-border-l1,rgba(128,128,128,.28));pointer-events:none}',
             '.mopsUserActionsRow{height:28px;display:flex;align-items:center;gap:8px;margin-left:-6px}',
             '@media (hover:none){.mopsUserActionsRow{opacity:1}}',
           ].join('')
