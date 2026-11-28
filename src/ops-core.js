@@ -38,8 +38,38 @@ export { messageText }
  * 界面上表现为「恢复之后又多出一条『回滚后的节点』」。实测语料里已经出现过
  * 5 次（seq 3424/3658/3689/3721/3746），全部由 dock 用 `mk.seq` 当目标造成。
  */
+export const MARKER_TEXT_PREFIXES = ['[消息回滚]', '[消息删除]']
+
+/** 任何带 well-formed replace surfaceOp 的 system/message（含宿主的系统提示改写）。 */
 export function isMarkerEvent(e) {
   return !!e && e.type === 'system/message' && readReplaceOp(e) !== null
+}
+
+/**
+ * 本插件写的回撤/删除标记（而不是宿主的 compaction checkpoint / 系统提示改写 / tool 改写）。
+ *
+ * 宿主自己也写 replace 事件（语料：compaction checkpoint 5 条、system 改写 137 条、
+ * tool 改写 182 条）；它们同样是 `system/message` 或 user/message + replace op。
+ * 只按「有 replace op」判定会把压缩前的整段历史当回撤标记恢复出去（上下文回涨）。
+ */
+export function isOwnMarkerEvent(e) {
+  if (!isMarkerEvent(e)) return false
+  if (e.type !== 'system/message') return false
+  const src = e.data && e.data.message && e.data.message.source
+  // 只认 system 消息（compaction checkpoint 是 user/message，tool 改写是 tool/result）。
+  // 无 source 的 system/message 只可能来自旧日志/夹具（宿主格式闸要求 source），放行。
+  if (src && (typeof src.kind !== 'string' || !src.kind.startsWith('system'))) return false
+  // 宿主的系统提示改写覆盖 surface 头节点（节点 0），正文是系统提示而不是我们的文案；
+  // 我们的回撤标记即使回撤到第一条（包含节点 0）也一定带 [消息回滚]/[消息删除] 前缀。
+  const sources = Array.isArray(e.sourceEventSeqs) ? e.sourceEventSeqs : []
+  if (sources.includes(0) && sources.length > 1 && src && src.kind === 'system-prompt') {
+    const msg = e.data && e.data.message
+    const content = msg && msg.content
+    const text =
+      Array.isArray(content) && content[0] && typeof content[0].text === 'string' ? content[0].text.trimStart() : ''
+    if (!MARKER_TEXT_PREFIXES.some(prefix => text.startsWith(prefix))) return false
+  }
+  return true
 }
 
 export function planRevert(surface, targetSeq) {
@@ -314,6 +344,46 @@ export function deriveTurnStep(events) {
  *            preamble?: Array, postamble?: Array}}
  */
 /** 合成 turn 落盘后，把宿主 idle agent 的 turn 游标对齐到该 turn（否则下一条真实消息会重号）。 */
+/** 取 live 会话对应的宿主动机（属性优先、ctx.get 兜底；两者都没有返回 null）。 */
+export function liveAgentOf(ctx, session) {
+  if (!session || typeof session.id !== 'string') return null
+  let agents = null
+  try {
+    if (ctx && ctx.agents) agents = ctx.agents
+  } catch {
+    /* getter threw */
+  }
+  if (!agents) {
+    try {
+      agents = ctx && typeof ctx.get === 'function' ? ctx.get('agents') : null
+    } catch {
+      /* absent */
+    }
+  }
+  try {
+    return agents && typeof agents.get === 'function' ? agents.get(session.id) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 合成 turn 前置闸：宿主动机不是 idle（running / maintenance…）时**不要写**合成窗口。
+ *
+ * 为什么必须拒绝而不是写完再对齐：`alignLiveTurnCursor` 只在 `phase.kind === 'idle'`
+ * 时推进 `lastTurn`；maintenance 结束会用**进入前的** lastTurn 还原。写进去的
+ * turn/start(N) 就会和宿主下一轮使用的 N 重号，加载端关系闸拒绝整份日志
+ * （`turn/start does not open the expected turn`）→ 会话直接打不开。
+ */
+export function livePhaseError(ctx, session) {
+  const agent = liveAgentOf(ctx, session)
+  if (!agent) return null
+  const phase = agent.phase
+  const kind = phase && typeof phase.kind === 'string' ? phase.kind : null
+  if (kind && kind !== 'idle') return new OpsError(`session is busy (agent phase ${kind}); stop it and retry`, 409)
+  return null
+}
+
 export function alignLiveTurnCursor(ctx, session, turn) {
   if (!Number.isSafeInteger(turn) || turn < 1 || !session || typeof session.id !== 'string') return false
   // 0.11.4：插件 `inject` 故意留空（tools 是可选增强），因此 `ctx.agents`
@@ -509,6 +579,12 @@ export function planRestore(events, restoreSeq, upToSeq, excludeSeqs) {
   if (!range) {
     throw new OpsError(`restore: seq ${restoreSeq} is not a revert/delete marker event (no well-formed replace surfaceOp)`, 409)
   }
+  if (!isOwnMarkerEvent(ev)) {
+    throw new OpsError(
+      `restore: seq ${restoreSeq} is not a message-ops revert marker (it is a host surface rewrite such as a compaction checkpoint) — refusing to replay its shadowed history`,
+      409,
+    )
+  }
   const { startSeq, endSeq } = range
   // 0.8.0 按轮步进：upToSeq 给定则只重放到该 seq（含），后续仍保持遮蔽；
   // excludeSeqs = 已重放过（先前轮次 notice 的 restoredSourceSeqs 并集），
@@ -629,10 +705,25 @@ export function applyRestore(session, plan, { flush } = {}) {
     { surfaceOp: 'append' },
   )
   if (noticeEvent && noticeEvent.seq != null) eventSeqs.push(noticeEvent.seq)
-  for (const item of plan.discard ? [] : plan.replayable) {
-    const event = session.append(item.type, replayEventData(item, ts), { surfaceOp: 'append' })
-    if (event && event.seq != null) eventSeqs.push(event.seq)
+  // 0.32.0（宿主契约）：UI 用 `(turn, step)` 作为 assistant 消息的 id，同一步只保留
+  // **最后一条** assistant/message（后到的整体覆写）。所以重放多条助手回答时必须
+  // 每条单独占一个 step，否则用户看到的恢复只有最后一条（静默丢显）。
+  let step = ts.step
+  let assistantInStep = false
+  const advanceStep = () => {
+    session.append('step/end', { turn: ts.turn, step })
+    step += 1
+    session.append('step/start', { turn: ts.turn, step })
+    assistantInStep = false
+    plan.finalStep = step
   }
+  for (const item of plan.discard ? [] : plan.replayable) {
+    if (item.role === 'assistant' && assistantInStep) advanceStep()
+    const event = session.append(item.type, replayEventData(item, { turn: ts.turn, step }), { surfaceOp: 'append' })
+    if (event && event.seq != null) eventSeqs.push(event.seq)
+    if (item.role === 'assistant') assistantInStep = true
+  }
+  plan.finalStep = step
   if (flush) {
     try {
       flush()
@@ -679,6 +770,9 @@ function isReplayableMessage(e) {
         : null
   // 没有 source 的旧日志 / 夹具：按用户内容处理（真实 v4 注入行一定带 kind）
   if (!source) return true
+  // 0.32.0：恢复副本（带 replayedFrom）不是新的输入，不能再被当成待恢复轮
+  // ——否则「回撤 → 恢复 → 再回撤」会把副本再复制一遍（第三份内容进上下文）。
+  if (Object.hasOwn(source, 'replayedFrom')) return false
   return source.kind === 'user'
 }
 
@@ -733,6 +827,9 @@ export function restoreProgress(events, markerSeq) {
   if (!marker) return null
   const range = readReplaceOp(marker)
   if (!range) return null
+  // 宿主的 replace 事件（compaction checkpoint / 系统提示改写）不是回撤标记：
+  // 不产生「待恢复轮」，否则 dock 会列出压缩前的整段历史并可点恢复。
+  if (!isOwnMarkerEvent(marker)) return null
   const { startSeq, endSeq } = range
   const candidates = restoreCandidates(list, marker, range)
   const notices = list.filter(e => e && e.data && e.data.restoresSeq === markerSeq)
@@ -807,6 +904,7 @@ export function restoreProgressFromIndex(index, markerSeq) {
   if (!marker) return null
   const range = readReplaceOp(marker)
   if (!range) return null
+  if (!isOwnMarkerEvent(marker)) return null
   const { startSeq, endSeq } = range
   // 0.26.0：候选集走与 restoreProgress 完全相同的单点口径（遮蔽集，非数值区间）。
   const shadowed = markerShadowedSeqs([], marker, index.fold)
@@ -1137,6 +1235,11 @@ export function planRevertFromEvents(events, targetSeq) {
   if (isMarkerEvent(targetEvent)) {
     throw new OpsError(`seq ${targetSeq} is a revert/delete marker, not a message — restore it instead of reverting it`, 409)
   }
+  if (readReplaceOp(targetEvent) !== null) {
+    // 宿主自己的 replace 事件（compaction checkpoint / 系统提示改写 / tool 改写）
+    // 不是可回滚的消息：遮蔽它会让模型同时看不到摘要与原文。
+    throw new OpsError(`seq ${targetSeq} is a host surface rewrite, not a message — refusing to revert it`, 409)
+  }
   // 一次折叠同时产出「全部 surface 节点」与「message 节点」（旧实现折叠两遍，
   // 大日志上 planRevertFromEvents 实测 141.4 ms，其中一半是白重算）。
   const state = foldSurfaceNodes(events)
@@ -1173,6 +1276,9 @@ export function planDeleteFromEvents(events, seq) {
   const targetEvent = (events ?? []).find(e => e && e.seq === seq)
   if (isMarkerEvent(targetEvent)) {
     throw new OpsError(`seq ${seq} is a revert/delete marker, not a message — restore it instead of deleting it`, 409)
+  }
+  if (readReplaceOp(targetEvent) !== null) {
+    throw new OpsError(`seq ${seq} is a host surface rewrite, not a message — refusing to delete it`, 409)
   }
   const state = foldSurfaceNodes(events)
   const visible = state.nodes.filter(q => {

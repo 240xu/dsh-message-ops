@@ -197,9 +197,9 @@
           // 头部 42px：图标 + label + 折叠预览 + 旋转 chevron
           '.mopsRdHead{display:flex;width:100%;height:40px;align-items:center;gap:8px;padding:0 8px 0 16px;cursor:pointer;user-select:none;font:inherit;text-align:left;color:inherit;background:none;border:0;border-radius:0}',
           '.mopsRdIcon{display:inline-flex;color:var(--dsw-alias-label-tertiary,#9a9aa0);flex:none}',
-          '.mopsRdLabel{font-size:13px;font-weight:500;line-height:20px;letter-spacing:-.04px;flex:none;cursor:default;color:var(--dsw-alias-label-primary,inherit)}',
+          '.mopsRdLabel{font-size:13px;font-weight:500;line-height:20px;letter-spacing:-.04px;flex:none;cursor:pointer;color:var(--dsw-alias-label-primary,inherit)}',
           '.mopsRdLabelCollapsed{color:var(--dsw-alias-label-secondary,#a8a8ae)}',
-          '.mopsRdPreview{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:400;line-height:20px;letter-spacing:-.04px;cursor:default;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
+          '.mopsRdPreview{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:400;line-height:20px;letter-spacing:-.04px;cursor:pointer;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
           '.mopsRdChevronWrap{margin-left:auto;flex:none;display:inline-flex;align-items:center}',
           '.mopsRdChevron{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
           '.mopsRdNote{padding:2px 16px 8px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary,#a8a8ae)}',
@@ -216,6 +216,13 @@
 
       useEffect(() => {
         let alive = true
+        // F3：切会话先清空上一个会话的贴条状态 —— 否则新会话在首拉返回前
+        // 会显示旧会话的回撤行，点了会用「新会话 id + 旧 seq」真的落盘。
+        setMarkers(null)
+        setShadowCount(0)
+        setRestoring(null)
+        setNote('')
+        setOpen(false)
         const onChange = () => load()
         window.addEventListener(CHANGED_EVENT, onChange)
         const load = () => {
@@ -233,7 +240,7 @@
               // 对非 2xx / ok!==true 会 throw，被下面 catch 吞掉），它的序号已被占用，
               // 先发那次**成功的**好响应就会被这里丢弃 → markers 停在旧值且无重试。
               // 故另记一个「已落地序号」，失败不回滚它。
-              if (reqSeq !== reqSeqRef.current || reqSeq <= landedSeqRef.current) return
+              if (reqSeq <= landedSeqRef.current) return
               landedSeqRef.current = reqSeq
               const msgs = data.messages || []
               syncSyntheticTurnStyle(msgs)
@@ -359,6 +366,12 @@
             // 否则连点会重复重放同一批消息。
             // 0.5.0：恢复后重建会话视图（重放消息立即可见）
             // 0.26.0：统一走 safeOpenSession（失败 warn —— 审计 §2.3 指出的 6 处吞错之一）
+            // F2：POST 期间用户可能已切到别的会话（组件不取消在途 promise）。
+            // 切走了就别 openSession 把人拽回 A —— 反馈照常给，视图不动。
+            if (bareSessionId(__currentSessionId) !== bareSessionId(sessionId)) {
+              setNote(doneText)
+              return
+            }
             safeOpenSession(sessionId, 'dock-restore')
             // 0.9.1：重放的消息带**新 seq**，被恢复的行必须解除 hidden；dock 的
             // marker 列表要按权威数据重算（restoreComplete 会变 true）后重拉。
@@ -367,8 +380,11 @@
             // 自带 300ms 尾随防抖）。恢复是**重放**语义：重放出来的消息带新 seq，
             // 被恢复的行必须解除 hidden —— 这条兜底路径必须留，只是不再让用户白等。
             if (__refreshSurface) __refreshSurface(sessionId)
+            // F8：本地先摘掉这一行（给即时反馈，且重拉失败时不留下可点的死行）。
+            setMarkers(prev => (prev ? prev.filter(m => m.seq !== row.seq) : prev))
             const fresh = await fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sessionId)).catch(() => null)
             if (fresh && fresh.ok) setMarkers(activeMarkers(fresh.messages || []))
+            else loadRef.current()
           })
           .catch(reason => {
             const isStale = reason && (reason.status === 409 || /409/.test(String(reason.message || '')))

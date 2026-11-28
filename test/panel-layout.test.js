@@ -46,11 +46,13 @@ test('关闭按钮是右上角叉叉且可键盘操作', () => {
   const flatSrc = src.replace(/\s+/g, ' ')
   const at = flatSrc.indexOf("className: 'mopsPanelClose'")
   assert.ok(at >= 0, '找不到关闭按钮的 className')
-  const m = [flatSrc.slice(Math.max(0, at - 300), at + 400)]
-  assert.ok(m, '找不到关闭按钮')
-  assert.match(m[0], /type: 'button'/, '必须是 button 才能被键盘触发')
-  assert.match(m[0], /aria-label/, '需要无障碍名称')
-  assert.match(m[0], /onClick: close/, '点击要真的关闭')
+  // 注意：这里是**切片里真的有这些形态**，不是「切片非空」——
+  // 旧写法 `const m = [slice...]; assert.ok(m)` 是恒真断言（数组永远非空）。
+  const seg = flatSrc.slice(Math.max(0, at - 300), at + 400)
+  assert.ok(seg.includes("className: 'mopsPanelClose'"), '切片必须包含关闭按钮')
+  assert.match(seg, /type: 'button'/, '必须是 button 才能被键盘触发')
+  assert.match(seg, /aria-label/, '需要无障碍名称')
+  assert.match(seg, /onClick: close/, '点击要真的关闭')
 })
 
 test('居中模态必须锁背景滚动，且关闭后精确还原', () => {

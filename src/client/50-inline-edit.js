@@ -190,8 +190,12 @@
       const paint = () => {
         const running = runningNow()
         ta.readOnly = saving
-        cancelBtn.disabled = saving
-        sendBtn.disabled = saving || running || ta.value.trim() === ''
+        // 保存中不要 disabled：Chrome 对 disabled 元素会立刻失焦，
+        // 焦点掉到 BODY 后 Esc（挂在 wrap 上）也收不到。用 aria-disabled 表达。
+        cancelBtn.disabled = false
+        cancelBtn.setAttribute('aria-disabled', saving ? 'true' : 'false')
+        sendBtn.disabled = false
+        sendBtn.setAttribute('aria-disabled', saving || running || ta.value.trim() === '' ? 'true' : 'false')
         sendBtn.textContent = saving ? __t('edit.sending') : __t('edit.send')
         sendBtn.title = running ? __t('edit.running') : __t('edit.shortcut')
         // 运行中不能只靠 tooltip：把原因写进可见的说明行（D-3 文案保留）
@@ -249,6 +253,7 @@
       })
       sendBtn.addEventListener('click', e => {
         e.preventDefault()
+        if (saving || sendBtn.getAttribute('aria-disabled') === 'true') return
         submit()
       })
       ta.addEventListener('input', () => {

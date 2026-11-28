@@ -153,12 +153,13 @@
      * @param {number} [timeoutMs] 超时（默认 15s）
      * @returns {Promise<Response>} fetch 响应
      */
-    function fetchWithTimeout(url, init, timeoutMs) {
+    function fetchWithTimeout(url, init, timeoutMs, fetchImpl) {
       const limit = Number.isSafeInteger(timeoutMs) ? timeoutMs : 15000
-      if (typeof AbortController !== 'function') return fetch(url, init)
+      const doFetch = typeof fetchImpl === 'function' ? fetchImpl : fetch
+      if (typeof AbortController !== 'function') return doFetch(url, init)
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), limit)
-      return fetch(url, Object.assign({}, init, { signal: controller.signal })).finally(() => clearTimeout(timer))
+      return doFetch(url, Object.assign({}, init, { signal: controller.signal })).finally(() => clearTimeout(timer))
     }
 
     /** 把超时/中止错误转成可读文案（其它错误原样交给 errText）。 */

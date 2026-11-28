@@ -256,8 +256,18 @@
           // 138 点采样 + 原生鼠标点击验证过：运行中 disabled=false、可点开）。
           // 保留 running 字样是**告知**，不是禁用；视觉上只做轻微淡化，不再用
           // 0.5 那样容易被读成「禁用」的透明度。
+          // F6：点击后到写请求收敛前，按钮处于 busy —— scan 每帧都会跑，
+          // 这里若无条件 disabled=false，同一次意图会被重复点出第二次 POST。
+          if (btn.getAttribute('data-mops-busy') === '1') {
+            btn.disabled = true
+            return
+          }
           btn.disabled = false
-          const running = rowsCache.running === true
+          // F11：running 只在缓存属于当前会话时可信（切会话的 200ms 窗口内
+          // 旧会话的 running 会把新会话的按钮/编辑器说成「运行中」）。
+          const cacheSid = rowsCache.sid
+          const sameSession = !cacheSid || !__currentSessionId || bareSessionId(cacheSid) === bareSessionId(__currentSessionId)
+          const running = sameSession && rowsCache.running === true
           if (isEdit) {
             btn.title = running ? __t('edit.running') : __t(hintKey)
             // running 是「可点但发送要等」的信号：写进 aria 与 data-*，样式只做
@@ -352,6 +362,7 @@
         const rawSid = __currentSessionId
         if (!rawSid) return
         btn.disabled = true
+        if (btn && btn.setAttribute) btn.setAttribute('data-mops-busy', '1')
         // 0.25.0（手感）：ensureAssign 内部第一件事就是 fetchRows，并把同一个
         // cache 返回出来 —— 旧实现在它后面再 fetchRows(rawSid) 一次是纯重复
         // （命中 8s 缓存只是空转，未命中时平白多打一次 GET /messages）。
@@ -509,6 +520,7 @@
           .finally(() => {
             // 0.26.0：收尾交给 syncEnabled 而不是无条件 disabled=false ——
             // 配对失败的块必须保持 disabled（抛 true 会让装饰按钮可点且点了报错）。
+            if (btn && btn.removeAttribute) btn.removeAttribute('data-mops-busy')
             syncEnabled(block, btn)
           })
       }

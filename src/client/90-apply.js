@@ -96,6 +96,9 @@
         rehydrateInlineEdit,
         // 0.31.0：宿主 devkit 缺席时的自绘反馈（真执行测试用）
         notifyDone,
+        // 0.32.0：Esc 分层决策 / 超时请求（真执行测试用）
+        panelEscapeAction,
+        fetchWithTimeout,
         // 0.24.0 P4：按会话隔离的 InputActions 访问面（真执行测试用）
         rememberInputActions,
         forgetInputActions,

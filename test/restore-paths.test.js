@@ -38,7 +38,7 @@ function fixtureEvents() {
       {
         turn: 1,
         step: 1,
-        message: { id: 'mk', role: 'system', source: { kind: 'system' }, content: [{ type: 'text', text: '[消息回滚] 已回滚到 seq 3 之后的 2 个节点' }] },
+        message: { id: 'mk', role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: '[消息回滚] 已回滚到 seq 3 之后的 2 个节点' }] },
       },
       { sourceEventSeqs: [3, 4], surfaceOp: { op: 'replace', startSeq: 3, endSeq: 4 } },
     ),

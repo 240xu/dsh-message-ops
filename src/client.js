@@ -327,6 +327,7 @@ window.__ModuleLoader__.load({
       'panel.branch': '从此条分叉',
       'panel.branchHint': '复制此条之前的对话到新会话，并把此条原文放回新会话输入框',
       'panel.branchDone': '已分叉：新会话 {id}',
+      'panel.textFail': '读取原文失败，无法分叉（不会用摘要代替）。',
       'panel.branchUserOnly': '分叉只对用户消息可用（AI 消息没有可回填的原文）',
       // 0.17.0（冲突 R2）：行为是「复制原文到输入框」，不修改原消息。
       // 旧文案「编辑并重发」暗示会改原消息，实测会误导（发出后是新增一条，
@@ -442,6 +443,7 @@ window.__ModuleLoader__.load({
       'panel.branch': 'Fork from here',
       'panel.branchHint': 'Copy the conversation above this message into a new session and put this message back in the new composer',
       'panel.branchDone': 'Forked: {id}',
+      'panel.textFail': 'Could not read the original text; branch cancelled (a snippet is never used).',
       'panel.branchUserOnly': 'Fork works on user messages only (assistant messages have no text to hand back)',
       'panel.openNew': 'Open new session',
       'panel.revertDone': 'Revert applied',
@@ -702,13 +704,13 @@ window.__ModuleLoader__.load({
           '.mopsPanel button{font:inherit;color:inherit;border-radius:0}',
           '.mopsPanelHead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 18px 12px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6e6e6)}',
           '.mopsPanelKicker{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
-          '.mopsPanelTitle{font-size:15px;font-weight:600;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}',
+          '.mopsPanelTitle{font-size:15px;font-weight:500;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}',
           '.mopsPanelSub{font-size:11px;color:var(--dsw-alias-label-tertiary,#8a8a8e);margin-top:2px}',
           '.mopsPanelClose{width:30px;height:30px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:transparent;cursor:pointer;font-size:16px;line-height:1;flex:none}',
           '.mopsPanelClose:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(15,17,21,.06))}',
           '.mopsTabs{display:flex;border-bottom:1px solid var(--dsw-alias-border-l2,#e6e6e6)}',
           '.mopsTab{flex:1;padding:9px 12px;border:0;border-bottom:2px solid transparent;background:transparent;cursor:pointer;font-size:12px;color:var(--dsw-alias-label-secondary,#6b6b70)}',
-          '.mopsTab.on{border-bottom-color:var(--dsw-alias-brand-primary,#4d6bfe);color:var(--dsw-alias-label-primary,#0f1115);font-weight:600}',
+          '.mopsTab.on{border-bottom-color:var(--dsw-alias-brand-primary,#4d6bfe);color:var(--dsw-alias-label-primary,#0f1115);font-weight:500}',
           '.mopsSearchRow{display:flex;gap:8px;padding:12px 18px 8px}',
           '.mopsSearch{flex:1;min-width:0;height:32px;border:1px solid var(--dsw-alias-border-l2,#d8d8d8);background:transparent;color:inherit;padding:0 9px;font:inherit;font-size:12px;outline:none}',
           '.mopsSearch:focus{border-color:var(--dsw-alias-brand-primary,#4d6bfe)}',
@@ -724,7 +726,7 @@ window.__ModuleLoader__.load({
           '.mopsRow.on{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 10%,transparent);box-shadow:inset 2px 0 0 var(--dsw-alias-brand-primary,#4d6bfe)}',
           '.mopsRow.shadowed{opacity:.42}',
           '.mopsSeq{font-variant-numeric:tabular-nums;font-size:10px;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
-          '.mopsRole{width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--dsw-alias-border-l2,#d8d8d8);font-size:9px;font-weight:600;color:var(--dsw-alias-label-secondary,#6b6b70)}',
+          '.mopsRole{width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--dsw-alias-border-l2,#d8d8d8);font-size:9px;font-weight:500;color:var(--dsw-alias-label-secondary,#6b6b70)}',
           '.mopsSnippet{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}',
           '.mopsClock{font-size:10px;color:var(--dsw-alias-label-tertiary,#9a9aa0);text-align:right;font-variant-numeric:tabular-nums}',
           '.mopsEmpty{padding:28px 18px;color:var(--dsw-alias-label-tertiary,#8a8a8e);font-size:12px}',
@@ -736,7 +738,7 @@ window.__ModuleLoader__.load({
           '.mopsDetailHint{padding:10px 0 14px;color:var(--dsw-alias-label-tertiary,#8a8a8e);font-size:12px}',
           '.mopsActions{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}',
           '.mopsActionConfirm{display:flex;flex-direction:column;gap:7px;margin-top:10px;padding:10px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:var(--dsw-alias-bg-layer-1,#fff)}',
-          '.mopsImpactTitle{font-size:12px;font-weight:600}',
+          '.mopsImpactTitle{font-size:12px;font-weight:500}',
           '.mopsImpact{font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary,#6b6b70)}',
           // 常显隐私告知条：左竖线 + 灰底，与红色错误条区分；不可关闭，避免"勾了就真删"的误解
           '.mopsAction{height:30px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2,#cfcfcf);background:transparent;cursor:pointer;font-size:11px}',
@@ -762,7 +764,7 @@ window.__ModuleLoader__.load({
           '.mopsConfirmRow{display:flex;gap:8px;margin-top:4px}',
           '.mopsTrashItem{display:flex;align-items:center;gap:10px;padding:11px 18px;border-bottom:1px solid var(--dsw-alias-border-l1,#f0f0f0)}',
           '.mopsTrashMain{flex:1;min-width:0}',
-          '.mopsTrashTitle{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+          '.mopsTrashTitle{font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
           '.mopsTrashMeta{font-size:10px;color:var(--dsw-alias-label-tertiary,#8a8a8e);margin-top:2px}',
           '@media(max-width:760px){.mopsPanelScrim{padding:0}.mopsPanel{width:100%;height:100%;max-width:100%;max-height:100%;border:0}.mopsDetail{max-height:42%}}',
         ].join('')
@@ -773,6 +775,21 @@ window.__ModuleLoader__.load({
     }
 
     // ══ 30-panel · 操作面板（列表 / 全文预览 / 回撤 / 删除 / 分叉 / 会话删除） ══
+    /**
+     * 面板 Esc 的分层决策：busy 期间忽略 → 先退确认层 → 再清搜索 → 最后才关面板。
+     * 抽成纯函数是为了能真执行断言（原先埋在 onKey 闭包里，零测试）。
+     * @param {{busy: boolean, confirmDelete: boolean, confirmAction: string|null, query: string}} state
+     * @returns {'ignore'|'closeConfirm'|'cancelAction'|'clearQuery'|'close'}
+     */
+    function panelEscapeAction(state) {
+      const s = state || {}
+      if (s.busy) return 'ignore'
+      if (s.confirmDelete) return 'closeConfirm'
+      if (s.confirmAction) return 'cancelAction'
+      if (s.query && String(s.query).trim()) return 'clearQuery'
+      return 'close'
+    }
+
     function OpsPanel(props) {
       const t = (props && props.t) || __t
       useLocaleRevision()
@@ -1039,14 +1056,16 @@ window.__ModuleLoader__.load({
         if (!open) return undefined
         const onKey = e => {
           if (e.key === 'Escape') {
-            if (busy) return
-            if (confirmDelete) closeConfirm()
-            else if (confirmAction) cancelAction()
-            // 有搜索词时 Esc = 退一步（清过滤），不是把整个面板关掉
-            else if (query.trim()) {
+            const action = panelEscapeAction({ busy, confirmDelete, confirmAction, query })
+            if (action === 'ignore') return
+            if (action === 'closeConfirm') return closeConfirm()
+            if (action === 'cancelAction') return cancelAction()
+            if (action === 'clearQuery') {
               setQuery('')
               clearPick()
-            } else close()
+              return
+            }
+            close()
           } else if (e.key === '/') {
             if (confirmDelete || confirmAction) return
             const el = e.target
@@ -1611,7 +1630,7 @@ window.__ModuleLoader__.load({
           target.running && tab === 'messages' && !confirmAction
             ? React.createElement('div', { className: 'mopsBanner warn' }, t('panel.running'))
             : null,
-          error ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, error) : null,
+          error && !confirmAction ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, error) : null,
           done
             ? React.createElement(
                 'div',
@@ -2495,8 +2514,12 @@ window.__ModuleLoader__.load({
       const paint = () => {
         const running = runningNow()
         ta.readOnly = saving
-        cancelBtn.disabled = saving
-        sendBtn.disabled = saving || running || ta.value.trim() === ''
+        // 保存中不要 disabled：Chrome 对 disabled 元素会立刻失焦，
+        // 焦点掉到 BODY 后 Esc（挂在 wrap 上）也收不到。用 aria-disabled 表达。
+        cancelBtn.disabled = false
+        cancelBtn.setAttribute('aria-disabled', saving ? 'true' : 'false')
+        sendBtn.disabled = false
+        sendBtn.setAttribute('aria-disabled', saving || running || ta.value.trim() === '' ? 'true' : 'false')
         sendBtn.textContent = saving ? __t('edit.sending') : __t('edit.send')
         sendBtn.title = running ? __t('edit.running') : __t('edit.shortcut')
         // 运行中不能只靠 tooltip：把原因写进可见的说明行（D-3 文案保留）
@@ -2554,6 +2577,7 @@ window.__ModuleLoader__.load({
       })
       sendBtn.addEventListener('click', e => {
         e.preventDefault()
+        if (saving || sendBtn.getAttribute('aria-disabled') === 'true') return
         submit()
       })
       ta.addEventListener('input', () => {
@@ -2790,12 +2814,13 @@ window.__ModuleLoader__.load({
      * @param {number} [timeoutMs] 超时（默认 15s）
      * @returns {Promise<Response>} fetch 响应
      */
-    function fetchWithTimeout(url, init, timeoutMs) {
+    function fetchWithTimeout(url, init, timeoutMs, fetchImpl) {
       const limit = Number.isSafeInteger(timeoutMs) ? timeoutMs : 15000
-      if (typeof AbortController !== 'function') return fetch(url, init)
+      const doFetch = typeof fetchImpl === 'function' ? fetchImpl : fetch
+      if (typeof AbortController !== 'function') return doFetch(url, init)
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), limit)
-      return fetch(url, Object.assign({}, init, { signal: controller.signal })).finally(() => clearTimeout(timer))
+      return doFetch(url, Object.assign({}, init, { signal: controller.signal })).finally(() => clearTimeout(timer))
     }
 
     /** 把超时/中止错误转成可读文案（其它错误原样交给 errText）。 */
@@ -3179,9 +3204,9 @@ window.__ModuleLoader__.load({
           // 头部 42px：图标 + label + 折叠预览 + 旋转 chevron
           '.mopsRdHead{display:flex;width:100%;height:40px;align-items:center;gap:8px;padding:0 8px 0 16px;cursor:pointer;user-select:none;font:inherit;text-align:left;color:inherit;background:none;border:0;border-radius:0}',
           '.mopsRdIcon{display:inline-flex;color:var(--dsw-alias-label-tertiary,#9a9aa0);flex:none}',
-          '.mopsRdLabel{font-size:13px;font-weight:500;line-height:20px;letter-spacing:-.04px;flex:none;cursor:default;color:var(--dsw-alias-label-primary,inherit)}',
+          '.mopsRdLabel{font-size:13px;font-weight:500;line-height:20px;letter-spacing:-.04px;flex:none;cursor:pointer;color:var(--dsw-alias-label-primary,inherit)}',
           '.mopsRdLabelCollapsed{color:var(--dsw-alias-label-secondary,#a8a8ae)}',
-          '.mopsRdPreview{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:400;line-height:20px;letter-spacing:-.04px;cursor:default;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
+          '.mopsRdPreview{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:400;line-height:20px;letter-spacing:-.04px;cursor:pointer;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
           '.mopsRdChevronWrap{margin-left:auto;flex:none;display:inline-flex;align-items:center}',
           '.mopsRdChevron{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
           '.mopsRdNote{padding:2px 16px 8px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary,#a8a8ae)}',
@@ -3198,6 +3223,13 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         let alive = true
+        // F3：切会话先清空上一个会话的贴条状态 —— 否则新会话在首拉返回前
+        // 会显示旧会话的回撤行，点了会用「新会话 id + 旧 seq」真的落盘。
+        setMarkers(null)
+        setShadowCount(0)
+        setRestoring(null)
+        setNote('')
+        setOpen(false)
         const onChange = () => load()
         window.addEventListener(CHANGED_EVENT, onChange)
         const load = () => {
@@ -3215,7 +3247,7 @@ window.__ModuleLoader__.load({
               // 对非 2xx / ok!==true 会 throw，被下面 catch 吞掉），它的序号已被占用，
               // 先发那次**成功的**好响应就会被这里丢弃 → markers 停在旧值且无重试。
               // 故另记一个「已落地序号」，失败不回滚它。
-              if (reqSeq !== reqSeqRef.current || reqSeq <= landedSeqRef.current) return
+              if (reqSeq <= landedSeqRef.current) return
               landedSeqRef.current = reqSeq
               const msgs = data.messages || []
               syncSyntheticTurnStyle(msgs)
@@ -3341,6 +3373,12 @@ window.__ModuleLoader__.load({
             // 否则连点会重复重放同一批消息。
             // 0.5.0：恢复后重建会话视图（重放消息立即可见）
             // 0.26.0：统一走 safeOpenSession（失败 warn —— 审计 §2.3 指出的 6 处吞错之一）
+            // F2：POST 期间用户可能已切到别的会话（组件不取消在途 promise）。
+            // 切走了就别 openSession 把人拽回 A —— 反馈照常给，视图不动。
+            if (bareSessionId(__currentSessionId) !== bareSessionId(sessionId)) {
+              setNote(doneText)
+              return
+            }
             safeOpenSession(sessionId, 'dock-restore')
             // 0.9.1：重放的消息带**新 seq**，被恢复的行必须解除 hidden；dock 的
             // marker 列表要按权威数据重算（restoreComplete 会变 true）后重拉。
@@ -3349,8 +3387,11 @@ window.__ModuleLoader__.load({
             // 自带 300ms 尾随防抖）。恢复是**重放**语义：重放出来的消息带新 seq，
             // 被恢复的行必须解除 hidden —— 这条兜底路径必须留，只是不再让用户白等。
             if (__refreshSurface) __refreshSurface(sessionId)
+            // F8：本地先摘掉这一行（给即时反馈，且重拉失败时不留下可点的死行）。
+            setMarkers(prev => (prev ? prev.filter(m => m.seq !== row.seq) : prev))
             const fresh = await fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sessionId)).catch(() => null)
             if (fresh && fresh.ok) setMarkers(activeMarkers(fresh.messages || []))
+            else loadRef.current()
           })
           .catch(reason => {
             const isStale = reason && (reason.status === 409 || /409/.test(String(reason.message || '')))
@@ -3755,8 +3796,18 @@ window.__ModuleLoader__.load({
           // 138 点采样 + 原生鼠标点击验证过：运行中 disabled=false、可点开）。
           // 保留 running 字样是**告知**，不是禁用；视觉上只做轻微淡化，不再用
           // 0.5 那样容易被读成「禁用」的透明度。
+          // F6：点击后到写请求收敛前，按钮处于 busy —— scan 每帧都会跑，
+          // 这里若无条件 disabled=false，同一次意图会被重复点出第二次 POST。
+          if (btn.getAttribute('data-mops-busy') === '1') {
+            btn.disabled = true
+            return
+          }
           btn.disabled = false
-          const running = rowsCache.running === true
+          // F11：running 只在缓存属于当前会话时可信（切会话的 200ms 窗口内
+          // 旧会话的 running 会把新会话的按钮/编辑器说成「运行中」）。
+          const cacheSid = rowsCache.sid
+          const sameSession = !cacheSid || !__currentSessionId || bareSessionId(cacheSid) === bareSessionId(__currentSessionId)
+          const running = sameSession && rowsCache.running === true
           if (isEdit) {
             btn.title = running ? __t('edit.running') : __t(hintKey)
             // running 是「可点但发送要等」的信号：写进 aria 与 data-*，样式只做
@@ -3851,6 +3902,7 @@ window.__ModuleLoader__.load({
         const rawSid = __currentSessionId
         if (!rawSid) return
         btn.disabled = true
+        if (btn && btn.setAttribute) btn.setAttribute('data-mops-busy', '1')
         // 0.25.0（手感）：ensureAssign 内部第一件事就是 fetchRows，并把同一个
         // cache 返回出来 —— 旧实现在它后面再 fetchRows(rawSid) 一次是纯重复
         // （命中 8s 缓存只是空转，未命中时平白多打一次 GET /messages）。
@@ -4008,6 +4060,7 @@ window.__ModuleLoader__.load({
           .finally(() => {
             // 0.26.0：收尾交给 syncEnabled 而不是无条件 disabled=false ——
             // 配对失败的块必须保持 disabled（抛 true 会让装饰按钮可点且点了报错）。
+            if (btn && btn.removeAttribute) btn.removeAttribute('data-mops-busy')
             syncEnabled(block, btn)
           })
       }
@@ -4806,6 +4859,9 @@ window.__ModuleLoader__.load({
         rehydrateInlineEdit,
         // 0.31.0：宿主 devkit 缺席时的自绘反馈（真执行测试用）
         notifyDone,
+        // 0.32.0：Esc 分层决策 / 超时请求（真执行测试用）
+        panelEscapeAction,
+        fetchWithTimeout,
         // 0.24.0 P4：按会话隔离的 InputActions 访问面（真执行测试用）
         rememberInputActions,
         forgetInputActions,

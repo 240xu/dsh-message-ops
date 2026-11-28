@@ -43,7 +43,7 @@ function fixtureEvents() {
       {
         turn: 1,
         step: 1,
-        message: { id: 'mk', role: 'system', source: { kind: 'system' }, content: [{ type: 'text', text: '[消息回滚] 已回滚到 seq 3 之后的 2 个节点' }] },
+        message: { id: 'mk', role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: '[消息回滚] 已回滚到 seq 3 之后的 2 个节点' }] },
       },
       { sourceEventSeqs: [3, 4], surfaceOp: { op: 'replace', startSeq: 3, endSeq: 4 } },
     ),
@@ -83,7 +83,9 @@ function ctxFor({ log, nodes, failOn }) {
     },
   }
   const sessions = { get: id => (id === SID ? session : undefined), list: () => [session] }
-  const agents = { get: () => ({ status: 'idle' }) }
+  // 真实宿主 agent 有 phase/setPhase；对齐成功才说明「合成 turn 不会重号」。
+  const agent = { status: 'idle', phase: { kind: 'idle', lastTurn: 1 }, setPhase: next => { agent.phase = next } }
+  const agents = { get: () => agent }
   const ctx = { sessions, agents, get: n => (n === 'sessions' ? sessions : n === 'agents' ? agents : undefined) }
   return { ctx, session, attempts, failing }
 }

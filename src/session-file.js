@@ -175,7 +175,13 @@ function collectHeaderAndEvents(text, events) {
  */
 export function readSessionFile(file) {
   const buf = fs.readFileSync(file)
-  const { frames } = scanZstdFrames(buf)
+  const { frames, tornStart } = scanZstdFrames(buf)
+  if (tornStart !== undefined) {
+    // 0.32.0：尾部半帧（写入中被杀/断电）不是坏日志 —— 宿主把它当「未提交」丢弃并修复。
+    // 旧实现逐帧解压 → zstd 抛错 → 所有读路由 500（用户看到「插件坏了」）。
+    frames.pop()
+    console.warn('[message-ops] session log has a torn tail; ignoring the last frame:', file)
+  }
   if (frames.length === 0) throw new Error('empty or header-less session log')
   const events = []
   let header = null
@@ -511,7 +517,11 @@ const yieldToLoop = () => new Promise(resolve => setImmediate(resolve))
  */
 export async function readSessionFileAsync(file, { framesPerYield = 8, frameBudget = 500 } = {}) {
   const buf = await fs.promises.readFile(file)
-  const { frames } = scanZstdFrames(buf)
+  const { frames, tornStart } = scanZstdFrames(buf)
+  if (tornStart !== undefined) {
+    frames.pop()
+    console.warn('[message-ops] session log has a torn tail; ignoring the last frame:', file)
+  }
   if (frames.length === 0) throw new Error('empty or header-less session log')
   const events = []
   let header = null

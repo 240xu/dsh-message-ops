@@ -290,36 +290,42 @@ test('② 反向区间按节点序遮蔽（afcc marker 718 replace(530,465)）',
   assert.deepEqual(diskSurfaceNodes(events), [718], '718 遮蔽了 [530,202,204,465]')
   assert.deepEqual(diskSurfaceNodes(events), refold(events))
 
-  const plan = planRestore(events, 718)
-  // 节点序遮蔽集 = [530, 202, 204, 465]（530 是 8..199 的落点，故排在 202 之前），
-  // 其中 204/465 是 tool/result（不可重放 → skipped），530/202 是可重放消息。
-  assert.deepEqual(
-    plan.replayable.map(i => i.seq),
-    [202],
-    '0.28.0：只重放助手回复 202；530 是 compact-checkpoint（摘要，不是用户输入）',
+  // 0.32.0：718 是**宿主**的 compaction checkpoint（user/message + compact-checkpoint），
+  // 不是本插件的回撤标记。旧实现把它当标记恢复 → 把压缩前的整段历史重放进上下文。
+  assert.throws(
+    () => planRestore(events, 718),
+    e => e instanceof OpsError && e.status === 409 && /not a message-ops revert marker/.test(e.message),
+    '宿主 checkpoint 必须拒绝恢复',
   )
-  assert.equal(plan.skipped, 3, '遮蔽集里的 2 条 tool/result + 1 条 checkpoint 计入 skipped')
-
-  const numericRange = events.filter(e => (e.type === 'user/message' || e.type === 'assistant/message') && e.seq >= 465 && e.seq <= 465)
-  assert.equal(numericRange.length, 0, '数值区间里确实没有任何消息（旧口径 →「区间无可重放」的假停用）')
+  assert.equal(restoreProgress(events, 718), null, '外来 checkpoint 不产生「待恢复轮」')
 })
 
-test('② 反向区间的候选必须升序（贴条逐行展示与按轮步进都假定升序）', () => {
+test('② 外来 checkpoint 在贴条/进度路径也不可见（不列待恢复轮）', () => {
   const events = afccFixture()
-  const prog = restoreProgress(events, 718)
-  assert.deepEqual(prog.pendingSeqs, [202], '候选只含可重放消息（202）；checkpoint 530 被排除')
-  assert.deepEqual(pendingRestoreTurns(events, 718), [{ turnSeq: 202, seqs: [202] }])
+  assert.equal(restoreProgress(events, 718), null, '进度为 null → dock 不会列出它')
+  assert.deepEqual(pendingRestoreTurns(events, 718), [], '不得出现任何待恢复轮')
 })
 
-test('② 候选顺序稳定升序（事件数组乱序也要归一化）', () => {
+test('② 自有 marker 的候选顺序稳定升序（事件数组乱序也要归一化）', () => {
   // 生产路径 readSessionFile 返回 seq 升序，但 `planRestore` 的公开签名接受
   // 任意事件数组（历史上所有 fixture 都是手造数组），列表类输出的顺序不能依赖
-  // 「调用方恰好给了升序」—— dav 贴条逐行展示 / step 步进都按 seq 单调递增假设。
-  const shuffled = afccFixture()
-  // 打乱顺序（保持同一份事件，只改数组顺序）
-  const perm = [4, 0, 5, 1, 6, 2, 3].map(i => shuffled[i])
-  const prog = restoreProgress(perm, 718)
-  assert.deepEqual(prog.pendingSeqs, [202], '乱序输入下的候选必须仍按 seq 升序（530 checkpoint 已排除）')
+  // 「调用方恰好给了升序」—— 贴条逐行展示 / step 步进都按 seq 单调递增假设。
+  const base = [
+    { type: 'assistant/message', seq: 9, time: 9, data: { turn: 1, step: 1, message: { id: 'a9', role: 'assistant', source: { kind: 'model', provider: 'p', model: 'm' }, content: [{ type: 'text', text: '答九' }] } }, surfaceOp: 'append' },
+    { type: 'assistant/message', seq: 3, time: 3, data: { turn: 1, step: 1, message: { id: 'a3', role: 'assistant', source: { kind: 'model', provider: 'p', model: 'm' }, content: [{ type: 'text', text: '答三' }] } }, surfaceOp: 'append' },
+    { type: 'assistant/message', seq: 5, time: 5, data: { turn: 1, step: 1, message: { id: 'a5', role: 'assistant', source: { kind: 'model', provider: 'p', model: 'm' }, content: [{ type: 'text', text: '答五' }] } }, surfaceOp: 'append' },
+    {
+      type: 'system/message',
+      seq: 20,
+      time: 20,
+      data: { turn: 1, step: 1, message: { id: 'mk', role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: '[消息回滚] 已回滚到 seq 3' }] } },
+      sourceEventSeqs: [9, 3, 5],
+      surfaceOp: { op: 'replace', startSeq: 3, endSeq: 9 },
+    },
+  ]
+  const perm = [base[3], base[1], base[0], base[2]] // 乱序，且每条只出现一次
+  const prog = restoreProgress(perm, 20)
+  assert.deepEqual(prog.pendingSeqs, [3, 5, 9], '乱序输入下的候选必须仍按 seq 升序')
 })
 
 // ── ③ 节点 0 保护（system prompt）────────────────────────────────────────────

@@ -189,7 +189,8 @@ test('C3 回撤成功但发送被拒：文本放进草稿，不留「看不见�
 test('D1 会话运行中：仍可编辑，发送按钮禁用并说明原因', () => {
   const h = openEditor({ running: true })
   const btn = sendBtnOf(h.wrap())
-  assert.equal(btn.disabled, true)
+  // 0.32.0：保存/运行中不再 disabled（disabled 会让元素立刻失焦），改 aria-disabled。
+  assert.equal(btn.getAttribute('aria-disabled'), 'true')
   assert.match(btn.title, /running|运行/i, '运行中必须说明「要等它停下来」')
   assert.equal(textareaOf(h.wrap()).disabled, false, '编辑本身不拦（纯本地）')
 })

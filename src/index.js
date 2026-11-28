@@ -8,6 +8,8 @@
 
 import { zstdCompressSync } from 'node:zlib'
 import { open as openFile, truncate as truncateFile, stat as statFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { join as joinPath } from 'node:path'
 import {
   isSessionId,
   sessionIdVariants,
@@ -35,6 +37,8 @@ import {
   noticeWindowPostamble,
   sessionLogOf,
   alignLiveTurnCursor,
+  liveAgentOf,
+  livePhaseError,
   OpsError,
   planRevert,
   planDelete,
@@ -978,6 +982,13 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
         if (target && isMarkerEvent(target))
           throw new OpsError(`seq ${seq} is a revert/delete marker and cannot be a ${mode} target (would create a self-eating marker)`, 409)
       }
+      const liveLog = sessionLogOf(session) || []
+      const targetEvent = liveLog.find(e => e && e.seq === seq)
+      if (targetEvent && targetEvent.type === 'tool/result') {
+        // 遮蔽 tool/result 会让 assistant 的 tool-call 失去配对 → 下一次模型请求被拒。
+        // 磁盘路径靠 isSurfaceMessageType 过滤（tool/result 不在消息集），live 侧必须显式拦。
+        throw new OpsError(`seq ${seq} is a tool result, not a message — refusing to ${mode} it`, 409)
+      }
       const plan = mode === 'delete' ? planDelete(session.surface, seq) : planRevert(session.surface, seq)
       const text = mode === 'delete' ? notice : `[消息回滚] 已回滚到 seq ${seq}（含）之后的 ${plan.shadowedSeqs.length} 个节点`
       // 0.8.2：会话 store 命中时走引擎路径 —— 同样要先开合成 turn 窗口，
@@ -996,6 +1007,13 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
       // 日志落成 `step/end, turn/end, step/end, turn/end`。宿主读盘直接判
       // `step/end does not match an open turn and step`，整份会话变 corrupt
       // （实测 session-5b49db5b seq 806-809）。用 closed 标志保证闭环只发生一次。
+      // P0（0.32.0）：宿主动机不在 idle（maintenance 也算 status 空闲）时禁止写合成窗口——
+      // 写完无法推进 lastTurn，宿主下一轮会重号，整份日志被拒读。
+      const phaseErr = livePhaseError(targetCtx, session)
+      if (phaseErr) {
+        withResolveDiag(phaseErr, diag)
+        throw phaseErr
+      }
       let closed = false
       const closeWindow = () => {
         if (closed) return
@@ -1086,7 +1104,12 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
   if (!Number.isSafeInteger(restoreSeq) || restoreSeq < 0) throw new OpsError('invalid seq', 400)
   if (upToSeq !== undefined && (!Number.isSafeInteger(upToSeq) || upToSeq < 0)) throw new OpsError('invalid upToSeq', 400)
   if (isRunning(targetCtx, sessionId)) throw new OpsError('session is running; stop it first', 409)
-  const { logPath } = pickSessionDir(sessionId)
+  const { dir, logPath } = pickSessionDir(sessionId)
+  // store-miss 只能证明「插件解析不到 live 面」，不代表宿主没有写句柄。
+  // 宿主为每个写句柄持有 session.lock；它还在 → 盲写会让宿主下一次 append 重号。
+  if (existsSync(joinPath(dir, 'session.lock'))) {
+    throw new OpsError('session is still held by the host writer (session.lock present); retry after it is released', 409)
+  }
   const { header, events } = await readSessionFileAsync(logPath)
   // 0.8.0（B1 修复）：步进恢复必须排除先前轮次已重放的源 seq，
   // 否则每轮从区间头重放 → 消息副本成倍出现。
@@ -1094,6 +1117,11 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
   const buildPlan = sourceEvents => {
     const window = planNoticeWindow(sourceEvents)
     const progress = restoreProgress(sourceEvents, restoreSeq)
+    if (progress && progress.complete) {
+      // 所有被遮蔽的消息都已重放：再恢复只会写一条「区间无可重放」的假说明
+      //（区间里明明有内容），并且污染上下文。直接拒绝。
+      throw new OpsError('restore: this marker has already been restored (no pending turns)', 409)
+    }
     const restorePlan = planRestore(sourceEvents, restoreSeq, upToSeq, progress ? progress.restoredSeqs : null)
     restorePlan.turnStep = { turn: window.turn, step: window.step }
     if (discard) restorePlan.discard = true
@@ -1117,6 +1145,12 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
     // 日志落成 `step/end, turn/end, step/end, turn/end`，宿主读盘判
     // `step/end does not match an open turn and step`，整份会话 corrupt。
     // 注意：closeWindow 必须声明在 try 之外 —— catch 也要用它。
+    // P0（0.32.0）：与 opsCommit 同款前置闸 —— 非 idle phase 写合成窗口 = 重号风险。
+    const phaseErr = livePhaseError(targetCtx, acq.session)
+    if (phaseErr) {
+      acq.release()
+      throw withResolveDiag(phaseErr, diag)
+    }
     let postamble = []
     let postWrote = 0
     let closed = false
@@ -1135,12 +1169,19 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
     try {
       const liveEvents = sessionLogOf(acq.session)
       if (liveEvents) ({ win, plan } = buildPlan(liveEvents))
-      postamble = noticeWindowPostamble(win)
       for (const pre of noticeWindowPreamble(win)) acq.session.append(pre.kind, pre.data)
       // flush 交给本层：必须在窗口闭合之后，否则落盘日志里会留下一个开着的合成 turn。
       const result = applyRestore(acq.session, plan)
+      // 多条助手重放各占一个 step（否则 UI 只显示最后一条）→ postamble 必须闭合最后一个 step。
+      postamble = noticeWindowPostamble({ ...win, step: Number.isSafeInteger(plan.finalStep) ? plan.finalStep : win.step })
       closeWindow()
       const aligned = win.synthetic ? alignLiveTurnCursor(targetCtx, acq.session, win.turn) : false
+      // 推不动游标时只告警、不把已成功的写入改成失败：phase 闸已经拦掉了唯一会
+      // 「宿主用旧 lastTurn 还原」的情形（maintenance）；其余 false 分支（没有 agent /
+      // 旧宿主没有 setPhase / lastTurn 已 >= turn）都不会造成重号。
+      if (win.synthetic && !aligned) {
+        console.warn('[message-ops] synthetic turn written but agent cursor was not advanced', { session: sessionId, turn: win.turn })
+      }
       flushSessions(targetCtx, acq.session)
       return {
         ok: true,
@@ -1148,11 +1189,20 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
         turnAligned: aligned,
         discarded: plan.discard === true,
         upToSeq: plan.upToSeq,
-        restoredSourceSeqs: plan.replayable.map(i => i.seq),
+        restoredSourceSeqs: plan.discard ? [] : plan.replayable.map(i => i.seq),
         range: { startSeq: plan.startSeq, endSeq: plan.endSeq },
       }
     } catch (err) {
+      postamble = noticeWindowPostamble({ ...win, step: Number.isSafeInteger(plan.finalStep) ? plan.finalStep : win.step })
       closeWindow()
+      // 失败路径同样推进宿主 turn 游标：preamble 可能已经落盘，不推进就会重号。
+      if (win.synthetic) {
+        try {
+          alignLiveTurnCursor(targetCtx, acq.session, win.turn)
+        } catch {
+          /* 尽力而为：对齐失败不覆盖原始错误 */
+        }
+      }
       throw withResolveDiag(err, diag)
     } finally {
       acq.release()
@@ -1184,11 +1234,22 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
     }),
   )
   let offset = 0
+  // 宿主 UI 以 (turn, step) 作 assistant 消息 id：同一步只保留最后一条。
+  // 重放多条助手回答时每条单独占一步，否则恢复后只显示最后一条（静默丢显）。
+  let replayStep = plan.turnStep.step
+  let assistantInStep = false
   for (const item of plan.discard ? [] : plan.replayable) {
-    batch.push(buildReplayEvent({ seq: cursor++, time: noticeBase + ++offset, item, turnStep: plan.turnStep, version }))
+    if (item.role === 'assistant' && assistantInStep) {
+      batch.push({ type: 'step/end', seq: cursor++, time: noticeBase + ++offset, data: { turn: plan.turnStep.turn, step: replayStep } })
+      replayStep += 1
+      batch.push({ type: 'step/start', seq: cursor++, time: noticeBase + ++offset, data: { turn: plan.turnStep.turn, step: replayStep } })
+      assistantInStep = false
+    }
+    batch.push(buildReplayEvent({ seq: cursor++, time: noticeBase + ++offset, item, turnStep: { turn: plan.turnStep.turn, step: replayStep }, version }))
+    if (item.role === 'assistant') assistantInStep = true
   }
   let tail = noticeBase + offset + 1
-  for (const e of noticeWindowPostamble(win)) batch.push({ type: e.kind, seq: cursor++, time: tail++, data: e.data })
+  for (const e of noticeWindowPostamble({ ...win, step: replayStep })) batch.push({ type: e.kind, seq: cursor++, time: tail++, data: e.data })
   await diskAppend(logPath, batch)
   return {
     ok: true,
@@ -1199,7 +1260,7 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
     // discard 的语义是「停用标记、零重放」：与 live 路径（applyRestore 返回 0）一致。
     restoredCount: plan.discard ? 0 : plan.replayable.length,
     upToSeq: plan.upToSeq,
-    restoredSourceSeqs: plan.replayable.map(i => i.seq),
+    restoredSourceSeqs: plan.discard ? [] : plan.replayable.map(i => i.seq),
     skipped: plan.skipped,
     eventSeqs: batch.map(e => e.seq),
     range: { startSeq: plan.startSeq, endSeq: plan.endSeq },

@@ -92,6 +92,7 @@
       'panel.branch': '从此条分叉',
       'panel.branchHint': '复制此条之前的对话到新会话，并把此条原文放回新会话输入框',
       'panel.branchDone': '已分叉：新会话 {id}',
+      'panel.textFail': '读取原文失败，无法分叉（不会用摘要代替）。',
       'panel.branchUserOnly': '分叉只对用户消息可用（AI 消息没有可回填的原文）',
       // 0.17.0（冲突 R2）：行为是「复制原文到输入框」，不修改原消息。
       // 旧文案「编辑并重发」暗示会改原消息，实测会误导（发出后是新增一条，
@@ -207,6 +208,7 @@
       'panel.branch': 'Fork from here',
       'panel.branchHint': 'Copy the conversation above this message into a new session and put this message back in the new composer',
       'panel.branchDone': 'Forked: {id}',
+      'panel.textFail': 'Could not read the original text; branch cancelled (a snippet is never used).',
       'panel.branchUserOnly': 'Fork works on user messages only (assistant messages have no text to hand back)',
       'panel.openNew': 'Open new session',
       'panel.revertDone': 'Revert applied',

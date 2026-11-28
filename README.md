@@ -1842,3 +1842,55 @@ use(Callback|Effect|Ref|State|Memo|LayoutEffect)」——这类错误以后在 `
 
 验证：502 tests / 498 pass / 4 skip / 0 fail；真机复验面板可打开、tabs `role=tab`/`aria-selected`、
 搜索框 Enter 后焦点进入列表。
+
+### 0.32.0 · 专家组审计落地（服务端 + 宿主契约 + 客户端状态 + 测试质量）
+
+五个只读子代理并行审计（服务端写路径 / 宿主事件契约 / 客户端状态机 / 实机 UI / 测试质量），
+本轮按严重度修可安全落地的部分，其余进 backlog。
+
+**服务端（srv-audit）**
+
+- **P0**：`opsCommit` / `opsRestore` 的 live 路径在宿主动机非 idle（`maintenance` 也算
+  `status==='idle'`）时**禁止**写合成窗口 —— 写完推不动 `lastTurn`，宿主下一轮重号，
+  加载端关系闸会拒绝整份日志（会话打不开）。新增 `livePhaseError` 前置闸。
+- 恢复失败路径也执行 `alignLiveTurnCursor`（preamble 可能已落盘）。
+- `store-miss` 磁盘路径若宿主仍持有 `session.lock` → 409，不再盲写（宿主租约未释放时
+  盲写会让宿主下一次 append 重号）。
+- **外来 replace 事件不再被当成回撤标记**：宿主自己写 compaction checkpoint
+  （`user/message` + `replace`）、系统提示改写、tool 改写；旧实现会把压缩前的整段历史
+  当"被回滚内容"重放进上下文（压缩白做、上下文回涨）。`planRestore` / `isOwnMarkerEvent`
+  / `restoreProgress` 统一加归属闸。
+- 已全部恢复的 marker 再恢复 → 409（不再写"区间无可重放"的假说明并污染上下文）。
+- `discard` 的响应字段与落盘一致（`restoredSourceSeqs: []`）。
+- 尾部撕裂帧不再让所有读路由 500：与宿主同口径丢弃最后一帧。
+- live revert/delete 拒绝以 `tool/result` 为目标（遮蔽它会让 tool-call 失去配对，
+  下一次请求被 provider 拒绝）。
+
+**宿主契约（host-contract）**
+
+- **严重**：恢复时多条助手回答原本共用一个 `(turn, step)` —— 宿主 UI 以 `turn:step`
+  作为消息 id，同一步只保留最后一条，**恢复后只显示最后一条回答**（静默丢显）。
+  现在每条助手单独占一个 step（step/end + step/start），postamble 闭合最后一个 step；
+  live 与磁盘两条路径一致。
+
+**客户端（client-state / ui-ux-2）**
+
+- 贴条：切会话先清空旧 markers/running/note（首拉窗口内不会列出并可操作旧会话的行）；
+  恢复成功的 `.then` 加会话守卫（用户已切走就不 `openSession` 把人拽回来）；
+  成功后本地先摘掉该行（重拉失败也不留死行）；`reqSeq` 闸只保留"已落地序号"
+  （旧条件会把先发成功、后发失败的响应丢掉）。
+- 面板：`loadMessages` 加会话守卫；恢复后重查的 650ms 回调加会话守卫；
+  搜索词变化不再展示上一轮结果；非分叉成功清 `childId`；确认态顶部不再重复渲染错误。
+- 编辑器：保存中不再 `disabled`（Chrome 会让它立刻失焦，焦点掉到 BODY 后 Esc 也失效），
+  改 `aria-disabled` + 点击守卫。
+- 贴条标签/预览光标改为 pointer（整行可点）；`font-weight:600 → 500`。
+- 新增 `panel.textFail` 文案 + "所有 `t(...)` 字面量 key 必须存在"的静态锁；
+  `panelEscapeAction` 抽纯函数并真执行测试；`fetchWithTimeout` 可注入实现并真执行测试
+  （49ms 不 abort / 到点 AbortError）。
+- 测试质量：修掉恒真断言（`assert.ok([slice])`）、静默跳过（`if (seqOf)`）、
+  只锁旧条件的形状锁；`data-mops-first` 锁改成方向敏感（变异取反会红）。
+
+验证：**513 tests / 509 pass / 4 skip / 0 fail**。仍待办（backlog）：恢复 notice/marker
+的 `system/message` 正文会被宿主在下一轮改写成空（建议正文改 `[]` + 数据字段承载文案，
+涉及 D-8 决策）；磁盘写路径串行化与拼写探测；面板 tabs 的 roving tabindex/tabpanel；
+回滚后 turn-process/turn-tail 空壳行。

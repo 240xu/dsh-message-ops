@@ -205,7 +205,8 @@ test('§4.1 索引不再维护无人读的 `all` / `dupByMessageId`', () => {
   assert.doesNotMatch(c, /\bdupByMessageId\b/, 'dupByMessageId 生产 0 读者，不许复活')
   // `all:` 作为对象字段（不是 `panel.all` 这类字符串）不许再出现在索引构建里
   const seqOf = blockAt(c, 'var seqOfNodeKey')
-  if (seqOf) assert.doesNotMatch(seqOf, /\ball\b/, 'seqOfNodeKey 只该返回 {seq, turn}，不得再带 all')
+  assert.ok(seqOf, '找不到 seqOfNodeKey（函数被改名/删除时要显式失败，不能静默跳过）')
+  assert.doesNotMatch(seqOf, /\ball\b/, 'seqOfNodeKey 只该返回 {seq, turn}，不得再带 all')
 })
 
 // ═══════════════════════════════════════════════════════════════════════════

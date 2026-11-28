@@ -29,7 +29,7 @@ test('贴条：无待恢复行时不渲染空列表', () => {
 test('贴条：restoring 只在 finally 复位（重拉窗口内不能重复点）', () => {
   const start = src.indexOf('const restoreRow = row =>')
   assert.ok(start > 0, '找不到 restoreRow')
-  const body = src.slice(start, start + 2600)
+  const body = src.slice(start, start + 4200)
   const thenPart = body.slice(0, body.indexOf('.finally('))
   assert.doesNotMatch(thenPart, /setRestoring\(null\)/, '.then 里提前复位 → 连点会重复重放')
   assert.match(body.slice(body.indexOf('.finally(')), /setRestoring\(null\)/, 'finally 仍必须复位')
@@ -87,7 +87,12 @@ test('反馈：devkit 缺席时自绘 toast 在顶部居中（不挡输入框）
 })
 
 test('分隔线：第一个插件按钮打 data-mops-first（:first-of-type 永远命中宿主元素）', () => {
-  assert.match(src, /data-mops-first/, '必须有标记')
+  // 方向敏感锁：audit 变异实验证明「只断言存在」时，把守卫取反仍然全绿。
+  assert.match(
+    src,
+    /if \(!host\.querySelector\('\[data-mops-first="1"\]'\)\) btn\.setAttribute\('data-mops-first', '1'\)/,
+    '首颗按钮必须打标记（守卫取反会让分隔线静默消失）',
+  )
   assert.doesNotMatch(src, /\.mopsUserRevert:first-of-type/, '旧选择器实测 0 命中')
 })
 
@@ -123,4 +128,82 @@ test('面板/组件：useEffect 里不得调用 hook（真机曾因此整块 she
       'effect 内出现 hook 调用（React #321「Invalid hook call」）：' + body.replace(/\s+/g, ' ').slice(0, 140),
     )
   }
+})
+
+// ── 真执行：面板 Esc 分层 + 请求超时（audit 建议 ③④）────────────────────
+import { withDom, loadPlugin } from './_dom.js'
+
+test('面板 Esc：busy 忽略 → 确认层 → 清搜索 → 关闭（纯函数真执行）', () => {
+  withDom(g => {
+    const { __test } = loadPlugin(g, src)
+    const f = __test.panelEscapeAction
+    assert.ok(typeof f === 'function', 'panelEscapeAction 必须导出')
+    assert.equal(f({ busy: true, confirmDelete: true, confirmAction: 'revert', query: 'x' }), 'ignore')
+    assert.equal(f({ busy: false, confirmDelete: true, confirmAction: null, query: '' }), 'closeConfirm')
+    assert.equal(f({ busy: false, confirmDelete: false, confirmAction: 'revert', query: 'x' }), 'cancelAction')
+    assert.equal(f({ busy: false, confirmDelete: false, confirmAction: null, query: ' 第二条 ' }), 'clearQuery')
+    assert.equal(f({ busy: false, confirmDelete: false, confirmAction: null, query: '   ' }), 'close', '空白搜索词不算「有搜索」')
+    assert.equal(f({}), 'close')
+  })
+})
+
+test('fetchWithTimeout：到点 abort，未到点正常 resolve', async t => {
+  withDom(g => {
+    const { __test } = loadPlugin(g, src)
+    assert.ok(typeof __test.fetchWithTimeout === 'function', 'fetchWithTimeout 必须导出')
+  })
+  // 慢 fetch：只在 signal abort 时拒绝（模拟真实 fetch 行为）
+  const hanging = (url, init) =>
+    new Promise((resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+    })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  withDom(g => {
+    const { __test } = loadPlugin(g, src)
+    const pending = __test.fetchWithTimeout('/x', {}, 50, hanging)
+    t.mock.timers.tick(49)
+    let settled = false
+    pending.then(() => (settled = true), () => (settled = true))
+    t.mock.timers.tick(1)
+    return pending.then(
+      () => assert.fail('必须 abort'),
+      err => {
+        assert.equal(err.name, 'AbortError', '超时必须抛 AbortError（面板据此显示「结果未知」）')
+        void settled
+      },
+    )
+  })
+})
+
+test('fetchWithTimeout：快速响应不受超时影响', async () => {
+  let calls = 0
+  await new Promise((resolve, reject) => {
+    withDom(g => {
+      const { __test } = loadPlugin(g, src)
+      __test
+        .fetchWithTimeout('/x', {}, 50, async () => {
+          calls += 1
+          return { ok: true, status: 200 }
+        })
+        .then(r => {
+          assert.equal(r.status, 200)
+          assert.equal(calls, 1)
+          resolve()
+        }, reject)
+    })
+  })
+})
+
+test('所有 t(...) 字面量 key 必须在两本字典里存在（防止显示原始 key）', () => {
+  const used = new Set()
+  // 只收「完整字面量 key」：至少两段、且以词结尾（`t('panel.' + key)` 这类动态拼接跳过）
+  for (const m of src.matchAll(/\b(?:__t|t)\(\s*'([a-zA-Z][\w]*(?:\.[\w]+)+)'/g)) used.add(m[1])
+  const zhAt = src.indexOf('const zhDict = {')
+  const enAt = src.indexOf('const enDict = {')
+  assert.ok(zhAt > 0 && enAt > 0, '字典必须存在')
+  const grab = at => new Set([...src.slice(at, src.indexOf('\n    }', at)).matchAll(/'([a-zA-Z][\w.]*)':/g)].map(m => m[1]))
+  const zh = grab(zhAt)
+  const en = grab(enAt)
+  const missing = [...used].filter(k => !zh.has(k) || !en.has(k)).sort()
+  assert.deepEqual(missing, [], '这些 key 只有使用点、没有文案：' + missing.join(', '))
 })

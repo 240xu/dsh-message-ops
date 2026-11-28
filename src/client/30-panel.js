@@ -1,4 +1,19 @@
     // ══ 30-panel · 操作面板（列表 / 全文预览 / 回撤 / 删除 / 分叉 / 会话删除） ══
+    /**
+     * 面板 Esc 的分层决策：busy 期间忽略 → 先退确认层 → 再清搜索 → 最后才关面板。
+     * 抽成纯函数是为了能真执行断言（原先埋在 onKey 闭包里，零测试）。
+     * @param {{busy: boolean, confirmDelete: boolean, confirmAction: string|null, query: string}} state
+     * @returns {'ignore'|'closeConfirm'|'cancelAction'|'clearQuery'|'close'}
+     */
+    function panelEscapeAction(state) {
+      const s = state || {}
+      if (s.busy) return 'ignore'
+      if (s.confirmDelete) return 'closeConfirm'
+      if (s.confirmAction) return 'cancelAction'
+      if (s.query && String(s.query).trim()) return 'clearQuery'
+      return 'close'
+    }
+
     function OpsPanel(props) {
       const t = (props && props.t) || __t
       useLocaleRevision()
@@ -265,14 +280,16 @@
         if (!open) return undefined
         const onKey = e => {
           if (e.key === 'Escape') {
-            if (busy) return
-            if (confirmDelete) closeConfirm()
-            else if (confirmAction) cancelAction()
-            // 有搜索词时 Esc = 退一步（清过滤），不是把整个面板关掉
-            else if (query.trim()) {
+            const action = panelEscapeAction({ busy, confirmDelete, confirmAction, query })
+            if (action === 'ignore') return
+            if (action === 'closeConfirm') return closeConfirm()
+            if (action === 'cancelAction') return cancelAction()
+            if (action === 'clearQuery') {
               setQuery('')
               clearPick()
-            } else close()
+              return
+            }
+            close()
           } else if (e.key === '/') {
             if (confirmDelete || confirmAction) return
             const el = e.target
@@ -837,7 +854,7 @@
           target.running && tab === 'messages' && !confirmAction
             ? React.createElement('div', { className: 'mopsBanner warn' }, t('panel.running'))
             : null,
-          error ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, error) : null,
+          error && !confirmAction ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, error) : null,
           done
             ? React.createElement(
                 'div',

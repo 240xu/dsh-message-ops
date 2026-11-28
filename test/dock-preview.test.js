@@ -189,8 +189,10 @@ test('F1: dock 的 activity effect 必须是**单个**且以 sessRef 判「真�
   assert.match(rd, /^ {8}loadRef\.current = load$/m,
     'loadRef 必须被赋值为 load，且位于 effect 主体顶层（非死分支/注释）')
   assert.match(rd, /const reqSeqRef = useRef\(0\)/, '必须有请求序号 ref')
-  assert.match(rd, /if \(reqSeq !== reqSeqRef\.current \|\| reqSeq <= landedSeqRef\.current\) return/,
-    '只有最新且未失败覆盖的请求才允许落地')
+  // 0.32.0：旧条件同时要求 `reqSeq === 当前序号` —— 后发请求失败（它已占用序号）
+  // 会把先发那次**成功**的响应丢掉。只保留「已落地序号」闸即可保证不乱序。
+  assert.match(rd, /if \(reqSeq <= landedSeqRef\.current\) return/,
+    '只允许「尚未落地」的响应落地：失败请求不得挤掉成功的前一次响应')
   assert.match(rd, /landedSeqRef\.current = reqSeq/, '成功落地后必须记录序号（失败请求不得占用）')
   assert.match(rd, /useRef\(undefined\)/, 'lastActivityRef 必须用 undefined 表示未建基线')
   assert.match(rd, /summary && typeof summary\.updatedAt === 'number'/, 'activityAt 必须取自 summary.updatedAt')
