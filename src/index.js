@@ -1476,7 +1476,7 @@ export function createMessageOpsTool({ defineTool, ops, ctx, authorizeTarget = a
   return defineTool({
     name: 'message_ops',
     description:
-      'Manage DSH conversation messages: list messages with visibility, revert to a seq (surface replace shadows the tail), delete a single message, restore (replay) messages shadowed by a previous revert. These are the message-level operations dsh does NOT provide natively (use the built-in session/fork for branching and /export for archives). Sessions must not be running for mutating actions.',
+      'Manage DSH conversation messages: list messages with visibility, revert to a seq (surface replace shadows the tail), delete a single message, restore (replay) messages shadowed by a previous revert. Listing excludes rolled-back (shadowed) message bodies; it only reports them as hidden. Sessions must not be running for mutating actions. The target session must belong to the caller workspace (same cwd).',
     parameters: {
       action: {
         type: 'string',
@@ -1827,7 +1827,9 @@ export function apply(ctx) {
             if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
             if (!(await fence(targetCtx, req, res))) return
             try {
-              return sendJson(res, 200, { ok: true, entries: await listTrash(targetCtx, { purgeExpired: true }) })
+              // 0.33.7（sec L2）：GET 不得有删除副作用。过期条目的清理改在
+              // 会话删除/回收站动作（POST）里做。
+              return sendJson(res, 200, { ok: true, entries: await listTrash(targetCtx) })
             } catch (err) {
               return sendJson(res, err instanceof OpsError ? err.status : 500, {
                 ok: false,
@@ -1864,7 +1866,16 @@ export function apply(ctx) {
         'dsh-message-ops: ' + path,
       )
 
-    sessionAction('/api/message-ops/session/delete', (c, b) => deleteSessionToTrash(c, b.sessionId, b.confirmTitle))
+    sessionAction('/api/message-ops/session/delete', async (c, b) => {
+      const out = await deleteSessionToTrash(c, b.sessionId, b.confirmTitle)
+      // 顺带清理过期回收站条目（GET 已改为只读）。
+      try {
+        await listTrash(c, { purgeExpired: true })
+      } catch {
+        /* 清理失败不影响删除结果 */
+      }
+      return out
+    })
     sessionAction('/api/message-ops/session/restore', (c, b) => restoreTrash(c, b.trashId))
     sessionAction('/api/message-ops/session/purge', (c, b) => purgeTrash(c, b.trashId))
   }

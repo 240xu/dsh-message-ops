@@ -237,3 +237,36 @@ test('delete keeps the trash payload when rollback cannot restore the source', a
     'only copy of the session must survive',
   )
 })
+
+test('过期条目的清理只在显式 purgeExpired 时发生（GET 不得有删除副作用）', async (t) => {
+  const { ctx } = setup(t)
+  const { trashId } = await deleteSessionToTrash(ctx, SID, '会话标题')
+  const manifestPath = path.join(trashRoot(), trashId, 'manifest.json')
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  manifest.expiresAt = Date.now() - 1000
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest))
+
+  const listed = await listTrash(ctx)
+  assert.equal(listed.length, 1, '默认 list 不得删除过期条目')
+  assert.ok(fs.existsSync(path.join(trashRoot(), trashId)), '目录必须仍在')
+
+  const purged = await listTrash(ctx, { purgeExpired: true })
+  assert.equal(purged.length, 0)
+  assert.equal(fs.existsSync(path.join(trashRoot(), trashId)), false, '显式清理才删除')
+})
+
+test('manifest 的 projRows 只能恢复本会话自己的键（不可信输入）', async (t) => {
+  const { ctx, proj } = setup(t)
+  const { trashId } = await deleteSessionToTrash(ctx, SID, '会话标题')
+  const manifestPath = path.join(trashRoot(), trashId, 'manifest.json')
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  manifest.projRows = [
+    ...(manifest.projRows || []),
+    { key: 'session-attacker-injected', row: { rows: { title: { val: 'hijacked' } } } },
+  ]
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest))
+
+  await restoreTrash(ctx, trashId)
+  assert.equal(proj.has('session-attacker-injected'), false, '外来键不得被写进投影表')
+  assert.equal(proj.has(SID), true, '本会话的键仍要恢复')
+})

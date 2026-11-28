@@ -223,7 +223,11 @@ async function stripMetadata(ctx, sessionId, meta) {
 async function restoreMetadata(ctx, sessionId, meta) {
   const table = projectionTable(ctx)
   if (table && typeof table.put === 'function') {
+    // 0.33.7（sec L5）：manifest 是磁盘上的不可信输入，只接受本会话自己的投影键，
+    // 防止往 session_projcache 注入别的会话的 key/row。
+    const allowedKeys = new Set(sessionIdVariants(sessionId))
     for (const item of meta.projRows || []) {
+      if (!item || typeof item.key !== 'string' || !allowedKeys.has(item.key)) continue
       try {
         await table.put(item.key, item.row)
       } catch {
