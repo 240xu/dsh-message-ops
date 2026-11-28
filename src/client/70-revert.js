@@ -155,6 +155,16 @@
     function RevertDock(props) {
       const { sessionId, useSessions, inputActions } = props
       if (sessionId) __currentSessionId = sessionId
+      // 0.33.3：把会话切换广播出去。面板是独立 slot（拿不到 sessionId），
+      // 没有这个信号就会一直展示旧会话的列表并对其执行写操作。
+      if (sessionId && announcedSidRef.current !== sessionId && typeof window !== 'undefined') {
+        announcedSidRef.current = sessionId
+        try {
+          window.dispatchEvent(new CustomEvent(SESSION_EVENT, { detail: { sessionId } }))
+        } catch {
+          /* CustomEvent 不可用（旧宿主/测试桩）时静默 */
+        }
+      }
       const t = (props && props.t) || __t
       useLocaleRevision()
       // 0.24.0 P4：dock 也是 per-session 实例，登记时必须带 sessionId。
@@ -174,6 +184,9 @@
       // setMarkers 会把已正确的 markers 覆盖回去 → dock 重新出现。
       // 0.10.4 的 350/1400ms 延迟事实上起到了串行化作用，删除后重叠概率上升。
       const reqSeqRef = useRef(0)
+      const announcedSidRef = useRef(null)
+      // 0.33.3（ui-live P2-5）：会话已被删除时不要在坏 id 上反复重拉（实测 80s 9 次 404）。
+      const goneRef = useRef(null)
       const sessRef = useRef(sessionId) // 真正的「切了会话」判据（R1 回归修复）
       const landedSeqRef = useRef(0) // 已成功落地的最大请求序号（R2：失败不回滚）
       const [open, setOpen] = useState(false)
@@ -222,6 +235,7 @@
         let alive = true
         // F3：切会话先清空上一个会话的贴条状态 —— 否则新会话在首拉返回前
         // 会显示旧会话的回撤行，点了会用「新会话 id + 旧 seq」真的落盘。
+        goneRef.current = null
         setMarkers(null)
         setShadowCount(0)
         setRestoring(null)
@@ -230,6 +244,7 @@
         const onChange = () => load()
         window.addEventListener(CHANGED_EVENT, onChange)
         const load = () => {
+          if (goneRef.current === sessionId) return Promise.resolve()
           const reqSeq = ++reqSeqRef.current // 发起序号（防慢响应覆盖快响应）
           // R1（复审实测）：fetchMessagesJson 有 MSG_COALESCE_MS=1000 共用窗——
           // 既有 scan 观察器在 T+200ms 已取到**落盘批窗(200ms)之前**的旧响应，
@@ -265,7 +280,9 @@
               }
               setShadowCount(seen.size)
             })
-            .catch(() => {})
+            .catch(reason => {
+              if (/404/.test(String((reason && reason.message) || reason))) goneRef.current = sessionId
+            })
         }
 
         // F1（复审后重做）：宿主在 user/message(source.kind==='user') 时会
@@ -404,9 +421,20 @@
           .finally(() => setRestoring(null))
       }
 
-      // 0.5.2（P2）：标题报「被遮蔽消息数」而非标记数——一个 revert 可遮蔽数百条，
-      // 用标记数会严重低报（0.4.2 文案引入的错口径）；无 range 数据时回退标记数
-      const label = shadowCount > 0 ? t('dock.title', { n: String(shadowCount) }) : t('dock.titleTurns', { n: String(markers.length) })
+      // 0.5.2（P2）：标题报「被遮蔽消息数」而非标记数——一个 revert 可遮蔽数百条。
+      // 0.33.3（ui-live P2-1）：恢复是重放，遮蔽数**不会**随恢复减少，而展开行是按
+      // 「待恢复轮」列的 —— 只看 26 却只有 3 行会被读成 23 条丢了。有 pending 时
+      // 标题同时报「待恢复轮 + 仍遮蔽条数」，把两个口径分开。
+      const pendingTurns = (markers || []).reduce(
+        (n, mk) => n + (Array.isArray(mk.pendingTurns) ? mk.pendingTurns.length : 0),
+        0,
+      )
+      const label =
+        pendingTurns > 0
+          ? t('dock.titlePending', { n: String(pendingTurns), m: String(shadowCount) })
+          : shadowCount > 0
+            ? t('dock.title', { n: String(shadowCount) })
+            : t('dock.titleTurns', { n: String(markers.length) })
 
       // 0.8.0：行 = 待恢复"轮"（对齐 opencode 按轮步进）；无可重放轮的标记
       // 保留旧式整段行（空区间 → 停用 notice 路径）。restoring 键区分同标记多轮。

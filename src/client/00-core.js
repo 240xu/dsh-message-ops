@@ -30,6 +30,9 @@
     }
     // 0.5.2（P2）：回滚/恢复成功后广播 → RevertDock 重拉标记（否则 dock 只在切会话时刷新）
     const CHANGED_EVENT = 'dsh-message-ops:changed'
+    // 0.33.3：会话切换广播（dock 渲染时发现 sessionId 变化 → 面板据此关闭，
+    // 避免界面上已是新会话、面板还在对旧会话执行 revert/delete）。
+    const SESSION_EVENT = 'dsh-message-ops:session-changed'
     // 0.9.7（P0-2 读合并）：一次写操作会同时触发「写后立即一次刷新」+
     // RevertDock 的 CHANGED 重拉 + openSession 后 MO 调度的 scan（5~6 次 GET）。
     // 同一会话在此窗口内的请求共享同一个 promise。

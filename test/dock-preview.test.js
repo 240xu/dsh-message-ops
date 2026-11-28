@@ -203,7 +203,8 @@ test('F1: dock 的 activity effect 必须是**单个**且以 sessRef 判「真�
 
 test('F1: load() 必须先失效 1000ms 共用窗（R1 —— 否则复用旧 settled 响应，弹窗不清）', () => {
   const rd = clientSrc.slice(clientSrc.indexOf('function RevertDock'))
-  const load = rd.match(/const load = \(\) => \{[\s\S]{0,400}?fetchMessagesJson\(/)
+  // 0.33.3：load 开头多了「已删除会话不再重拉」的守卫，注释窗口相应放宽。
+  const load = rd.match(/const load = \(\) => \{[\s\S]{0,900}?fetchMessagesJson\(/)
   assert.ok(load, '找不到 dock 的 load 定义')
   const invalidateAt = load[0].indexOf('invalidateMessagesMemo()')
   const fetchAt = load[0].indexOf('fetchMessagesJson(')
@@ -212,7 +213,10 @@ test('F1: load() 必须先失效 1000ms 共用窗（R1 —— 否则复用旧 se
   assert.ok(!/USER_NODE_SEL/.test(rd), '观察器选择器残留')
   assert.ok(!/ACTIVITY_DELAYS/.test(rd), '固定延迟已随 (C) 根治删除')
   // activeMarkers 调用点（A7）
-  const eff = rd.match(/const load = \(\) => \{[\s\S]{0,2500}?\.catch\(\(\) => \{\}\)\n        \}/)
+  const loadStart = rd.indexOf('const load = () => {')
+  const loadEnd = rd.indexOf('loadRef.current = load', loadStart)
+  assert.ok(loadStart >= 0 && loadEnd > loadStart, '找不到 load 本体')
+  const eff = [rd.slice(loadStart, loadEnd)]
   assert.ok(eff, '找不到 load 本体')
   assert.match(eff[0], /const act = activeMarkers\(msgs\)/, 'load 必须用 activeMarkers(msgs) 过滤活跃 marker')
   assert.match(eff[0], /setMarkers\(act\)/, 'setMarkers 必须吃 activeMarkers 的结果')

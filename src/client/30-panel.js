@@ -43,6 +43,9 @@
       const [childId, setChildId] = useState(null)
       const [busy, setBusy] = useState('')
       const [error, setError] = useState(null)
+      // 0.33.3（ui-live P2-2）：动作错误与加载错误分开。旧实现共用一个 error，
+      // 1s 后的静默重查成功会 setError(null)，把刚显示的 409 横幅清掉。
+      const [actionError, setActionError] = useState(null)
       const [done, setDone] = useState('')
       const [scrollTop, setScrollTop] = useState(0)
       const [viewport, setViewport] = useState(480)
@@ -97,11 +100,28 @@
           setPurgeId(null)
           setChildId(null)
           setError(null)
+          setActionError(null)
           setDone('')
           setScrollTop(0)
         }
         window.addEventListener(EVENT, handler)
         return () => window.removeEventListener(EVENT, handler)
+      }, [])
+
+      // 0.33.3（ui-live P1-2）：面板是独立 slot，拿不到 sessionId；会话切换由 dock
+      // 广播。继续开着等于「界面已是 B、面板还对 A 执行 revert/delete」——直接关闭。
+      useEffect(() => {
+        const onSession = e => {
+          const next = e && e.detail ? e.detail.sessionId : null
+          const cur = sessionRef.current
+          if (!next || !cur) return
+          if (bareSessionId(next) !== bareSessionId(cur)) {
+            setOpen(false)
+            setTarget(null)
+          }
+        }
+        window.addEventListener(SESSION_EVENT, onSession)
+        return () => window.removeEventListener(SESSION_EVENT, onSession)
       }, [])
 
       const sid = target && target.sessionId
@@ -518,6 +538,7 @@
           // 0.32.2：换选一条消息即作废上一次分叉的「打开新会话」入口，
           // 否则回撤/删除成功的横幅里会挂着上一轮 branch 的 childId。
           setChildId(null)
+          setActionError(null)
           setDetail(m.snippet || '')
           setDetailState('loading')
           setDone('')
@@ -546,6 +567,7 @@
           setError(null)
           setDone('')
           try {
+            setActionError(null)
             if (mode === 'branch') {
               // 0.12.0：分叉 = opencode 的 before 语义（新会话不含此条，原文回输入框）。
               // 非破坏操作，故不受 running 限制（官方 fork 会自己拒绝运行中源会话）。
@@ -610,7 +632,8 @@
             }, 650)
           } catch (reason) {
             if (sessionRef.current !== actionSid) return
-            setError(timeoutText(reason, t('errorPrefix')))
+            // 动作错误独立存放：后台 quiet 重查成功不得把它清掉。
+            setActionError(timeoutText(reason, t('errorPrefix')))
           } finally {
             setBusy('')
           }
@@ -823,44 +846,69 @@
           ),
           React.createElement(
             'div',
-            { className: 'mopsTabs', role: 'tablist', 'aria-label': t('panel.messages') },
-            React.createElement(
-              'button',
-              {
-                type: 'button',
-                className: 'mopsTab' + (tab === 'messages' ? ' on' : ''),
-                role: 'tab',
-                'aria-selected': tab === 'messages',
-                onClick: () => {
-                  setTab('messages')
-                  setConfirmDelete(false)
-                  setConfirmAction(null)
-                  setDeleteError(null)
-                },
-              },
-              t('panel.messages') + ' ' + totalCount,
-            ),
-            React.createElement(
-              'button',
-              {
-                type: 'button',
-                className: 'mopsTab' + (tab === 'trash' ? ' on' : ''),
-                role: 'tab',
-                'aria-selected': tab === 'trash',
-                onClick: () => {
-                  setTab('trash')
-                  setConfirmDelete(false)
-                  setConfirmAction(null)
-                  setDeleteError(null)
-                },
-              },
-              t('panel.trash') + (trash.length ? ' ' + trash.length : ''),
-            ),
+            { className: 'mopsTabs', role: 'tablist', 'aria-label': t('dialog.title') },
+            (() => {
+              // 0.33.3（ui-live P2-4）：APG tabs 模式 —— id/aria-controls/tabpanel/
+              // roving tabindex/方向键。旧实现只有 aria-selected。
+              const switchTab = (key, focus) => {
+                setTab(key)
+                setConfirmDelete(false)
+                setConfirmAction(null)
+                setDeleteError(null)
+                if (focus && typeof document !== 'undefined') {
+                  const el = document.getElementById('mops-tab-' + key)
+                  if (el && typeof el.focus === 'function') el.focus()
+                }
+              }
+              const onTabKey = e => {
+                if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
+                  e.preventDefault()
+                  const next = e.key === 'Home' ? 'messages' : e.key === 'End' ? 'trash' : tab === 'messages' ? 'trash' : 'messages'
+                  switchTab(next, true)
+                }
+              }
+              return [
+                React.createElement(
+                  'button',
+                  {
+                    key: 'messages',
+                    type: 'button',
+                    id: 'mops-tab-messages',
+                    className: 'mopsTab' + (tab === 'messages' ? ' on' : ''),
+                    role: 'tab',
+                    'aria-selected': tab === 'messages',
+                    'aria-controls': 'mops-tabpanel-messages',
+                    tabIndex: tab === 'messages' ? 0 : -1,
+                    onKeyDown: onTabKey,
+                    onClick: () => switchTab('messages', false),
+                  },
+                  t('panel.messages') + ' ' + totalCount,
+                ),
+                React.createElement(
+                  'button',
+                  {
+                    key: 'trash',
+                    type: 'button',
+                    id: 'mops-tab-trash',
+                    className: 'mopsTab' + (tab === 'trash' ? ' on' : ''),
+                    role: 'tab',
+                    'aria-selected': tab === 'trash',
+                    'aria-controls': 'mops-tabpanel-trash',
+                    tabIndex: tab === 'trash' ? 0 : -1,
+                    onKeyDown: onTabKey,
+                    onClick: () => switchTab('trash', false),
+                  },
+                  t('panel.trash') + (trash.length ? ' ' + trash.length : ''),
+                ),
+              ]
+            })(),
           ),
           target.running && tab === 'messages' && !confirmAction
             ? React.createElement('div', { className: 'mopsBanner warn' }, t('panel.running'))
             : null,
-          error && !confirmAction ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, error) : null,
+          (actionError || error) && !confirmAction
+            ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, actionError || error)
+            : null,
           done
             ? React.createElement(
                 'div',
@@ -884,8 +932,13 @@
             : null,
           tab === 'messages'
             ? React.createElement(
-                React.Fragment,
-                null,
+                'div',
+                {
+                  className: 'mopsTabPanel',
+                  role: 'tabpanel',
+                  id: 'mops-tabpanel-messages',
+                  'aria-labelledby': 'mops-tab-messages',
+                },
                 React.createElement(
                   'div',
                   { className: 'mopsSearchRow' },
@@ -1256,7 +1309,14 @@
               )
             : React.createElement(
                 'div',
-                { className: 'mopsList', style: { borderTop: 0 }, 'aria-busy': trashState === 'loading' ? 'true' : undefined },
+                {
+                  className: 'mopsList',
+                  style: { borderTop: 0 },
+                  role: 'tabpanel',
+                  id: 'mops-tabpanel-trash',
+                  'aria-labelledby': 'mops-tab-trash',
+                  'aria-busy': trashState === 'loading' ? 'true' : undefined,
+                },
                 trashState === 'loading' || trashState === 'idle'
                   ? React.createElement('div', { className: 'mopsEmpty', role: 'status', 'aria-live': 'polite' }, t('panel.loading'))
                   : trashState === 'error'

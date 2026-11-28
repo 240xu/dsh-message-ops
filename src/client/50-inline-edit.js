@@ -251,8 +251,11 @@
           focusComposer()
           return
         }
-        // 回撤失败（或参数非法）：编辑区与文本都必须保留
-        fail((result.stage === 'revert' ? __t('edit.failed') : '') + (result.reason || ''))
+        // 回撤失败（或参数非法）：编辑区与文本都必须保留。
+        // 0.33.3（ui-live P2-3）：15s 超时的 AbortError message 是英文原文，
+        // 走本地化超时文案（与面板同一口径），不把 "The operation was aborted." 摊给用户。
+        const reasonText = /abort/i.test(String(result.reason || '')) ? __t('panel.timeout') : result.reason || ''
+        fail((result.stage === 'revert' ? __t('edit.failed') : '') + reasonText)
         paint()
       }
 

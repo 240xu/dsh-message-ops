@@ -43,6 +43,9 @@ window.__ModuleLoader__.load({
     }
     // 0.5.2（P2）：回滚/恢复成功后广播 → RevertDock 重拉标记（否则 dock 只在切会话时刷新）
     const CHANGED_EVENT = 'dsh-message-ops:changed'
+    // 0.33.3：会话切换广播（dock 渲染时发现 sessionId 变化 → 面板据此关闭，
+    // 避免界面上已是新会话、面板还在对旧会话执行 revert/delete）。
+    const SESSION_EVENT = 'dsh-message-ops:session-changed'
     // 0.9.7（P0-2 读合并）：一次写操作会同时触发「写后立即一次刷新」+
     // RevertDock 的 CHANGED 重拉 + openSession 后 MO 调度的 scan（5~6 次 GET）。
     // 同一会话在此窗口内的请求共享同一个 promise。
@@ -283,6 +286,7 @@ window.__ModuleLoader__.load({
       'done.revertNoRefill': '已回滚，但原文未能放回输入框（会话可能尚未挂载）；可重试或从消息操作面板手动复制',
       errorPrefix: '操作失败：',
       'dock.title': '已回撤 {n} 条消息',
+      'dock.titlePending': '{n} 轮待恢复（共 {m} 条仍被回撤）',
       'dock.titleTurns': '已回撤 {n} 条记录',
       'dock.stale': '这条回撤已被后续回撤取代，已从列表移除。',
       'dock.expand': '展开回撤列表',
@@ -402,6 +406,7 @@ window.__ModuleLoader__.load({
         'Reverted, but the original text could not be put back in the composer (the view may not be mounted yet); retry or copy it manually from Message Ops',
       errorPrefix: 'Operation failed: ',
       'dock.title': '{n} rolled back messages',
+      'dock.titlePending': '{n} pending to restore ({m} still rolled back)',
       'dock.titleTurns': '{n} revert records',
       'dock.stale': 'This revert was superseded by a later one; removed from the list.',
       'dock.expand': 'Expand revert list',
@@ -721,6 +726,8 @@ window.__ModuleLoader__.load({
           '.mopsPanelClose{width:30px;height:30px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:transparent;cursor:pointer;font-size:16px;line-height:1;flex:none}',
           '.mopsPanelClose:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(15,17,21,.06))}',
           '.mopsTabs{display:flex;border-bottom:1px solid var(--dsw-alias-border-l2,#e6e6e6)}',
+          // 0.33.3：tabpanel 包装层与 .mopsPanel 的纵向 flex 布局等价（不改变视觉）。
+          '.mopsTabPanel{flex:1;min-height:0;display:flex;flex-direction:column}',
           '.mopsTab{flex:1;padding:9px 12px;border:0;border-bottom:2px solid transparent;background:transparent;cursor:pointer;font-size:12px;color:var(--dsw-alias-label-secondary,#6b6b70)}',
           '.mopsTab.on{border-bottom-color:var(--dsw-alias-brand-primary,#4d6bfe);color:var(--dsw-alias-label-primary,#0f1115);font-weight:500}',
           '.mopsSearchRow{display:flex;gap:8px;padding:12px 18px 8px}',
@@ -832,6 +839,9 @@ window.__ModuleLoader__.load({
       const [childId, setChildId] = useState(null)
       const [busy, setBusy] = useState('')
       const [error, setError] = useState(null)
+      // 0.33.3（ui-live P2-2）：动作错误与加载错误分开。旧实现共用一个 error，
+      // 1s 后的静默重查成功会 setError(null)，把刚显示的 409 横幅清掉。
+      const [actionError, setActionError] = useState(null)
       const [done, setDone] = useState('')
       const [scrollTop, setScrollTop] = useState(0)
       const [viewport, setViewport] = useState(480)
@@ -886,11 +896,28 @@ window.__ModuleLoader__.load({
           setPurgeId(null)
           setChildId(null)
           setError(null)
+          setActionError(null)
           setDone('')
           setScrollTop(0)
         }
         window.addEventListener(EVENT, handler)
         return () => window.removeEventListener(EVENT, handler)
+      }, [])
+
+      // 0.33.3（ui-live P1-2）：面板是独立 slot，拿不到 sessionId；会话切换由 dock
+      // 广播。继续开着等于「界面已是 B、面板还对 A 执行 revert/delete」——直接关闭。
+      useEffect(() => {
+        const onSession = e => {
+          const next = e && e.detail ? e.detail.sessionId : null
+          const cur = sessionRef.current
+          if (!next || !cur) return
+          if (bareSessionId(next) !== bareSessionId(cur)) {
+            setOpen(false)
+            setTarget(null)
+          }
+        }
+        window.addEventListener(SESSION_EVENT, onSession)
+        return () => window.removeEventListener(SESSION_EVENT, onSession)
       }, [])
 
       const sid = target && target.sessionId
@@ -1307,6 +1334,7 @@ window.__ModuleLoader__.load({
           // 0.32.2：换选一条消息即作废上一次分叉的「打开新会话」入口，
           // 否则回撤/删除成功的横幅里会挂着上一轮 branch 的 childId。
           setChildId(null)
+          setActionError(null)
           setDetail(m.snippet || '')
           setDetailState('loading')
           setDone('')
@@ -1335,6 +1363,7 @@ window.__ModuleLoader__.load({
           setError(null)
           setDone('')
           try {
+            setActionError(null)
             if (mode === 'branch') {
               // 0.12.0：分叉 = opencode 的 before 语义（新会话不含此条，原文回输入框）。
               // 非破坏操作，故不受 running 限制（官方 fork 会自己拒绝运行中源会话）。
@@ -1399,7 +1428,8 @@ window.__ModuleLoader__.load({
             }, 650)
           } catch (reason) {
             if (sessionRef.current !== actionSid) return
-            setError(timeoutText(reason, t('errorPrefix')))
+            // 动作错误独立存放：后台 quiet 重查成功不得把它清掉。
+            setActionError(timeoutText(reason, t('errorPrefix')))
           } finally {
             setBusy('')
           }
@@ -1612,44 +1642,69 @@ window.__ModuleLoader__.load({
           ),
           React.createElement(
             'div',
-            { className: 'mopsTabs', role: 'tablist', 'aria-label': t('panel.messages') },
-            React.createElement(
-              'button',
-              {
-                type: 'button',
-                className: 'mopsTab' + (tab === 'messages' ? ' on' : ''),
-                role: 'tab',
-                'aria-selected': tab === 'messages',
-                onClick: () => {
-                  setTab('messages')
-                  setConfirmDelete(false)
-                  setConfirmAction(null)
-                  setDeleteError(null)
-                },
-              },
-              t('panel.messages') + ' ' + totalCount,
-            ),
-            React.createElement(
-              'button',
-              {
-                type: 'button',
-                className: 'mopsTab' + (tab === 'trash' ? ' on' : ''),
-                role: 'tab',
-                'aria-selected': tab === 'trash',
-                onClick: () => {
-                  setTab('trash')
-                  setConfirmDelete(false)
-                  setConfirmAction(null)
-                  setDeleteError(null)
-                },
-              },
-              t('panel.trash') + (trash.length ? ' ' + trash.length : ''),
-            ),
+            { className: 'mopsTabs', role: 'tablist', 'aria-label': t('dialog.title') },
+            (() => {
+              // 0.33.3（ui-live P2-4）：APG tabs 模式 —— id/aria-controls/tabpanel/
+              // roving tabindex/方向键。旧实现只有 aria-selected。
+              const switchTab = (key, focus) => {
+                setTab(key)
+                setConfirmDelete(false)
+                setConfirmAction(null)
+                setDeleteError(null)
+                if (focus && typeof document !== 'undefined') {
+                  const el = document.getElementById('mops-tab-' + key)
+                  if (el && typeof el.focus === 'function') el.focus()
+                }
+              }
+              const onTabKey = e => {
+                if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
+                  e.preventDefault()
+                  const next = e.key === 'Home' ? 'messages' : e.key === 'End' ? 'trash' : tab === 'messages' ? 'trash' : 'messages'
+                  switchTab(next, true)
+                }
+              }
+              return [
+                React.createElement(
+                  'button',
+                  {
+                    key: 'messages',
+                    type: 'button',
+                    id: 'mops-tab-messages',
+                    className: 'mopsTab' + (tab === 'messages' ? ' on' : ''),
+                    role: 'tab',
+                    'aria-selected': tab === 'messages',
+                    'aria-controls': 'mops-tabpanel-messages',
+                    tabIndex: tab === 'messages' ? 0 : -1,
+                    onKeyDown: onTabKey,
+                    onClick: () => switchTab('messages', false),
+                  },
+                  t('panel.messages') + ' ' + totalCount,
+                ),
+                React.createElement(
+                  'button',
+                  {
+                    key: 'trash',
+                    type: 'button',
+                    id: 'mops-tab-trash',
+                    className: 'mopsTab' + (tab === 'trash' ? ' on' : ''),
+                    role: 'tab',
+                    'aria-selected': tab === 'trash',
+                    'aria-controls': 'mops-tabpanel-trash',
+                    tabIndex: tab === 'trash' ? 0 : -1,
+                    onKeyDown: onTabKey,
+                    onClick: () => switchTab('trash', false),
+                  },
+                  t('panel.trash') + (trash.length ? ' ' + trash.length : ''),
+                ),
+              ]
+            })(),
           ),
           target.running && tab === 'messages' && !confirmAction
             ? React.createElement('div', { className: 'mopsBanner warn' }, t('panel.running'))
             : null,
-          error && !confirmAction ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, error) : null,
+          (actionError || error) && !confirmAction
+            ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, actionError || error)
+            : null,
           done
             ? React.createElement(
                 'div',
@@ -1673,8 +1728,13 @@ window.__ModuleLoader__.load({
             : null,
           tab === 'messages'
             ? React.createElement(
-                React.Fragment,
-                null,
+                'div',
+                {
+                  className: 'mopsTabPanel',
+                  role: 'tabpanel',
+                  id: 'mops-tabpanel-messages',
+                  'aria-labelledby': 'mops-tab-messages',
+                },
                 React.createElement(
                   'div',
                   { className: 'mopsSearchRow' },
@@ -2045,7 +2105,14 @@ window.__ModuleLoader__.load({
               )
             : React.createElement(
                 'div',
-                { className: 'mopsList', style: { borderTop: 0 }, 'aria-busy': trashState === 'loading' ? 'true' : undefined },
+                {
+                  className: 'mopsList',
+                  style: { borderTop: 0 },
+                  role: 'tabpanel',
+                  id: 'mops-tabpanel-trash',
+                  'aria-labelledby': 'mops-tab-trash',
+                  'aria-busy': trashState === 'loading' ? 'true' : undefined,
+                },
                 trashState === 'loading' || trashState === 'idle'
                   ? React.createElement('div', { className: 'mopsEmpty', role: 'status', 'aria-live': 'polite' }, t('panel.loading'))
                   : trashState === 'error'
@@ -2597,8 +2664,11 @@ window.__ModuleLoader__.load({
           focusComposer()
           return
         }
-        // 回撤失败（或参数非法）：编辑区与文本都必须保留
-        fail((result.stage === 'revert' ? __t('edit.failed') : '') + (result.reason || ''))
+        // 回撤失败（或参数非法）：编辑区与文本都必须保留。
+        // 0.33.3（ui-live P2-3）：15s 超时的 AbortError message 是英文原文，
+        // 走本地化超时文案（与面板同一口径），不把 "The operation was aborted." 摊给用户。
+        const reasonText = /abort/i.test(String(result.reason || '')) ? __t('panel.timeout') : result.reason || ''
+        fail((result.stage === 'revert' ? __t('edit.failed') : '') + reasonText)
         paint()
       }
 
@@ -3193,6 +3263,16 @@ window.__ModuleLoader__.load({
     function RevertDock(props) {
       const { sessionId, useSessions, inputActions } = props
       if (sessionId) __currentSessionId = sessionId
+      // 0.33.3：把会话切换广播出去。面板是独立 slot（拿不到 sessionId），
+      // 没有这个信号就会一直展示旧会话的列表并对其执行写操作。
+      if (sessionId && announcedSidRef.current !== sessionId && typeof window !== 'undefined') {
+        announcedSidRef.current = sessionId
+        try {
+          window.dispatchEvent(new CustomEvent(SESSION_EVENT, { detail: { sessionId } }))
+        } catch {
+          /* CustomEvent 不可用（旧宿主/测试桩）时静默 */
+        }
+      }
       const t = (props && props.t) || __t
       useLocaleRevision()
       // 0.24.0 P4：dock 也是 per-session 实例，登记时必须带 sessionId。
@@ -3212,6 +3292,9 @@ window.__ModuleLoader__.load({
       // setMarkers 会把已正确的 markers 覆盖回去 → dock 重新出现。
       // 0.10.4 的 350/1400ms 延迟事实上起到了串行化作用，删除后重叠概率上升。
       const reqSeqRef = useRef(0)
+      const announcedSidRef = useRef(null)
+      // 0.33.3（ui-live P2-5）：会话已被删除时不要在坏 id 上反复重拉（实测 80s 9 次 404）。
+      const goneRef = useRef(null)
       const sessRef = useRef(sessionId) // 真正的「切了会话」判据（R1 回归修复）
       const landedSeqRef = useRef(0) // 已成功落地的最大请求序号（R2：失败不回滚）
       const [open, setOpen] = useState(false)
@@ -3260,6 +3343,7 @@ window.__ModuleLoader__.load({
         let alive = true
         // F3：切会话先清空上一个会话的贴条状态 —— 否则新会话在首拉返回前
         // 会显示旧会话的回撤行，点了会用「新会话 id + 旧 seq」真的落盘。
+        goneRef.current = null
         setMarkers(null)
         setShadowCount(0)
         setRestoring(null)
@@ -3268,6 +3352,7 @@ window.__ModuleLoader__.load({
         const onChange = () => load()
         window.addEventListener(CHANGED_EVENT, onChange)
         const load = () => {
+          if (goneRef.current === sessionId) return Promise.resolve()
           const reqSeq = ++reqSeqRef.current // 发起序号（防慢响应覆盖快响应）
           // R1（复审实测）：fetchMessagesJson 有 MSG_COALESCE_MS=1000 共用窗——
           // 既有 scan 观察器在 T+200ms 已取到**落盘批窗(200ms)之前**的旧响应，
@@ -3303,7 +3388,9 @@ window.__ModuleLoader__.load({
               }
               setShadowCount(seen.size)
             })
-            .catch(() => {})
+            .catch(reason => {
+              if (/404/.test(String((reason && reason.message) || reason))) goneRef.current = sessionId
+            })
         }
 
         // F1（复审后重做）：宿主在 user/message(source.kind==='user') 时会
@@ -3442,9 +3529,20 @@ window.__ModuleLoader__.load({
           .finally(() => setRestoring(null))
       }
 
-      // 0.5.2（P2）：标题报「被遮蔽消息数」而非标记数——一个 revert 可遮蔽数百条，
-      // 用标记数会严重低报（0.4.2 文案引入的错口径）；无 range 数据时回退标记数
-      const label = shadowCount > 0 ? t('dock.title', { n: String(shadowCount) }) : t('dock.titleTurns', { n: String(markers.length) })
+      // 0.5.2（P2）：标题报「被遮蔽消息数」而非标记数——一个 revert 可遮蔽数百条。
+      // 0.33.3（ui-live P2-1）：恢复是重放，遮蔽数**不会**随恢复减少，而展开行是按
+      // 「待恢复轮」列的 —— 只看 26 却只有 3 行会被读成 23 条丢了。有 pending 时
+      // 标题同时报「待恢复轮 + 仍遮蔽条数」，把两个口径分开。
+      const pendingTurns = (markers || []).reduce(
+        (n, mk) => n + (Array.isArray(mk.pendingTurns) ? mk.pendingTurns.length : 0),
+        0,
+      )
+      const label =
+        pendingTurns > 0
+          ? t('dock.titlePending', { n: String(pendingTurns), m: String(shadowCount) })
+          : shadowCount > 0
+            ? t('dock.title', { n: String(shadowCount) })
+            : t('dock.titleTurns', { n: String(markers.length) })
 
       // 0.8.0：行 = 待恢复"轮"（对齐 opencode 按轮步进）；无可重放轮的标记
       // 保留旧式整段行（空区间 → 停用 notice 路径）。restoring 键区分同标记多轮。
