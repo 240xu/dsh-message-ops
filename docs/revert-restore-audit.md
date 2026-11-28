@@ -212,3 +212,14 @@
 
 新增 4 个测试文件（parity-extended / failure-atomicity（宿主校验器）/ live-derived-parity /
 empty-replay-recovery），并保留 ui-live3 的真机 6/6 PASS 记录（0.35.0）。
+
+### 11.7 0.35.3–0.35.5
+
+| 版本 | 内容 |
+| --- | --- |
+| 0.35.3 | `runDiskWrite`：磁盘分支的锁内重读/断言/规划/物化/append 单点编排（M5） |
+| 0.35.4 | 回收站恢复 P1（第一步）：允许集合按 id 全变体登记；unarchive 失败不再静默 |
+| 0.35.5 | 回收站恢复 P1（真因）：宿主 `unarchiveSession` 对未知拼写是静默 no-op → 按 archived 集合选拼写并校验结果；pending-move 允许官方 Unarchive |
+
+真机证据（ui-verify4）：删除 → 侧栏隐藏/视图关闭/刷新不反弹 PASS；恢复行不回来
+（archivedSessionIds 残留）→ 0.35.5 修复后用 archived 拼写 + 结果校验。
