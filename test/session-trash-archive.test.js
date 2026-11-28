@@ -1,0 +1,151 @@
+/**
+ * 0.33.11：删除会话走宿主 archive seam（delete-seam 调研结论）。
+ *
+ * 宿主没有 delete API；archiveSession 才是唯一能让侧栏隐藏 + 当前视图关闭 +
+ * 刷新不反弹的官方 seam。live 会话不能搬目录（没有公开 detach API），
+ * 删除只 archive 并标记 pending-move，purge 时若仍 live 则 409。
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+const { OpsError, sessionIdVariants, sessionsRoot } = await import('../src/session-file.js')
+const {
+  deleteSessionToTrash,
+  listTrash,
+  restoreTrash,
+  purgeTrash,
+  trashRoot,
+} = await import('../src/session-trash.js')
+
+const SID = 'session-55555555-6666-4777-8888-999999999999'
+
+function setup(t, { live = false, archiveFails = false } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-trash-archive-'))
+  const prev = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  const dir = path.join(home, 'sessions', '--tmp-project--', SID)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'session.v4.jsonl.zstd'), 'fake-frame')
+
+  const proj = new Map([[SID, { rows: { title: { val: '会话标题' } } }]])
+  const workspaces = { w1: { path: '/tmp/project', sessionIds: [SID] } }
+  const global = { initialized: true, archivedSessionIds: [], pinnedSessionIds: [SID] }
+  const calls = { archive: [], unarchive: [], pin: [], workspacePuts: 0, globalSets: 0 }
+  const registry = {
+    async archiveSession(id) {
+      if (archiveFails) throw new Error('activity still running')
+      calls.archive.push(id)
+      global.archivedSessionIds.push(id)
+      global.pinnedSessionIds = global.pinnedSessionIds.filter(x => x !== id)
+    },
+    async unarchiveSession(id) {
+      calls.unarchive.push(id)
+      global.archivedSessionIds = global.archivedSessionIds.filter(x => x !== id)
+    },
+    async pinSession(id) {
+      calls.pin.push(id)
+    },
+  }
+  const projTable = {
+    get: k => proj.get(k),
+    delete: async k => { proj.delete(k) },
+    put: async (k, v) => { proj.set(k, v) },
+    entries: () => proj.entries(),
+  }
+  const wsTable = {
+    entries: () => Object.entries(workspaces),
+    put: async (k, v) => { calls.workspacePuts++; workspaces[k] = v },
+  }
+  const sd = {
+    get(name) {
+      if (name === 'session_projcache') return { table: () => projTable }
+      if (name === 'workspace') return { table: () => wsTable, global: { get: () => global, set: async v => { calls.globalSets++; Object.assign(global, v) } } }
+      return undefined
+    },
+  }
+  const liveSession = { id: SID }
+  const ctx = {
+    workspaceRegistry: registry,
+    sessions: { get: id => (live && sessionIdVariants(SID).includes(id) ? liveSession : undefined) },
+    get(name) {
+      if (name === 'storageDomain') return sd
+      if (name === 'agents') return { get: () => undefined }
+      if (name === 'sessions') return this.sessions
+      if (name === 'workspaceRegistry') return registry
+      return undefined
+    },
+  }
+  t.after(() => {
+    if (prev === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prev
+    fs.rmSync(home, { recursive: true, force: true })
+  })
+  return { dir, ctx, calls, proj, workspaces, global }
+}
+
+test('删除：先 archive 再搬目录，且不再直接写 workspace/global', async (t) => {
+  const { dir, ctx, calls, workspaces } = setup(t)
+  const out = await deleteSessionToTrash(ctx, SID, '会话标题')
+  assert.equal(out.ok, true)
+  assert.deepEqual(calls.archive, [SID], '必须先 archive')
+  assert.equal(fs.existsSync(dir), false, '非 live 会话搬进 trash')
+  assert.equal(calls.workspacePuts, 0, 'archive 模式下不得直接改 workspace membership')
+  assert.equal(calls.globalSets, 0, 'archive 模式下不得直接改 global archive/pin')
+  assert.deepEqual(workspaces.w1.sessionIds, [SID], 'membership 留给 registry 管理')
+})
+
+test('live 会话：只 archive、不搬文件，restore 取消 archive 并恢复 pin', async (t) => {
+  const { dir, ctx, calls } = setup(t, { live: true })
+  const out = await deleteSessionToTrash(ctx, SID, '会话标题')
+  assert.equal(out.ok, true)
+  assert.equal(out.deferred, true, 'live 会话必须延迟搬移')
+  assert.equal(fs.existsSync(dir), true, 'live 时文件必须留在原处')
+  assert.deepEqual(calls.archive, [SID])
+
+  const entries = await listTrash(ctx)
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].state, 'pending-move')
+
+  const restored = await restoreTrash(ctx, entries[0].trashId)
+  assert.equal(restored.ok, true)
+  assert.deepEqual(calls.unarchive, [SID])
+  assert.deepEqual(calls.pin, [SID], 'archive 会清 pin，恢复时必须补回')
+  assert.equal(fs.existsSync(dir), true)
+})
+
+test('live 会话的 pending-move：purge 必须 409（不能删宿主仍在用的文件）', async (t) => {
+  const { ctx } = setup(t, { live: true })
+  const { trashId } = await deleteSessionToTrash(ctx, SID, '会话标题')
+  await assert.rejects(() => purgeTrash(ctx, trashId), e => e instanceof OpsError && e.status === 409)
+})
+
+test('archive 失败：不得搬文件、不得留下 trash 目录', async (t) => {
+  const { dir, ctx } = setup(t, { archiveFails: true })
+  await assert.rejects(() => deleteSessionToTrash(ctx, SID, '会话标题'), e => e.status === 409)
+  assert.equal(fs.existsSync(dir), true, '源目录必须原封不动')
+  assert.deepEqual(listTrashSafe(), [], '不得留下半截 trash 条目')
+})
+
+function listTrashSafe() {
+  try {
+    return fs.readdirSync(trashRoot()).filter(n => /^\d{10,}-[0-9a-f]{8}$/.test(n))
+  } catch {
+    return []
+  }
+}
+
+test('archive 模式下 restore：搬回文件 + 恢复投影 + unarchive + pin', async (t) => {
+  const { dir, ctx, calls, proj } = setup(t)
+  const { trashId } = await deleteSessionToTrash(ctx, SID, '会话标题')
+  assert.equal(proj.has(SID), false, '投影行随删除移除')
+  const out = await restoreTrash(ctx, trashId)
+  assert.equal(out.ok, true)
+  assert.equal(fs.existsSync(path.join(dir, 'session.v4.jsonl.zstd')), true)
+  assert.equal(proj.has(SID), true, '投影行恢复')
+  assert.deepEqual(calls.unarchive, [SID])
+  assert.deepEqual(calls.pin, [SID])
+  assert.equal(fs.existsSync(path.join(trashRoot(), trashId)), false, 'manifest 清理')
+})

@@ -220,6 +220,35 @@ async function stripMetadata(ctx, sessionId, meta) {
   }
 }
 
+async function stripProjection(ctx, sessionId, meta) {
+  const variants = sessionIdVariants(sessionId)
+  const table = projectionTable(ctx)
+  if (!table || typeof table.delete !== 'function') return
+  const keys = new Set((meta.projRows || []).map(x => x.key))
+  for (const variant of variants) keys.add(variant)
+  for (const key of keys) {
+    try {
+      if (typeof table.get !== 'function' || table.get(key) !== undefined) await table.delete(key)
+    } catch {
+      /* domain closed: the manifest still has the row */
+    }
+  }
+}
+
+async function restoreProjection(ctx, sessionId, meta) {
+  const table = projectionTable(ctx)
+  if (!table || typeof table.put !== 'function') return
+  const allowed = new Set(sessionIdVariants(sessionId))
+  for (const item of meta.projRows || []) {
+    if (!item || typeof item.key !== 'string' || !allowed.has(item.key)) continue
+    try {
+      await table.put(item.key, item.row)
+    } catch {
+      /* domain closed */
+    }
+  }
+}
+
 async function restoreMetadata(ctx, sessionId, meta) {
   const table = projectionTable(ctx)
   if (table && typeof table.put === 'function') {
@@ -331,6 +360,86 @@ function agentRunning(ctx, sessionId) {
 }
 
 /**
+ * 宿主的 workspace registry（archive 的唯一官方 seam）。
+ *
+ * 0.33.11（delete-seam 调研）：宿主**没有**删除会话的 API（官方语义是
+ * "archived but never deleted"）。直接写 workspace.json 绕过了
+ * WorkspaceRegistry 的内存缓存，刷新后侧栏会「复活」，而且 live session 仍是
+ * status 可见。官方可行路径是 archiveSession：它会让侧栏隐藏该行，并让
+ * uiWorkspace.watchNavigation 关闭当前打开视图，刷新也不反弹。
+ * @param {object} ctx 插件上下文
+ * @returns {object|null} registry，或 null（非 workspace composition）
+ */
+function workspaceRegistry(ctx) {
+  let registry
+  try {
+    registry = ctx && ctx.workspaceRegistry
+  } catch {
+    registry = undefined
+  }
+  if (registry === undefined) {
+    try {
+      registry = ctx && typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : undefined
+    } catch {
+      registry = undefined
+    }
+  }
+  return registry && typeof registry.archiveSession === 'function' ? registry : null
+}
+
+/** 会话是否仍被宿主持有（live）。live 时绝不能搬目录：宿主 fd 会指向 trash inode。 */
+function liveSessionId(ctx, sessionId) {
+  let sessions
+  try {
+    sessions = ctx && ctx.sessions
+  } catch {
+    sessions = undefined
+  }
+  if (sessions === undefined) {
+    try {
+      sessions = ctx && typeof ctx.get === 'function' ? ctx.get('sessions') : undefined
+    } catch {
+      sessions = undefined
+    }
+  }
+  if (!sessions || typeof sessions.get !== 'function') return null
+  for (const variant of sessionIdVariants(sessionId)) {
+    try {
+      const s = sessions.get(variant)
+      if (s !== undefined && s !== null) return variant
+    } catch {
+      /* registry miss */
+    }
+  }
+  return null
+}
+
+/** 用两种拼写尝试 archive（宿主 id 可能是裸 uuid 或 session- 前缀）。 */
+async function archiveByVariant(registry, sessionId) {
+  let lastError = null
+  for (const variant of sessionIdVariants(sessionId)) {
+    try {
+      await registry.archiveSession(variant)
+      return variant
+    } catch (err) {
+      lastError = err
+    }
+  }
+  throw lastError || new OpsError('archive failed', 500)
+}
+
+async function unarchiveByVariant(registry, sessionId) {
+  for (const variant of sessionIdVariants(sessionId)) {
+    try {
+      await registry.unarchiveSession(variant)
+      return
+    } catch {
+      /* try next */
+    }
+  }
+}
+
+/**
  * Move one session into the trash. Refuses running sessions and mismatched
  * confirmation titles; the caller must pass the title shown in the UI.
  */
@@ -368,15 +477,72 @@ export async function deleteSessionToTrash(ctx, sessionId, confirmTitle) {
 
   const source = dirs[0].dir
   const target = path.join(root, dataRel)
+  // 0.33.11：宿主有 workspaceRegistry 时用官方 archive 做「可见性墓碑」：
+  // 侧栏隐藏 + 当前视图关闭 + 刷新不反弹；不再直接写 workspace.json / global。
+  const registry = workspaceRegistry(ctx)
+  let archivedVariant = null
+  if (registry) {
+    try {
+      archivedVariant = await archiveByVariant(registry, sessionId)
+    } catch (err) {
+      try {
+        fs.rmSync(root, { recursive: true, force: true })
+      } catch {
+        /* best effort */
+      }
+      // archive 只会因「会话仍有活动」（turn/subagent/job/schedule）被拒；
+      // 对用户统一映射成 409，让他先停掉活动再删。
+      throw new OpsError(`archive failed (session still active?): ${err && err.message ? err.message : err}`, 409)
+    }
+  }
+  const live = liveSessionId(ctx, sessionId)
+  if (registry && live !== null) {
+    // live 会话不能搬目录（没有公开 detach API）：只 archive，文件留到宿主重启后
+    // 再由 purge 清理。restore 只需 unarchive。
+    manifest.state = 'pending-move'
+    manifest.mode = 'archive'
+    manifest.archivedVariant = archivedVariant
+    manifest.liveVariant = live
+    writeManifest(root, manifest)
+    return {
+      ok: true,
+      trashId,
+      sessionId,
+      title: title || null,
+      expiresAt: manifest.expiresAt,
+      deferred: true,
+      workspaceIds: meta.workspaceIds,
+      archived: true,
+      pinned: meta.pinned,
+    }
+  }
   let moved = false
   try {
     moveDir(source, target)
     moved = true
     if (findAllSessionDirs(sessionId).length > 0) throw new OpsError('session directory still present after move', 500)
-    await stripMetadata(ctx, sessionId, meta)
+    if (registry) {
+      // archive 模式下不要动 workspace membership / global（unarchive 才是一等恢复）；
+      // 只清投影行，避免陈旧标题残留。
+      await stripProjection(ctx, sessionId, meta)
+      manifest.mode = 'archive'
+      manifest.archivedVariant = archivedVariant
+    } else {
+      await stripMetadata(ctx, sessionId, meta)
+      manifest.mode = 'legacy'
+    }
     manifest.state = 'trashed'
     writeManifest(root, manifest)
   } catch (err) {
+    // archive 成功但后续步骤失败 → 回滚 archive（否则文件还在、UI 已消失）。
+    if (archivedVariant && !moved) {
+      try {
+        await unarchiveByVariant(registry, sessionId)
+        if (meta.pinned) await registry.pinSession(archivedVariant)
+      } catch {
+        /* best effort */
+      }
+    }
     let dataBack = !moved && fs.existsSync(source) && !fs.existsSync(target)
     let metadataBack = dataBack
     if (moved) {
@@ -477,10 +643,32 @@ function restoreTarget(manifest) {
 
 export async function restoreTrash(ctx, trashId) {
   const manifest = readManifest(trashId)
+  const root = path.join(trashRoot(), trashId)
+  const registry = workspaceRegistry(ctx)
+
+  // 0.33.11：live 会话删除只做了 archive（文件没搬）→ 恢复 = 取消 archive + 恢复 pin。
+  if (manifest.state === 'pending-move') {
+    if (registry) {
+      await unarchiveByVariant(registry, manifest.sessionId)
+      if (manifest.pinned) {
+        try {
+          await registry.pinSession(manifest.archivedVariant || manifest.sessionId)
+        } catch {
+          /* pin 恢复失败不影响取消归档 */
+        }
+      }
+    }
+    try {
+      fs.rmSync(root, { recursive: true, force: true })
+    } catch {
+      /* best effort */
+    }
+    return { ok: true, trashId, sessionId: manifest.sessionId, title: manifest.title || null }
+  }
+
   const { rel, target } = restoreTarget(manifest)
   if (fs.existsSync(target)) throw new OpsError('session directory already exists; refusing to overwrite', 409)
 
-  const root = path.join(trashRoot(), trashId)
   const source = path.join(root, 'data', rel)
   let sourceStat
   try {
@@ -493,7 +681,22 @@ export async function restoreTrash(ctx, trashId) {
   try {
     moveDir(source, target)
     if (!fs.existsSync(target)) throw new OpsError('restore move failed', 500)
-    await restoreMetadata(ctx, manifest.sessionId, manifest)
+    if (manifest.mode === 'archive') {
+      // archive 模式：membership 未被剥掉，只需恢复投影行 + 取消归档（+ pin）。
+      await restoreProjection(ctx, manifest.sessionId, manifest)
+      if (registry) {
+        await unarchiveByVariant(registry, manifest.sessionId)
+        if (manifest.pinned) {
+          try {
+            await registry.pinSession(manifest.archivedVariant || manifest.sessionId)
+          } catch {
+            /* pin 恢复失败不影响取消归档 */
+          }
+        }
+      }
+    } else {
+      await restoreMetadata(ctx, manifest.sessionId, manifest)
+    }
   } catch (err) {
     try {
       if (fs.existsSync(target) && !fs.existsSync(source)) moveDir(target, source)
@@ -515,6 +718,19 @@ export async function purgeTrash(ctx, trashId) {
   assertTrashId(trashId)
   const root = path.join(trashRoot(), trashId)
   if (!fs.existsSync(root)) throw new OpsError('trash entry not found', 404)
+  const manifest = readManifest(trashId)
+  if (manifest.state === 'pending-move') {
+    // 文件从未搬走：live 时绝不能删（宿主 fd 仍指向它），先让用户重启宿主。
+    if (liveSessionId(ctx, manifest.sessionId) !== null) {
+      throw new OpsError('session is still loaded in the host; restart the host before deleting its files', 409)
+    }
+    const { target } = restoreTarget(manifest)
+    try {
+      fs.rmSync(target, { recursive: true, force: true })
+    } catch {
+      /* best effort */
+    }
+  }
   fs.rmSync(root, { recursive: true, force: true })
   return { ok: true, trashId }
 }
