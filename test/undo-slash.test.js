@@ -81,8 +81,9 @@ test('空 fences + 空 reverted → 全部可见', () => {
 // ── 对照：现行实现（0.9.6+）用的是 shadowed，不是上面那些历史副本 ────────────
 test('[当前判据对照] client.js 藏行判据 = idx.shadowed，本文件 shouldHide 只是历史样本', () => {
   const src = fs.readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
-  assert.ok(/shouldHide = idx\.shadowed\.has\(hit\.seq\)/.test(src),
-    '消息/工具类判据必须是 idx.shadowed（0.9.6）')
+  // 0.34.0（B5）：正向判据公式 /shouldHide = idx.shadowed.../ 已由
+  // test/client-perf-locks.test.js 用同一条正则锁定，本文件不再重复 grep；
+  // 下面只保留 client-perf-locks 未覆盖的本文件独有守卫。
   // 0.25.0（审计 F-8 修）：原写法用 /var applySurfaceVisibility = [\s\S]*?\n {6}\};/ 取函数块，
   // 但实现是**无分号**的 `}` 结尾，该正则恒不匹配 → `?? ''` 让断言对空串恒真（假绿灯）。
   // 改成与 test/_source.js 同款的**大括号配平**抽取，再断言真实函数体内无 fences。

@@ -47,26 +47,6 @@ test('回归：fence 塌缩会把离散区间放大成「seq >= 最小值」', (
     `fence 塌缩藏了 ${hiddenByFence.length}/${total} —— 正文必然空白`)
 })
 
-test('正确判据与宿主 visibleCount 精确吻合（会话 156b9ecf）', () => {
-  // [0.9.4 判据（已废弃）] 当时的「正确判据」= m.visible；0.9.6 起真判据是 shadowed。
-  const total = 4793, visibleCount = 2083
-  // 构造：前 visibleCount 条可见，其余被遮蔽
-  const visible = new Set()
-  for (let i = 0; i < visibleCount; i++) visible.add(i + 7)
-  const hidden = Array.from({ length: total }, (_, i) => i + 7).filter(s => !visible.has(s))
-  assert.equal(hidden.length, total - visibleCount, 'hidden 必须等于 total - visibleCount')
-  assert.equal(total - hidden.length, visibleCount)
-})
-
-test('第二条会话同样吻合（4e10c1a2）', () => {
-  // [0.9.4 判据（已废弃）] 同上：visible 口径的量化样本。
-  const total = 5038, visibleCount = 464
-  const visible = new Set()
-  for (let i = 0; i < visibleCount; i++) visible.add(i + 7)
-  const hidden = Array.from({ length: total }, (_, i) => i + 7).filter(s => !visible.has(s))
-  assert.equal(hidden.length, 4574)
-})
-
 test('回合 chrome 按「本 turn 有无可见消息」判，不按 seq', () => {
   const idx = { visible: new Set([7]), visibleTurns: new Set(['1']) }
   // turn 1 有可见消息 → chrome 露出（即使 turn/end 的 seq 不在 surface 上）
@@ -96,12 +76,12 @@ test('查不到一律保持可见（绝不误藏）', () => {
 // ── 对照：现行实现（0.9.6+）用的是 shadowed，不是本文件上面那些副本 ──────────
 // 上面所有断言都是历史判据的回归样本；这一条负责把「真判据在 client.js 哪里」钉死，
 // 免得后人误以为本文件的 decide() 就是现行规格。
+//
+// 0.34.0（B5）：两条**正向**判据公式（/shouldHide = idx.shadowed.../ 与
+// /...visibleTurns.../）已由 test/client-perf-locks.test.js 用同一条正则锁定，
+// 那才是权威锁；本文件不再重复 grep。这里只保留 client-perf-locks 没有的否定守卫。
 test('[当前判据对照] client.js 藏行判据 = idx.shadowed，不是本文件的 visible/fences 副本', () => {
   const src = fs.readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
-  assert.ok(/shouldHide = idx\.shadowed\.has\(hit\.seq\)/.test(src),
-    '消息/工具类判据必须是 idx.shadowed（0.9.6）')
-  assert.ok(/shouldHide = !idx\.visibleTurns\.has\(String\(hit\.turn\)\)/.test(src),
-    '回合 chrome 判据必须是 idx.visibleTurns')
   assert.ok(!/idx\.visible\.has\(/.test(src),
     'client.js 不得回退到 idx.visible 判据（live 路径下 tool/call 恒 false → 整页误藏）')
   // revertFences 允许出现在**注释**里（指向 README「历史事故记录」#4 的演进史指针），

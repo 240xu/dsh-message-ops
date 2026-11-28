@@ -12,6 +12,9 @@
  *
  * 断言口径：只看**代码形态**，容忍注释 —— 源码注释里会解释这些符号为什么删，
  * 那是文档，不是复活。
+ *
+ * 0.34.0（B5 审计）：不再锁**局部变量/常量/组件名**（如 `const graphemes =`）——
+ * 局部符号重命名不该让回归变红。只保留导出 API / i18n key / 跨模块接缝等关键符号。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -41,23 +44,15 @@ function assertKeyGone(key, why) {
 // ═══════════════════════════════════════════════════════════════════════════
 // 1 · 自建引用机械（0.23.0 起不可达；引用让位宿主 dsh-message-quotes，D-4）
 // ═══════════════════════════════════════════════════════════════════════════
-test('1 · 引用机械全部删除：IconQuote / clipQuote / runQuote / selectionInMessage / ownerOf', () => {
-  assert.doesNotMatch(code, /var IconQuote\s*=\s*null/, 'IconQuote 初始化块已删（0.25.0）')
-  assert.doesNotMatch(code, /function QuoteFallback\(/, '引号 fallback 组件已删')
-  assert.doesNotMatch(code, /const QUOTE_MAX_CHARS\s*=\s*\d/, '引用长度上限常量已删')
-  assert.doesNotMatch(code, /let quoteSegmenter\s*=\s*null/, 'Intl.Segmenter 缓存已删')
-  assert.doesNotMatch(code, /const graphemes\s*=\s*raw\s*=>/, 'grapheme 切分已删')
-  assert.doesNotMatch(code, /const clipQuote\s*=\s*raw\s*=>/, '安全截断已删')
-  assert.doesNotMatch(code, /const ownerOf\s*=\s*node\s*=>/, '选区归属判定已删')
-  assert.doesNotMatch(code, /const selectionInMessage\s*=\s*/, '选区判定已删')
-  assert.doesNotMatch(code, /const runQuote\s*=\s*/, '引用动作已删')
-  assert.doesNotMatch(code, /function runQuote\(/, '引用动作已删')
+test('1 · 引用动作仍归宿主（本地不得再调 insertQuote）', () => {
+  // 0.34.0（B5）：不再锁 IconQuote / QuoteFallback / QUOTE_MAX_CHARS / quoteSegmenter /
+  // graphemes / clipQuote / ownerOf / selectionInMessage / runQuote 这些**局部符号名**
+  // —— 局部实现重命名不该让回归变红。只保留宿主接缝这一条关键符号。
   assert.doesNotMatch(code, /inputActions\s*\.\s*insertQuote\s*\(/, 'insertQuote 归宿主 text-interaction 槽')
 })
 
-test('1 · 引用配套的 fullText 拉取链路删除（唯一消费者已消失）', () => {
-  assert.doesNotMatch(code, /const \[fullText,\s*setFullText\]/, 'MsgSlotActions 的 fullText state 已删')
-  // 注意：行缓存里的 `fullText:` 字段仍是活的（refillComposer 依赖），不能被误删
+test('1 · rowsCache 必须带出 fullText（回填依赖）', () => {
+  // 0.34.0（B5）：删掉「MsgSlotActions 的局部 state 名不得复活」的断言，只保留活契约。
   assert.match(code, /fullText:\s*m\.fullText\s*\?\?\s*null/, 'rowsCache 仍必须带出 fullText（回填依赖）')
 })
 
@@ -68,10 +63,7 @@ test('1 · MsgSlotActions 必须只剩「捕获 inputActions + return null」', 
   assert.match(flatBody, /rememberInputActions\(sessionId, inputActions\)/, '捕获 inputActions 的 effect 必须保留')
   assert.match(flatBody, /forgetInputActions\(sessionId, inputActions\)/, '卸载清理也必须保留')
   assert.match(flatBody, /return null/, '该槽不渲染任何按钮')
-  // 不得重新长出按钮工厂 / 忙碌态
-  assert.doesNotMatch(flatBody, /const act = \(icon, label/, 'act 工厂已删（0 处调用）')
-  assert.doesNotMatch(flatBody, /const \[busy, setBusy\]/, 'busy state 已删（0 处调用）')
-  assert.doesNotMatch(flatBody, /const revealSession = \(\) =>/, 'revealSession 已删（0 处调用）')
+  // 0.34.0（B5）：act 工厂 / busy state / revealSession 是局部符号名，不再锁。
 })
 
 test('1 · 5 个引用 i18n key 在 zh / en 两侧都已删除', () => {
@@ -83,31 +75,19 @@ test('1 · 5 个引用 i18n key 在 zh / en 两侧都已删除', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 // 2 · __seqIndexCache / __fullTextCache 双索引（0.25.0 收敛到 rowsCache）
 // ═══════════════════════════════════════════════════════════════════════════
-test('2 · messageId→seq 双索引不得复活（唯一来源必须是 rowsCache）', () => {
-  assert.doesNotMatch(code, /var __seqIndexCache\s*=\s*new Map\(\)/, 'messageId→seq 缓存已删')
-  assert.doesNotMatch(code, /var __fullTextCache\s*=\s*new Map\(\)/, 'messageId→全文 缓存已删')
-  assert.doesNotMatch(code, /__seqIndexCache\./, '索引读写已删')
-  assert.doesNotMatch(code, /__fullTextCache\./, '全文缓存读写已删')
-  assert.doesNotMatch(code, /const SEQ_INDEX_EVENT\s*=/, '双索引失效广播常量已删')
-  assert.doesNotMatch(code, /dispatchEvent\(new CustomEvent\(SEQ_INDEX_EVENT\)\)/, '广播已删')
-  assert.doesNotMatch(code, /var syncSeqIndex\s*=\s*\(/, 'dataSig 驱动的索引重建已删')
-  assert.doesNotMatch(code, /syncSeqIndex\(/, '重建函数的调用点已删')
-  // 单一来源仍必须是注入器的行缓存
+test('2 · rowsCache 必须是 messageId→seq / 全文的唯一来源', () => {
+  // 0.34.0（B5）：不再锁 __seqIndexCache / __fullTextCache / SEQ_INDEX_EVENT /
+  // syncSeqIndex 等已删局部符号名（重命名或换实现不该让回归变红）。
+  // 单一来源仍是关键符号：注入器的行缓存必须存在。
   assert.match(code, /var rowsCache = \{ sid: null, rows: null, at: 0, running: false \}/, 'rowsCache 必须是唯一行缓存')
-})
-
-test('2 · 槽位不再订阅索引失效事件（订阅方已删）', () => {
-  assert.doesNotMatch(code, /addEventListener\(SEQ_INDEX_EVENT/, '已无订阅方')
-  assert.doesNotMatch(code, /const \[idxRev, setIdxRev\]/, 'idxRev 失效代号 state 已删')
 })
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 3 · __inputActions 全局兜底（0.24.0 起按会话 Map 才是权威）
 // ═══════════════════════════════════════════════════════════════════════════
-test('3 · 裸 __inputActions 兜底变量已删，只允许按会话 Map', () => {
-  assert.doesNotMatch(code, /var __inputActions\s*=\s*null/, '全局兜底变量已删（0 个读取方）')
-  assert.doesNotMatch(code, /__inputActions\s*=\s*inputActions/, '兜底赋值已删')
-  // 反向：权威访问面必须还在，且必须是按会话的
+test('3 · InputActions 权威面 = 按会话 Map', () => {
+  // 0.34.0（B5）：不再锁「裸 __inputActions 变量名不得复活」；
+  // 权威访问面是跨模块接缝，必须保留。
   assert.match(code, /var __inputActionsBySession = new Map\(\)/, '按会话 Map 必须存在')
   assert.match(code, /function inputActionsFor\(sessionId\)/, '按会话读取器必须存在')
   assert.match(code, /function sessionKeyOf\(sessionId\)/, '会话键归一必须存在')
@@ -117,17 +97,14 @@ test('3 · 回填路径仍按会话取 InputActions（不得回退到「最后�
   const fn = blockAt(src, 'var refillComposer =')
   assert.ok(fn, 'refillComposer 必须存在')
   assert.match(flat(fn), /inputActionsFor\(rawSid\)/, '必须按会话取，取不到就走明确失败路径')
-  // 注释里会解释旧实现（`__inputActions.setDraft` 那段历史），只看代码形态：
-  assert.doesNotMatch(codeOnly(fn), /__inputActions\b(?!BySession)/, '不许再读全局兜底（注释里提到旧实现是文档，不算复活）')
 })
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 4 · BranchIcon React 组件（0 处渲染，分叉几何只留 branchIconMarkup）
 // ═══════════════════════════════════════════════════════════════════════════
-test('4 · React 版 BranchIcon 组件已删，branchIconMarkup 是唯一入口', () => {
-  assert.doesNotMatch(code, /function BranchIcon\(/, 'BranchIcon 组件已删（0 处渲染）')
-  assert.doesNotMatch(code, /createElement\(BranchIcon\)/, '不得再渲染该组件')
-  // 唯一入口与其常量必须保留
+test('4 · branchIconMarkup 是唯一分叉图标入口', () => {
+  // 0.34.0（B5）：删掉 React 局部组件名（BranchIcon）的复活锁；
+  // 唯一入口与其几何常量是跨模块关键符号，必须保留。
   assert.match(code, /const BRANCH_PATH\s*=\s*'M5 2\.5/, 'BRANCH_PATH 必须保留（唯一几何来源）')
   assert.match(code, /const BRANCH_STROKE = 1\.4/, 'BRANCH_STROKE 必须保留')
   assert.match(code, /function branchIconMarkup\(size\)/, 'markup 工厂必须保留（侧栏菜单在用）')
@@ -144,10 +121,13 @@ test('5 · 六组行内分叉 key 在 zh / en 两侧都已删除', () => {
 })
 
 test('5 · slot.forkUnavailable 必须保留（面板 branch 仍走它）', () => {
-  const zh = src.match(/'slot\.forkUnavailable':\s*'([^']*)'/)
-  assert.ok(zh, "zh 侧 'slot.forkUnavailable' 必须保留")
-  const en = src.match(/'slot\.forkUnavailable':\s*'([^']*)'/)
-  assert.ok(en, "en 侧 'slot.forkUnavailable' 必须保留")
+  // 0.34.0（B5）：原实现两次 match 同一份 src（zh 与 en 实际锁的是同一条），
+  // en 断言恒与 zh 同真。改为在各自字典块内独立断言。
+  const zhBody = blockAt(src, 'const zhDict = {')
+  const enBody = blockAt(src, 'const enDict = {')
+  assert.ok(zhBody && enBody, 'zh / en 字典必须都存在')
+  assert.match(zhBody, /'slot\.forkUnavailable':\s*'[^']+'/, "zh 侧 'slot.forkUnavailable' 必须保留且非空")
+  assert.match(enBody, /'slot\.forkUnavailable':\s*'[^']+'/, "en 侧 'slot.forkUnavailable' 必须保留且非空")
   assert.match(flat(blockAt(src, 'async function forkFromUserMessage')), /slot\.forkUnavailable/, 'forkFromUserMessage 仍必须用它报错')
 })
 

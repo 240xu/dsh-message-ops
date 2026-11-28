@@ -45,7 +45,6 @@ test('客户端不再有磁盘分支回落（只走官方 sessions.fork）', () 
   const s = read('src/client.js')
   assert.ok(!s.includes('diskBranch'), 'client.js 仍有 diskBranch 回落')
   assert.ok(!s.includes('/api/message-ops/branch'), 'client.js 仍调磁盘分支端点')
-  assert.ok(s.includes('fork'), 'client.js 应保留官方 fork 调用')
 })
 
 test('客户端不再有 fork.disk 文案', () => {

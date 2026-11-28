@@ -271,17 +271,16 @@ const OFFICIAL_QUEUE_PROMPT = /prompt\([^)]*'queue'/.test(clientSrc) || /prompt\
 const SUBMIT_CONTRACT = LEGACY_SUBMIT ? 'legacy-submitEditedText' : OFFICIAL_QUEUE_PROMPT ? 'official-queue-prompt' : 'unknown'
 
 /**
- * 契约探测必须**双向可验证**（Lead 要求）：探不到任何一种发送面时不许静默走
- * legacy 分支假装通过 —— 那样「编辑器改动没落地」也会是绿的（新的假绿灯）。
- * 这里用 node:test 的 skip 显式跳过并打印原因，让「什么都没实现」变成可见的 skip
- * 而不是不可见的 pass。
+ * 契约探测必须**双向可验证**（Lead 要求）：探不到任何一种发送面时必须**红**，
+ * 不许 skip 成绿 —— 「编辑器改动没落地」本身就是缺陷，不是环境限制。
+ * 0.34.0：原先这里是 t.skip（可见的假绿灯），B5 审计改为硬失败。
  */
-function requireKnownContract(t) {
-  if (SUBMIT_CONTRACT === 'unknown') {
-    t.skip("契约探测失败：源码里既没有 submitEditedText，也没有 prompt(..., 'queue') —— 发送面改动可能没落地")
-    return false
-  }
-  return true
+function requireKnownContract() {
+  assert.notEqual(
+    SUBMIT_CONTRACT,
+    'unknown',
+    "契约探测失败：源码里既没有 submitEditedText，也没有 prompt(..., 'queue') —— 发送面改动可能没落地",
+  )
 }
 
 /** 抽 sendEditAndRevert 的真函数块（它引用闭包里的默认实现，但全部被 deps 短路）。 */
@@ -339,8 +338,8 @@ function runEditChain({ revertOk = true } = {}) {
 const submissionsOf = calls => calls.filter(c => c[0] === 'submitEdited' || c[0] === 'prompt')
 const iaSubmits = calls => calls.filter(c => c[0] === 'inputActionsSubmit')
 
-test('C1 · 成功路径：整条编辑链只提交 1 次（新契约下 must be prompt 且带 queue）', async t => {
-  if (!requireKnownContract(t)) return
+test('C1 · 成功路径：整条编辑链只提交 1 次（新契约下 must be prompt 且带 queue）', async () => {
+  requireKnownContract()
   const { out, calls } = await runEditChain({ revertOk: true })
   assert.equal(out.ok, true, 'revert 成功时编辑链必须成功')
   assert.equal(out.stage, 'done')
@@ -364,8 +363,8 @@ test('C1 · 成功路径：整条编辑链只提交 1 次（新契约下 must be
   }
 })
 
-test('C2 · revert 失败：prompt / submit 零调用，零草稿写入、零 openSession', async t => {
-  if (!requireKnownContract(t)) return
+test('C2 · revert 失败：prompt / submit 零调用，零草稿写入、零 openSession', async () => {
+  requireKnownContract()
   const { out, calls } = await runEditChain({ revertOk: false })
   assert.equal(out.ok, false, 'revert 失败必须返回 ok:false')
   assert.equal(out.stage, 'revert')
@@ -375,8 +374,8 @@ test('C2 · revert 失败：prompt / submit 零调用，零草稿写入、零 op
   assert.equal(calls.filter(c => c[0] === 'setDraft' || c[0] === 'persistDraft').length, 0, 'revert 失败时不得动编辑器')
 })
 
-test('C3 · 成功路径的顺序：revert → 标遮蔽 → emitChanged → openSession → 提交（双契约）', async t => {
-  if (!requireKnownContract(t)) return
+test('C3 · 成功路径的顺序：revert → 标遮蔽 → emitChanged → openSession → 提交（双契约）', async () => {
+  requireKnownContract()
   const { calls } = await runEditChain({ revertOk: true })
   const order = calls.map(c => c[0])
   const at = name => order.indexOf(name)
