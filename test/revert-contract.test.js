@@ -27,8 +27,10 @@ try {
 } catch {
   decodeFrames = parseRows = officialValidate = undefined
 }
+// 0.33.6：同一批契约已由 test/host-gate.test.js 用安装版宿主校验器覆盖（本机可跑、CI 不跳过）。
+// 这里保留为可选的 sessionfix 交叉校验夹具：没有该 checkout 时静默跳过。
 const contractSkip = process.env.SESSIONFIX_CONTRACT !== '1'
-  ? 'optional sessionfix contract tests; set SESSIONFIX_CONTRACT=1 to run'
+  ? 'optional sessionfix cross-check; covered by test/host-gate.test.js (host validators)'
   : (decodeFrames === undefined ? 'sessionfix contract fixtures not available' : false)
 import {
   planNoticeWindow, noticeWindowPreamble, noticeWindowPostamble,
