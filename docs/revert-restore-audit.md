@@ -113,8 +113,11 @@
 | 0.30.0 | UI 审计 P0：详情区 token、键盘导航降级 snippet → 分叉截断、Enter 提示与实现不一致；另修焦点/宽度/滚动/aria/restore 重复点击 | 486 tests |
 | 0.31.0 | **反馈通道**：宿主 `__dshDevkit` 实为 undefined → `notifyDone` 全静默，补自绘 toast；贴条 header button/空列表/409 文案；编辑器 Esc 作用域/detach 存草稿/运行态可见；面板 running 自愈/超时/错误位置/tabs aria；`:first-of-type` → `data-mops-first` | 502 tests |
 
-仍未做：服务端 single-service（`src/ops-write.js` 的 `performWrite` + live/disk adapters）——已由
-`server-plan` 子代理给出 M0–M6 路线，排到下一轮；`eventSeqs` 的 live/disk 同名不同义待定。
+仍未做（0.34.0 更新）：服务端 single-service 已完成 **M1/M2** ——
+`src/ops-write.js` 提供 commit/restore 的语义脚本与 `materializeDisk`，两条磁盘分支
+已收敛到该层（seq/time/窗口/多助手 step 只有一份实现）。**live 路径仍内联**：
+`applySurfaceReplace` / `applyRestore` 的 step 分配尚未被脚本驱动，下一步把同一份
+脚本接到 live surface；`eventSeqs` 的 live/disk 同名不同义仍待定。
 
 ## 11. 第二轮专家组（0.32.2 → 0.33.3）状态
 
@@ -159,3 +162,11 @@
 | 0.33.10 | agents 缺失回退 fail-open（本机 profile 恒缺失，硬拒绝堵死写路径） |
 | 0.33.11 | 删除会话改 archive-first；live 会话延迟搬移；purge 仍 live → 409 |
 | 0.33.12 | /search 语料缓存 + 预存小写；focusComposer 限定当前会话容器 |
+
+### 11.2 0.34.0
+
+| 项 | 内容 |
+| --- | --- |
+| ops-write M1/M2 | 新增语义脚本 + 磁盘物化单点；磁盘 commit/restore 不再各自拼事件 |
+| Unarchive 保护 | `workspace/session-unarchiving` 拒绝放出回收站会话；插件 restore 放行 |
+| 剩余 | live 路径接同一脚本（M3/M4）；eventSeqs parity；performWrite 统一错误/投影 |

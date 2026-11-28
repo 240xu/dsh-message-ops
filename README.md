@@ -1955,3 +1955,11 @@ use(Callback|Effect|Ref|State|Memo|LayoutEffect)」——这类错误以后在 `
 验证：**539 tests / 535 pass / 4 skip / 0 fail**；新增磁盘硬化、live 失败对齐、
 恢复边界、工具授权、副本恢复五组真执行测试。已知限制：跨进程写同一会话仍依赖单宿主
 假设（插件不参与宿主 flock）；删除会话后的侧栏失效受宿主 session list 约束。
+
+### 0.34.0 · 服务端写编排层 + Unarchive 保护
+
+- 新增 `src/ops-write.js`：commit/restore 的语义脚本（replace / notice / replay / advance）
+  与 `materializeDisk` 单点物化 —— seq/time 分配、窗口开合、多助手独占 step 只有一份实现。
+  磁盘路径已收敛；live 路径下一轮接同一份脚本。
+- 注册 `workspace/session-unarchiving`：回收站里的会话不能被官方 Unarchive 放出
+  （文件可能已移走），插件自己的 Restore 正常放行并恢复 pin。
