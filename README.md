@@ -1752,3 +1752,17 @@ catch 里。成功路径的第二个 postamble 被引擎拒（或 flush 抛错�
 验证：**482 tests / 478 pass / 4 skip / 0 fail**；新增 `test/restore-live-close.test.js`
 （3 条真执行：成功只闭合一次 / 核心写入失败只闭合一次 / postamble 被拒不重试）。
 真机复验：Esc 后焦点回到铅笔、回撤后焦点在输入框、chevron 两态方向正确。
+
+### 0.29.2 · 磁盘恢复路径的真执行锁
+
+磁盘路径（store-miss / lazy-view）是自己分配 seq/time、拼一个 zstd 帧写下去，
+和 live 的 `session.append` 完全是两套代码 —— 之前没有一条测试真正跑过它。
+新增 `test/restore-paths.test.js`（3 条真执行，直接调 `_internals.opsRestore`，
+只伪造「拿不到 sessions 服务」）：
+
+- ① 真的落盘 notice（`restoresSeq` + `restoredSourceSeqs`）+ 两条重放 + 合成窗口闭合；
+  副本 source：user 仍是 `user` 且带 `replayedFrom`，assistant 保留 `model`；
+- ② discard：零重放、notice 带 `discarded`、`restoredCount` 与 live 同口径（0）；
+- ③ seq 连续且与返回的 `eventSeqs` 一致（裸 zstd 写、无引擎校验兜底）。
+
+同轮补一个 live/disk 字段漂移：磁盘路径的返回值原先没有 `discarded`（只有 live 有）。

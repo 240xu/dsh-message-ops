@@ -1193,6 +1193,8 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
   return {
     ok: true,
     disk: true,
+    // 与 live 路径同字段：discard 的语义要让调用方一眼可见（此前只有 live 有）
+    discarded: plan.discard === true,
     syntheticTurn: win.synthetic === true,
     // discard 的语义是「停用标记、零重放」：与 live 路径（applyRestore 返回 0）一致。
     restoredCount: plan.discard ? 0 : plan.replayable.length,
