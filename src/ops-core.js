@@ -492,6 +492,9 @@ export function noticeWindowPostamble(win) {
  * @param {unknown} value 存储形态（整数与/或 `[start, end]` 闭区间）
  * @returns {number[]} 去重后保持首次出现顺序的整数序列
  */
+/** 与 session-file.computeShadowed 同值的区间上限（单条 marker 最多展开多少 seq）。 */
+export const MAX_SPAN = 1_000_000
+
 export function expandSourceSeqs(value) {
   const out = []
   const seen = new Set()
@@ -507,6 +510,9 @@ export function expandSourceSeqs(value) {
       const [start, end] = entry
       if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start) {
         throw new OpsError('surface replace source ranges require integer start <= end', 500)
+      }
+      if (end - start > MAX_SPAN) {
+        throw new OpsError(`surface replace source range too large: [${start}..${end}] exceeds MAX_SPAN=${MAX_SPAN}`, 404)
       }
       for (let seq = start; seq <= end; seq += 1) push(seq)
     } else {
@@ -771,9 +777,10 @@ function isReplayableMessage(e) {
         : null
   // 没有 source 的旧日志 / 夹具：按用户内容处理（真实 v4 注入行一定带 kind）
   if (!source) return true
-  // 0.32.0：恢复副本（带 replayedFrom）不是新的输入，不能再被当成待恢复轮
-  // ——否则「回撤 → 恢复 → 再回撤」会把副本再复制一遍（第三份内容进上下文）。
-  if (Object.hasOwn(source, 'replayedFrom')) return false
+  // 0.33.2：恢复副本（带 replayedFrom）**可以**成为候选 —— 候选集只包含「被更晚的
+  // marker 遮蔽」的节点，那正是副本被再次回撤的场景；排除它会导致
+  // 「回撤 → 恢复 → 再回撤 → 恢复」永久丢掉被回撤的用户提问（有答无问，
+  // restoredSourceSeqs 也少一条）。重复重放由 excludeSeqs/restoredSeqs 去重。
   return source.kind === 'user'
 }
 
@@ -857,6 +864,9 @@ export function restoreProgress(events, markerSeq) {
     endSeq,
     restoredSeqs: Array.from(restored).sort((a, b) => a - b),
     pendingSeqs: pending,
+    // 0.33.2：区分「全部恢复完」与「本来就没有可恢复内容」。两者 complete 都是
+    // true，但只有前者该拒绝再次恢复；后者必须允许写停用 notice（0.5.6 语义）。
+    candidateCount: candidates.length,
     complete: legacy || discarded ? true : pending.length === 0,
     legacy,
     discarded,
@@ -940,6 +950,9 @@ export function restoreProgressFromIndex(index, markerSeq) {
     endSeq,
     restoredSeqs: Array.from(restored).sort((a, b) => a - b),
     pendingSeqs: pending,
+    // 0.33.2：区分「全部恢复完」与「本来就没有可恢复内容」。两者 complete 都是
+    // true，但只有前者该拒绝再次恢复；后者必须允许写停用 notice（0.5.6 语义）。
+    candidateCount: candidates.length,
     complete: legacy || discarded ? true : pending.length === 0,
     legacy,
     discarded,
@@ -1128,6 +1141,11 @@ function markerShadowedSeqs(events, marker, fold = null) {
   if (src && src.length > 0) return src.filter(q => q < marker.seq)
   const range = readReplaceOp(marker)
   if (!range || range.startSeq > range.endSeq) return null
+  // 0.33.2：数值回退必须与 computeShadowed 同一上限，否则一条损坏/伪造 marker
+  // （end-start 可达 1e9）就能把 /messages 的事件循环卡死（实测 8s 超时）。
+  if (range.endSeq - range.startSeq > MAX_SPAN) {
+    throw new OpsError(`surface replace span too large: [${range.startSeq}..${range.endSeq}] exceeds MAX_SPAN=${MAX_SPAN}`, 404)
+  }
   const out = []
   for (let q = range.startSeq; q <= range.endSeq; q += 1) out.push(q)
   return out

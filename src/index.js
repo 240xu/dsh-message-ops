@@ -13,6 +13,7 @@ import {
   sessionIdVariants,
   findSessionDirs,
   readSessionFileAsync,
+  readSessionHeader,
   listMessages,
   computeShadowed,
   messageText,
@@ -64,7 +65,12 @@ export const inject = []
 
 function sendJson(res, status, body) {
   const payload = JSON.stringify(body)
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
+  // 会话内容属敏感数据：禁止中间层/浏览器缓存，并阻止内容嗅探。
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  })
   res.end(payload)
 }
 
@@ -86,8 +92,35 @@ async function readJsonBody(req) {
   }
 }
 
-/** 统一入口围栏：全部 /api/message-ops/* 路由先过这一层（三层信任 + 宿主 BrowserAuth cookie）。 */
+/**
+ * 统一入口围栏：全部 /api/message-ops/* 路由先过这一层。
+ *
+ * 0.33.2：优先复用宿主 Connection 的 `requestRejection`（Host/Origin + BrowserAuth
+ * cookie + trustedHosts），与宿主 `/api` 完全同一条判据 —— 自研围栏只认回环 Host，
+ * 经 `--trusted-host` 暴露的站点（如 dsh.sepic.space）会整站 403，与 README 的承诺
+ * 不符。老宿主没有该服务时退回原有三层信任 + webAuthGate。
+ */
 async function fence(targetCtx, req, res) {
+  let connection = null
+  try {
+    connection = targetCtx && typeof targetCtx.get === 'function' ? targetCtx.get('connection') : null
+  } catch {
+    connection = null
+  }
+  if (connection && typeof connection.requestRejection === 'function') {
+    let rejection
+    try {
+      rejection = connection.requestRejection({ headers: req.headers, method: req.method, url: req.url })
+    } catch {
+      rejection = 401
+    }
+    if (rejection !== undefined && rejection !== null && rejection !== false) {
+      const status = typeof rejection === 'number' ? rejection : 403
+      sendJson(res, status, { ok: false, error: status === 401 ? 'unauthorized' : 'untrusted request origin (host connection rejected)' })
+      return false
+    }
+    return true
+  }
   if (!isTrustedApiRequest(req)) {
     sendJson(res, 403, { ok: false, error: 'untrusted request origin (loopback Host + same-origin only)' })
     return false
@@ -1012,7 +1045,7 @@ async function opsText(sessionId, seq) {
 }
 
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
-export const _internals = { opsList, opsSearch, opsText, opsCommit, opsRestore, loadDerived, derivedTexts, derivedCache, searchCorpusOf }
+export const _internals = { opsList, opsSearch, opsText, opsCommit, opsRestore, fence, loadDerived, derivedTexts, derivedCache, searchCorpusOf }
 
 async function opsCommit(targetCtx, mode, sessionId, seq) {
   if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
@@ -1057,6 +1090,13 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
       }
       const liveLog = sessionLogOf(session) || []
       const targetEvent = liveLog.find(e => e && e.seq === seq)
+      // 0.33.2（与磁盘路径同判）：宿主的 surface 改写（compaction checkpoint、
+      // 系统提示改写）不是对话消息。live 侧只查 isMarkerEvent（system/message）
+      // 与 tool/result，会把 user/message + replace 的 checkpoint 放行 —— 遮蔽它
+      // 等于把压缩后的整段上下文清空。
+      if (targetEvent && readReplaceOp(targetEvent) !== null) {
+        throw new OpsError(`seq ${seq} is a host surface rewrite, not a message — refusing to ${mode} it`, 409)
+      }
       if (targetEvent && targetEvent.type === 'tool/result') {
         // 遮蔽 tool/result 会让 assistant 的 tool-call 失去配对 → 下一次模型请求被拒。
         // 磁盘路径靠 isSurfaceMessageType 过滤（tool/result 不在消息集），live 侧必须显式拦。
@@ -1213,9 +1253,10 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
   const buildPlan = sourceEvents => {
     const window = planNoticeWindow(sourceEvents)
     const progress = restoreProgress(sourceEvents, restoreSeq)
-    if (progress && progress.complete) {
-      // 所有被遮蔽的消息都已重放：再恢复只会写一条「区间无可重放」的假说明
-      //（区间里明明有内容），并且污染上下文。直接拒绝。
+    // 0.33.2：只有「确实有可重放内容且全部恢复完」才拒绝。零候选 marker
+    // （只遮蔽 tool/system/注入行）此前也被判 complete → restore 与 discard 永久
+    // 409，而 dock 又按 restoreComplete 隐藏它 —— 标记再也清不掉（0.5.6 逃生路被封死）。
+    if (progress && progress.complete && (progress.candidateCount ?? 0) > 0 && !discard) {
       throw new OpsError('restore: this marker has already been restored (no pending turns)', 409)
     }
     const restorePlan = planRestore(sourceEvents, restoreSeq, upToSeq, progress ? progress.restoredSeqs : null)
@@ -1392,7 +1433,7 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
  * 这里保持零静态依赖、可在测试里用桩验证。ops 为核心操作表，签名：
  * (targetCtx, sessionId[, seq]) → 结果对象，失败抛 OpsError。
  */
-export function createMessageOpsTool({ defineTool, ops, ctx }) {
+export function createMessageOpsTool({ defineTool, ops, ctx, authorizeTarget = authorizeToolTarget }) {
   return defineTool({
     name: 'message_ops',
     description:
@@ -1423,10 +1464,15 @@ export function createMessageOpsTool({ defineTool, ops, ctx }) {
         return [{ type: 'text', text: value }]
       },
     },
-    async execute(args) {
+    async execute(args, exec) {
       const action = args.action
       const sessionId = String(args.sessionId || '').trim()
       try {
+        // 0.33.2（安全 P0）：模型工具必须与宿主自己的 session 工具**同口径**授权 ——
+        // 调用者 cwd 必须等于目标会话 header.cwd（宿主 dsh-tool-session-query 的
+        // authorizeTarget 就是这么做的）。旧实现 execute(args) 完全不看 exec，
+        // 任何模型/子代理能跨 workspace 读改别人的会话，且 node:fs 写入绕过沙箱。
+        await authorizeTarget(exec, sessionId)
         let result
         // 0.5.2（P1）：ops 自 0.2.1 起为 async——不 await 会把 Promise 直接送进 renderResult，
         // list/restore 必抛 TypeError（测试桩曾是同步的故漏检）。
@@ -1446,12 +1492,43 @@ export function createMessageOpsTool({ defineTool, ops, ctx }) {
           default:
             throw new OpsError(`unknown action: ${action}`, 400)
         }
-        return renderResult(action, result)
+        // 0.33.2（安全）：list 默认不把已回滚/删除的原文喂回模型 —— 回撤的产品语义
+        // 就是从上下文移除；HTTP /messages 仍保留 shadowed 行给恢复 UI 用。
+        return renderResult(action, action === 'list' ? withoutShadowed(result) : result)
       } catch (e) {
         return `${action} failed: ${e && e.message ? e.message : e}`
       }
     },
   })
+}
+
+/** list 结果去掉 shadowed 行（模型不再看到已回滚内容）。 */
+function withoutShadowed(r) {
+  if (!r || !Array.isArray(r.messages)) return r
+  return { ...r, messages: r.messages.filter(m => m && m.shadowed !== true) }
+}
+
+/**
+ * 模型工具的目标授权：调用者 cwd 必须等于目标会话 header.cwd。
+ *
+ * 与宿主 `dsh-tool-session-query/src/workspace-access.ts` 的 authorizeTarget 同口径。
+ * 读 header 只解第一帧，成本与标题读取同量级。
+ * @param {object} exec 工具执行上下文（宿主传入）
+ * @param {string} sessionId 目标会话
+ * @returns {Promise<void>} 未通过时抛 403/404
+ */
+async function authorizeToolTarget(exec, sessionId) {
+  const caller =
+    exec && exec.agent && exec.agent.session && exec.agent.session.header && typeof exec.agent.session.header.cwd === 'string'
+      ? exec.agent.session.header.cwd
+      : null
+  if (!caller) throw new OpsError('message_ops requires a workspace-bound agent (no session cwd)', 403)
+  if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
+  const { logPath } = pickSessionDir(sessionId)
+  const header = readSessionHeader(logPath)
+  if (typeof header.cwd === 'string' && header.cwd !== caller) {
+    throw new OpsError('target session belongs to another workspace', 403)
+  }
 }
 
 /** 工具结果 → 模型可读的多行文本。 */
@@ -1675,6 +1752,10 @@ export function apply(ctx) {
             if (!body || typeof body !== 'object') return sendJson(res, 400, { ok: false, error: 'invalid json' })
             try {
               // 0.8.0：body.upToSeq 存在 → 按轮步进恢复（只到该 seq）
+              // 0.33.2：不得用 Number() 强转（"2"/true/[] 都会被接受）。
+              if (body.upToSeq !== undefined && body.upToSeq !== null && !Number.isSafeInteger(body.upToSeq)) {
+                return sendJson(res, 400, { ok: false, error: 'invalid upToSeq' })
+              }
               return sendJson(
                 res,
                 200,
@@ -1682,7 +1763,7 @@ export function apply(ctx) {
                   targetCtx,
                   body.sessionId,
                   body.seq,
-                  body.upToSeq != null ? Number(body.upToSeq) : undefined,
+                  body.upToSeq === undefined || body.upToSeq === null ? undefined : body.upToSeq,
                   body.discard === true,
                 ),
               )

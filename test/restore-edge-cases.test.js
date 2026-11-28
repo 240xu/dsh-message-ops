@@ -1,0 +1,155 @@
+/**
+ * 0.33.2 恢复边界回归（真执行）。
+ *
+ * ① 零候选 marker（只遮蔽 tool/result 等不可重放节点）：restore 与 discard
+ *    都必须可执行并写停用 notice；旧实现判 complete → 永久 409，而 dock 又按
+ *    restoreComplete 隐藏它，标记再也清不掉。
+ * ② 已全部恢复的 marker：discard 仍可执行（停用是幂等的清理动作）。
+ * ③ 损坏 marker 的数值回退必须受 MAX_SPAN 约束，不能卡死 /messages。
+ * ④ live 路径不得把宿主的 surface 改写（compaction checkpoint）当删除目标。
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-restore-edge-'))
+
+const { encodeSessionFile } = await import('../src/session-file.js')
+const { _internals } = await import('../src/index.js')
+const { restoreProgress } = await import('../src/ops-core.js')
+
+const opsRestore = _internals.opsRestore
+const opsCommit = _internals.opsCommit
+const SID = 'session-33333333-4444-4555-8666-777777777777'
+const LOG_DIR = path.join(process.env.DSH_HOME, 'sessions', 'proj-edge', SID)
+fs.mkdirSync(LOG_DIR, { recursive: true })
+
+const ev = (seq, type, data, extra) => ({ type, seq, time: 1790000000000 + seq, data, ...(extra || {}) })
+
+function baseEvents({ withMarker = true, restored = false } = {}) {
+  const events = [
+    ev(0, 'turn/start', { turn: 1 }),
+    ev(1, 'step/start', { turn: 1, step: 1 }),
+    ev(2, 'system/message', { turn: 1, step: 1, message: { id: 'sys', role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' }),
+    ev(3, 'user/message', { id: 'u3', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '问' }] }, { surfaceOp: 'append' }),
+    ev(4, 'tool/result', { message: { id: 't4', role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: 'T' }] }, toolCallId: 'c1' }, { surfaceOp: 'append' }),
+    ev(5, 'step/end', { turn: 1, step: 1 }),
+    ev(6, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+  ]
+  if (withMarker) {
+    events.push(
+      ev(7, 'turn/start', { turn: 2, reason: 'message-ops' }),
+      ev(8, 'step/start', { turn: 2, step: 1 }),
+      ev(
+        9,
+        'system/message',
+        {
+          turn: 2,
+          step: 1,
+          opsMarker: 'message-ops/v1',
+          text: '[消息删除] 已遮蔽 seq 4',
+          message: { id: 'mk', role: 'system', source: { kind: 'system-prompt' }, content: [] },
+        },
+        { sourceEventSeqs: [4], surfaceOp: { op: 'replace', startSeq: 4, endSeq: 4 } },
+      ),
+      ev(10, 'step/end', { turn: 2, step: 1 }),
+      ev(11, 'turn/end', { turn: 2, reason: { kind: 'completed' } }),
+    )
+  }
+  if (restored) {
+    events.push(
+      ev(12, 'turn/start', { turn: 3, reason: 'message-ops' }),
+      ev(13, 'step/start', { turn: 3, step: 1 }),
+      ev(14, 'system/message', { turn: 3, step: 1, restoresSeq: 9, restoredSourceSeqs: [4], message: { id: 'n', role: 'system', source: { kind: 'system-prompt' }, content: [] } }, { surfaceOp: 'append' }),
+      ev(15, 'step/end', { turn: 3, step: 1 }),
+      ev(16, 'turn/end', { turn: 3, reason: { kind: 'completed' } }),
+    )
+  }
+  return events
+}
+
+function ctxFor(log) {
+  let cursor = 100
+  const appended = []
+  const session = {
+    id: SID,
+    surface: { nodes: [2, 3, 9] },
+    log,
+    append(type, data, opts) {
+      const event = { type, seq: cursor++, time: cursor, data, ...(opts && opts.surfaceOp !== undefined ? { surfaceOp: opts.surfaceOp } : {}) }
+      appended.push(event)
+      log.push(event)
+      return event
+    },
+  }
+  const sessions = { get: id => (id === SID ? session : undefined), list: () => [session], flush: async () => {} }
+  const agents = { get: id => (id === SID ? { status: 'idle', phase: { kind: 'idle', lastTurn: 3 }, setPhase() {} } : undefined) }
+  const ctx = { sessions, agents, get: n => (n === 'sessions' ? sessions : n === 'agents' ? agents : undefined) }
+  return { ctx, appended }
+}
+
+fs.writeFileSync(
+  path.join(LOG_DIR, 'session.v4.jsonl.zstd'),
+  encodeSessionFile({ type: 'session', version: 4, id: SID, createdAt: 1, cwd: '/tmp/edge', delegationDepth: 0 }, baseEvents()),
+)
+
+test('零候选 marker：restore 可执行（0 重放 + 停用 notice），不再 409 死锁', async () => {
+  const log = baseEvents()
+  const { ctx, appended } = ctxFor(log)
+  const progress = restoreProgress(log, 9)
+  assert.equal(progress.candidateCount, 0, 'tool/result 不是可重放候选')
+  assert.equal(progress.complete, true)
+  const out = await opsRestore(ctx, SID, 9)
+  assert.equal(out.ok, true)
+  assert.equal(out.restoredCount, 0)
+  const notice = appended.find(e => e.data && e.data.restoresSeq === 9)
+  assert.ok(notice, '必须写停用 notice（dock 才会移除该行）')
+  assert.match(String(notice.data.text), /无可重放/)
+})
+
+test('零候选 marker：discard 可执行', async () => {
+  const log = baseEvents()
+  const { ctx, appended } = ctxFor(log)
+  const out = await opsRestore(ctx, SID, 9, undefined, true)
+  assert.equal(out.ok, true)
+  assert.equal(out.discarded, true)
+  const notice = appended.find(e => e.data && e.data.discarded === true)
+  assert.ok(notice)
+})
+
+test('已全部恢复的 marker：discard 仍可执行（清理动作幂等）', async () => {
+  const log = baseEvents({ restored: true })
+  const { ctx, appended } = ctxFor(log)
+  const out = await opsRestore(ctx, SID, 9, undefined, true)
+  assert.equal(out.ok, true)
+  assert.ok(appended.some(e => e.data && e.data.discarded === true))
+})
+
+test('损坏 marker 的大区间：restoreProgress 受 MAX_SPAN 约束，快速失败', () => {
+  const events = [
+    ev(0, 'user/message', { id: 'u', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'x' }] }, { surfaceOp: 'append' }),
+    ev(1, 'system/message', { turn: 1, step: 1, text: '[消息回滚] 损坏区间', message: { id: 'm', role: 'system', source: { kind: 'system-prompt' }, content: [] } }, { surfaceOp: { op: 'replace', startSeq: 0, endSeq: 2_000_000 } }),
+  ]
+  const started = Date.now()
+  assert.throws(() => restoreProgress(events, 1), e => e.status === 404 && /MAX_SPAN/.test(e.message))
+  assert.ok(Date.now() - started < 500, '必须立即失败，不能展开百万级区间')
+})
+
+test('live 路径：宿主 compaction checkpoint（user/message + replace）不得作为删除目标', async () => {
+  const log = [
+    ev(0, 'turn/start', { turn: 1 }),
+    ev(1, 'step/start', { turn: 1, step: 1 }),
+    ev(2, 'system/message', { turn: 1, step: 1, message: { id: 'sys', role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' }),
+    ev(3, 'user/message', { id: 'u', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'a' }] }, { surfaceOp: 'append' }),
+    ev(4, 'user/message', { id: 'rewind', role: 'user', source: { kind: 'user' }, content: [] }, { surfaceOp: { op: 'replace', startSeq: 3, endSeq: 3 } }),
+    ev(5, 'step/end', { turn: 1, step: 1 }),
+    ev(6, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+  ]
+  const { ctx } = ctxFor(log)
+  await assert.rejects(
+    () => opsCommit(ctx, 'delete', SID, 4),
+    e => e.status === 409 && /host surface rewrite/.test(e.message),
+  )
+})

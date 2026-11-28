@@ -161,7 +161,7 @@ test('createMessageOpsTool：defineTool 桩拿到 name/parameters/execute，exec
     list: (ctx, id) => { calls.push(['list', id]); return { ok: true, session: { id }, running: false, total: 0, visibleCount: 0, messages: [] } },
     revert: (ctx, id, seq) => { calls.push(['revert', id, seq]); return { mode: 'revert', seq, shadowedCount: 2, eventSeq: 9 } },
   }
-  const tool = createMessageOpsTool({ defineTool: stubDefineTool, ops, ctx: {} })
+  const tool = createMessageOpsTool({ defineTool: stubDefineTool, ops, ctx: {}, authorizeTarget: async () => {} })
   assert.equal(tool.name, 'message_ops')
   assert.ok(tool.__compiled)
   assert.equal(tool.parameters.action.enum.length, 4, '0.9.0：移除 branch/export（用官方能力）')
@@ -175,7 +175,7 @@ test('createMessageOpsTool：defineTool 桩拿到 name/parameters/execute，exec
 
 test('createMessageOpsTool：execute 捕获 OpsError 为失败文本而非抛出', async () => {
   const ops = { delete: () => { throw new OpsError('seq 3 not visible on current surface', 409) } }
-  const tool = createMessageOpsTool({ defineTool: stubDefineTool, ops, ctx: {} })
+  const tool = createMessageOpsTool({ defineTool: stubDefineTool, ops, ctx: {}, authorizeTarget: async () => {} })
   const out = await tool.execute({ action: 'delete', sessionId: 'session-x', seq: 3 })
   assert.match(out, /^delete failed: seq 3 not visible/)
 })
@@ -246,7 +246,7 @@ test('工具 execute：async ops 被 await（list/revert/delete/restore 全路�
     delete: async () => ({ mode: 'delete', shadowedCount: 1, seq: 10, eventSeq: 98 }),
     restore: async () => ({ restoredCount: 1, skipped: 0, range: { startSeq: 5, endSeq: 6 }, eventSeqs: [7, 8] }),
   }
-  createMessageOpsTool({ defineTool, ops: asyncOps, ctx: {} })
+  createMessageOpsTool({ defineTool, ops: asyncOps, ctx: {}, authorizeTarget: async () => {} })
   assert.ok(def, 'tool defined')
   const outList = await def.execute({ action: 'list', sessionId: 'session-abc' })
   assert.match(String(outList), /session session-abc/)
@@ -264,7 +264,7 @@ test('工具 execute：async ops 被 await（list/revert/delete/restore 全路�
   // 同步抛出的 ops 仍走错误文案路径
   const errTool = await (async () => {
     let d2
-    createMessageOpsTool({ defineTool: (x) => { d2 = x }, ops: { list: () => { throw new Error('boom') } }, ctx: {} })
+    createMessageOpsTool({ defineTool: (x) => { d2 = x }, ops: { list: () => { throw new Error('boom') } }, ctx: {}, authorizeTarget: async () => {} })
     return d2.execute({ action: 'list', sessionId: 'session-abc' })
   })()
   assert.match(String(errTool), /list failed: boom/)
