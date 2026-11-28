@@ -96,8 +96,18 @@ window.__ModuleLoader__.load({
     /** 统一失败出口：服务端文案优先，退 `HTTP <status>`（`status` 为 0 时退 `?`）。 */
     var opsError = (status, data) => new Error((data && data.error) || 'HTTP ' + (status || '?'))
     const SYNTHETIC_TURN_STYLE_ID = 'dsh-message-ops-synthetic-turn-hide'
-    const syncSyntheticTurnStyle = messages => {
+    // 0.32.2：turn 号每个会话都从 1 起，旧的全局规则没有会话维度 —— 切会话后
+    // 在新会话首次取数前，旧规则会把 B 的同号 turn-process 行误藏。sid 变化即
+    // 丢弃旧规则，再由调用方按新会话数据重算。
+    let syntheticStyleSid = null
+    const syncSyntheticTurnStyle = (messages, sid) => {
       if (typeof document === 'undefined' || !document.head) return
+      const key = String(sid || '')
+      if (key !== syntheticStyleSid) {
+        syntheticStyleSid = key
+        const stale = document.getElementById(SYNTHETIC_TURN_STYLE_ID)
+        if (stale) stale.remove()
+      }
       const turns = new Set()
       for (const m of messages || []) {
         if (m && m.syntheticTurn === true && Number.isSafeInteger(m.turn)) turns.add(m.turn)
@@ -328,6 +338,7 @@ window.__ModuleLoader__.load({
       'panel.branchHint': '复制此条之前的对话到新会话，并把此条原文放回新会话输入框',
       'panel.branchDone': '已分叉：新会话 {id}',
       'panel.textFail': '读取原文失败，无法分叉（不会用摘要代替）。',
+      'panel.snippetOnly': '原文读取失败，这里只是前 160 字摘要，不是完整消息。',
       'panel.branchUserOnly': '分叉只对用户消息可用（AI 消息没有可回填的原文）',
       // 0.17.0（冲突 R2）：行为是「复制原文到输入框」，不修改原消息。
       // 旧文案「编辑并重发」暗示会改原消息，实测会误导（发出后是新增一条，
@@ -444,6 +455,7 @@ window.__ModuleLoader__.load({
       'panel.branchHint': 'Copy the conversation above this message into a new session and put this message back in the new composer',
       'panel.branchDone': 'Forked: {id}',
       'panel.textFail': 'Could not read the original text; branch cancelled (a snippet is never used).',
+      'panel.snippetOnly': 'The full text could not be loaded; this is only the first 160 characters.',
       'panel.branchUserOnly': 'Fork works on user messages only (assistant messages have no text to hand back)',
       'panel.openNew': 'Open new session',
       'panel.revertDone': 'Revert applied',
@@ -736,6 +748,7 @@ window.__ModuleLoader__.load({
           '.mopsDetailMeta{display:flex;gap:8px;align-items:center;font-size:10px;color:var(--dsw-alias-label-tertiary,#8a8a8e);margin-bottom:6px}',
           '.mopsDetailText{margin:0;white-space:pre-wrap;word-break:break-word;max-height:none;overflow:visible;font-family:inherit;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-primary,#0f1115)}',
           '.mopsDetailHint{padding:10px 0 14px;color:var(--dsw-alias-label-tertiary,#8a8a8e);font-size:12px}',
+          '.mopsDetailNote{margin-top:6px;font-size:11px;line-height:1.5;color:var(--dsw-alias-state-warning-primary,#c99a06)}',
           '.mopsActions{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}',
           '.mopsActionConfirm{display:flex;flex-direction:column;gap:7px;margin-top:10px;padding:10px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:var(--dsw-alias-bg-layer-1,#fff)}',
           '.mopsImpactTitle{font-size:12px;font-weight:500}',
@@ -1291,6 +1304,9 @@ window.__ModuleLoader__.load({
           if (!m || busy) return
           setConfirmAction(null)
           setPicked(m)
+          // 0.32.2：换选一条消息即作废上一次分叉的「打开新会话」入口，
+          // 否则回撤/删除成功的横幅里会挂着上一轮 branch 的 childId。
+          setChildId(null)
           setDetail(m.snippet || '')
           setDetailState('loading')
           setDone('')
@@ -1300,9 +1316,10 @@ window.__ModuleLoader__.load({
           // detailReq 把关（过期结果一律丢弃）。
           loadPanelText(sid, m.seq).then(full => {
             if (req !== detailReq.current) return
-            // 失败（null）→ 只有截断的 snippet，不许冒充原文（MED-5）
+            // 失败（null）→ 只有截断的 snippet，不许冒充原文（MED-5）。
+            // 0.32.2：失败必须显式标注，否则用户以为这 160 字就是全部。
             setDetail(full ?? (m.snippet || ''))
-            setDetailState('ready')
+            setDetailState(full == null ? 'snippet' : 'ready')
           })
         },
         [busy, sid],
@@ -1345,6 +1362,8 @@ window.__ModuleLoader__.load({
             })
             const r = await readOpsJson(res)
             if (sessionRef.current !== actionSid) return
+            // 非 branch 动作不得复用上一轮 branch 留下的「打开新会话」按钮。
+            setChildId(null)
             if (!r.ok) {
               // 409 → 面板立刻切「运行中」（组件语义，留在调用点）
               if (r.status === 409) {
@@ -1818,6 +1837,9 @@ window.__ModuleLoader__.load({
                           { className: 'mopsDetailText' },
                           detailState === 'loading' ? t('panel.detailLoading') : detail || pickedLive.snippet || '—',
                         ),
+                        detailState === 'snippet'
+                          ? React.createElement('div', { className: 'mopsDetailNote' }, t('panel.snippetOnly'))
+                          : null,
                         React.createElement(
                           'div',
                           { className: 'mopsActions' },
@@ -2549,7 +2571,16 @@ window.__ModuleLoader__.load({
         clearFail()
         saving = true
         paint()
-        const result = await send({ sessionId: sid, rawSessionId: rawSid, seq: seq, text: text })
+        // 0.32.2：回撤步必须有超时。sendEditAndRevert 明令不许依赖模块级 helper
+        // （它能被单独抽取执行），所以超时通过 deps.fetch 注入；saving 才不会
+        // 因为后端挂起而永久为 true（按钮 aria-disabled + textarea readOnly）。
+        const result = await send({
+          sessionId: sid,
+          rawSessionId: rawSid,
+          seq: seq,
+          text: text,
+          deps: { fetch: (url, init) => fetchWithTimeout(url, init, 15000) },
+        })
         saving = false
         if (result.ok) {
           notify(result.submitted ? __t('edit.doneSubmitted') : __t('edit.manual'))
@@ -3250,7 +3281,7 @@ window.__ModuleLoader__.load({
               if (reqSeq <= landedSeqRef.current) return
               landedSeqRef.current = reqSeq
               const msgs = data.messages || []
-              syncSyntheticTurnStyle(msgs)
+              syncSyntheticTurnStyle(msgs, sessionId)
               const act = activeMarkers(msgs)
               setMarkers(act)
               // 0.5.2（P2）：标题口径 = 标记 range 内 visible=false 的去重 seq 数
@@ -3352,7 +3383,9 @@ window.__ModuleLoader__.load({
         setRestoring(rowKey(row))
         Promise.resolve()
           .then(() =>
-            fetch('/api/message-ops/restore', {
+            // 0.32.2：裸 fetch 无超时 → 后端挂起时 restoring 永不复位，整条
+            // dock 的按钮永久禁用（只能刷新）。与面板同一 15s 口径。
+            fetchWithTimeout('/api/message-ops/restore', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               // 0.8.0：upToSeq 存在 → 按轮步进恢复（只重放到该 seq）
@@ -3577,7 +3610,7 @@ window.__ModuleLoader__.load({
             // 合成 turn 的宿主过程行（「Completed in 1s」）必须隐藏。0.28.x：这条
             // 规则原先只挂在 dock 组件里 —— dock 卸载后旧合成 turn 又露出，且没有
             // marker 时根本不隐藏。移到取数路径 = 每个会话首次取数就生效。
-            syncSyntheticTurnStyle((d && d.messages) || [])
+            syncSyntheticTurnStyle((d && d.messages) || [], sid)
             rowsCache = { sid: sid, rows: rows, idx: idx, at: Date.now(), running: d && d.running === true }
             return rowsCache
           })
@@ -3903,6 +3936,14 @@ window.__ModuleLoader__.load({
         if (!rawSid) return
         btn.disabled = true
         if (btn && btn.setAttribute) btn.setAttribute('data-mops-busy', '1')
+        // 0.32.2（回归修复）：busy 必须由**整条写链**的 finally 摘除。
+        // 旧实现内层链没有 return，外层 then 立刻完成，内层 finally 只复位
+        // disabled、永不删 data-mops-busy；而 scan 每帧按 busy 把按钮设回
+        // disabled → 一次失败（409/500/断网）就让该行回撤按钮永久禁用。
+        const release = () => {
+          if (btn && btn.removeAttribute) btn.removeAttribute('data-mops-busy')
+          syncEnabled(block, btn)
+        }
         // 0.25.0（手感）：ensureAssign 内部第一件事就是 fetchRows，并把同一个
         // cache 返回出来 —— 旧实现在它后面再 fetchRows(rawSid) 一次是纯重复
         // （命中 8s 缓存只是空转，未命中时平白多打一次 GET /messages）。
@@ -3920,38 +3961,34 @@ window.__ModuleLoader__.load({
             if (!row) {
               ensureAssign(rawSid)
               notifyDone(__t('errorPrefix') + __t('slot.revertUnmatched'), 'error')
-              return
+              return undefined
             }
             btn.disabled = true
-            Promise.resolve()
-              .then(() =>
-                fetch('/api/message-ops/revert', {
-                  method: 'POST',
-                  headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({ sessionId: rawSid, seq: row.seq }),
-                }),
-              )
-              .then(async res => {
-                const r = await readOpsJson(res)
-                if (!r.ok) throw opsError(r.status, r.data)
-                // 0.23.0（深挖）：先回填再报成功，回填失败要让用户知道。
-                // 旧实现先 notifyDone(done.revert) 再 refillComposer 且丢弃返回值 →
-                // 用户看到「已回滚」却拿到空输入框（0.14.0 踩过的同一类静默失败）。
-                // 0.17.0（冲突 C2）：按钮路径原先漏了「立刻标遮蔽」，
-                // 导致刷新窗口内重复点击会拿已遮蔽的 seq 去 POST → 409。
-                markRowsShadowedFrom(row.seq)
-                // 收尾单点在 afterWrite（emitChanged / safeOpenSession / 重算隐藏）。
-                // 0.23.0：回填失败要让用户知道（旧实现报「已回滚」却给出空输入框）。
-                const filled = refillComposer(rawSid, row.seq)
-                afterWrite(rawSid, filled ? __t('done.revert') : __t('done.revertNoRefill'), filled ? undefined : 'warn')
-              })
-              .catch(reason => {
-                notifyDone(errText(reason, __t('errorPrefix')), 'error')
-              })
-              .finally(() => {
-                btn.disabled = false
-              })
+            return fetchWithTimeout('/api/message-ops/revert', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ sessionId: rawSid, seq: row.seq }),
+            }).then(async res => {
+              const r = await readOpsJson(res)
+              if (!r.ok) throw opsError(r.status, r.data)
+              // 0.23.0（深挖）：先回填再报成功，回填失败要让用户知道。
+              // 旧实现先 notifyDone(done.revert) 再 refillComposer 且丢弃返回值 →
+              // 用户看到「已回滚」却拿到空输入框（0.14.0 踩过的同一类静默失败）。
+              // 0.17.0（冲突 C2）：按钮路径原先漏了「立刻标遮蔽」，
+              // 导致刷新窗口内重复点击会拿已遮蔽的 seq 去 POST → 409。
+              markRowsShadowedFrom(row.seq)
+              // 收尾单点在 afterWrite（emitChanged / safeOpenSession / 重算隐藏）。
+              // 0.23.0：回填失败要让用户知道（旧实现报「已回滚」却给出空输入框）。
+              const filled = refillComposer(rawSid, row.seq)
+              afterWrite(rawSid, filled ? __t('done.revert') : __t('done.revertNoRefill'), filled ? undefined : 'warn')
+            })
           })
+          // 0.32.2：外层补 catch —— ensureAssign/fetchRows 的拒绝此前会逸出成
+          // unhandled rejection，且按钮停在 disabled。
+          .catch(reason => {
+            notifyDone(timeoutText(reason, __t('errorPrefix')), 'error')
+          })
+          .finally(release)
       }
       /**
        * 0.20.0 铅笔编辑按钮：与回滚**同一动作行**，插在回滚与分叉之间。
@@ -4489,9 +4526,16 @@ window.__ModuleLoader__.load({
      * 服务端会以 `surface replace: start seq N not found in surface` 拒绝（实测）。
      * 回滚的前提就是「目标在 surface 上」，所以先筛 visible。
      */
-    var lastRevertable = () => {
-      const cache = __peekRowsCache ? __peekRowsCache() : null
+    var lastRevertable = (cacheArg, currentSidArg) => {
+      // 参数可选：生产调用零参（读全局），测试可注入以便真执行会话守卫。
+      const cache = cacheArg || (__peekRowsCache ? __peekRowsCache() : null)
       if (!cache || !Array.isArray(cache.rows)) return null
+      // 0.32.2：缓存必须属于当前会话。切会话后首次取数失败时 rowsCache 仍是
+      // 上一个会话（fetchRows 的 catch 不改写缓存），旧实现会把 A 的 seq 写到
+      // B 的 /revert 请求上 —— B 中同号若恰是真实用户消息就会被误回撤。
+      // refillComposer 早就有这条闸；/undo 是唯一漏网的读缓存入口。
+      const now = bareSessionId(currentSidArg !== undefined ? currentSidArg : __currentSessionId)
+      if (!now || bareSessionId(cache.sid) !== now) return null
       // 0.11.3：必须同时排除 shadowed。只用 visible 会在「回滚刚落盘、索引还没刷新」
       // 的窗口里再次选中已被遮蔽的 seq → 服务端 409
       // `surface replace: start seq N not found in surface`（实测 2026-10-25）。
@@ -4632,7 +4676,7 @@ window.__ModuleLoader__.load({
         notifyDone(__t('undo.none') || '没有可回滚的消息', 'error')
         return false
       }
-      fetch('/api/message-ops/revert', {
+      fetchWithTimeout('/api/message-ops/revert', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ sessionId: sid, seq: target.seq }),
@@ -4671,7 +4715,7 @@ window.__ModuleLoader__.load({
             return null
           }
           const mk = markers[markers.length - 1] // 最新一条未恢复标记
-          return fetch('/api/message-ops/restore', {
+          return fetchWithTimeout('/api/message-ops/restore', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ sessionId: sid, seq: mk.seq }),
@@ -4881,6 +4925,8 @@ window.__ModuleLoader__.load({
         dockRowText,
         dockPreviewOf,
         activeMarkers,
+        // 0.32.2：/undo 的会话守卫（缓存必须属于当前会话）
+        lastRevertable,
       },
     }
   },

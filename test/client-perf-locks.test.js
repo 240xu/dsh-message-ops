@@ -145,7 +145,8 @@ test('红线：refillComposer / setDraft 必须发生在首次刷新之前', () 
   // 丢弃返回值（回填失败仍报成功），现已改为「先回填，按结果报成功/warn」。
   const s0 = src.indexOf('markRowsShadowedFrom(row.seq)')
   assert.ok(s0 >= 0, '找不到 runUserRevert 成功分支')
-  const s1 = src.indexOf('btn.disabled = false', s0)
+  // 0.32.2：收尾从 `btn.disabled = false` 收敛成 finally(release)（同时摘 busy）。
+  const s1 = src.indexOf('.finally(release)', s0)
   assert.ok(s1 > s0, '找不到 runUserRevert 收尾')
   const block = src.slice(s0, s1)
   const r = block.indexOf('refillComposer(')

@@ -37,7 +37,7 @@
             // 合成 turn 的宿主过程行（「Completed in 1s」）必须隐藏。0.28.x：这条
             // 规则原先只挂在 dock 组件里 —— dock 卸载后旧合成 turn 又露出，且没有
             // marker 时根本不隐藏。移到取数路径 = 每个会话首次取数就生效。
-            syncSyntheticTurnStyle((d && d.messages) || [])
+            syncSyntheticTurnStyle((d && d.messages) || [], sid)
             rowsCache = { sid: sid, rows: rows, idx: idx, at: Date.now(), running: d && d.running === true }
             return rowsCache
           })
@@ -363,6 +363,14 @@
         if (!rawSid) return
         btn.disabled = true
         if (btn && btn.setAttribute) btn.setAttribute('data-mops-busy', '1')
+        // 0.32.2（回归修复）：busy 必须由**整条写链**的 finally 摘除。
+        // 旧实现内层链没有 return，外层 then 立刻完成，内层 finally 只复位
+        // disabled、永不删 data-mops-busy；而 scan 每帧按 busy 把按钮设回
+        // disabled → 一次失败（409/500/断网）就让该行回撤按钮永久禁用。
+        const release = () => {
+          if (btn && btn.removeAttribute) btn.removeAttribute('data-mops-busy')
+          syncEnabled(block, btn)
+        }
         // 0.25.0（手感）：ensureAssign 内部第一件事就是 fetchRows，并把同一个
         // cache 返回出来 —— 旧实现在它后面再 fetchRows(rawSid) 一次是纯重复
         // （命中 8s 缓存只是空转，未命中时平白多打一次 GET /messages）。
@@ -380,38 +388,34 @@
             if (!row) {
               ensureAssign(rawSid)
               notifyDone(__t('errorPrefix') + __t('slot.revertUnmatched'), 'error')
-              return
+              return undefined
             }
             btn.disabled = true
-            Promise.resolve()
-              .then(() =>
-                fetch('/api/message-ops/revert', {
-                  method: 'POST',
-                  headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({ sessionId: rawSid, seq: row.seq }),
-                }),
-              )
-              .then(async res => {
-                const r = await readOpsJson(res)
-                if (!r.ok) throw opsError(r.status, r.data)
-                // 0.23.0（深挖）：先回填再报成功，回填失败要让用户知道。
-                // 旧实现先 notifyDone(done.revert) 再 refillComposer 且丢弃返回值 →
-                // 用户看到「已回滚」却拿到空输入框（0.14.0 踩过的同一类静默失败）。
-                // 0.17.0（冲突 C2）：按钮路径原先漏了「立刻标遮蔽」，
-                // 导致刷新窗口内重复点击会拿已遮蔽的 seq 去 POST → 409。
-                markRowsShadowedFrom(row.seq)
-                // 收尾单点在 afterWrite（emitChanged / safeOpenSession / 重算隐藏）。
-                // 0.23.0：回填失败要让用户知道（旧实现报「已回滚」却给出空输入框）。
-                const filled = refillComposer(rawSid, row.seq)
-                afterWrite(rawSid, filled ? __t('done.revert') : __t('done.revertNoRefill'), filled ? undefined : 'warn')
-              })
-              .catch(reason => {
-                notifyDone(errText(reason, __t('errorPrefix')), 'error')
-              })
-              .finally(() => {
-                btn.disabled = false
-              })
+            return fetchWithTimeout('/api/message-ops/revert', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ sessionId: rawSid, seq: row.seq }),
+            }).then(async res => {
+              const r = await readOpsJson(res)
+              if (!r.ok) throw opsError(r.status, r.data)
+              // 0.23.0（深挖）：先回填再报成功，回填失败要让用户知道。
+              // 旧实现先 notifyDone(done.revert) 再 refillComposer 且丢弃返回值 →
+              // 用户看到「已回滚」却拿到空输入框（0.14.0 踩过的同一类静默失败）。
+              // 0.17.0（冲突 C2）：按钮路径原先漏了「立刻标遮蔽」，
+              // 导致刷新窗口内重复点击会拿已遮蔽的 seq 去 POST → 409。
+              markRowsShadowedFrom(row.seq)
+              // 收尾单点在 afterWrite（emitChanged / safeOpenSession / 重算隐藏）。
+              // 0.23.0：回填失败要让用户知道（旧实现报「已回滚」却给出空输入框）。
+              const filled = refillComposer(rawSid, row.seq)
+              afterWrite(rawSid, filled ? __t('done.revert') : __t('done.revertNoRefill'), filled ? undefined : 'warn')
+            })
           })
+          // 0.32.2：外层补 catch —— ensureAssign/fetchRows 的拒绝此前会逸出成
+          // unhandled rejection，且按钮停在 disabled。
+          .catch(reason => {
+            notifyDone(timeoutText(reason, __t('errorPrefix')), 'error')
+          })
+          .finally(release)
       }
       /**
        * 0.20.0 铅笔编辑按钮：与回滚**同一动作行**，插在回滚与分叉之间。

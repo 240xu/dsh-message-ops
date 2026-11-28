@@ -104,12 +104,14 @@ test('B1 Enter 只提交一次：send 收到裸 sid / rawSid / seq / 改后文�
   ta.dispatch('keydown', { key: 'Enter' })
   await tick()
   assert.equal(h.calls.send.length, 1)
-  assert.deepEqual(h.calls.send[0], {
-    sessionId: '95fa',
-    rawSessionId: 'session-95fa',
-    seq: 12,
-    text: '改后的第二条',
-  })
+  // 0.32.2：编排层通过 deps.fetch 注入 15s 超时（sendEditAndRevert 不许依赖
+  // 模块级 helper），因此 payload 多一个 deps 字段；字段值本身不变。
+  const payload = h.calls.send[0]
+  assert.equal(payload.sessionId, '95fa')
+  assert.equal(payload.rawSessionId, 'session-95fa')
+  assert.equal(payload.seq, 12)
+  assert.equal(payload.text, '改后的第二条')
+  assert.equal(typeof payload.deps.fetch, 'function', '回撤步必须带超时 fetch')
 })
 
 test('B2 成功后关闭编辑器（视图会被回撤重建，不留孤儿节点）', async () => {

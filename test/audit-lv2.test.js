@@ -107,9 +107,15 @@ test('§3.4 `errText` 单点存在，且被面板错误路径消费', () => {
   const decl = blockAt(src, 'var errText = ')
   assert.ok(decl, '找不到 errText（错误文案转换必须单点）')
   assert.match(decl, /reason\.message|String\(reason\)/, '必须同时容纳 Error 与字符串')
-  const uses = (src.match(/\berrText\(/g) || []).length
-  // 0.31.0：部分面板错误路径改走 timeoutText（它内部复用 errText），直接消费点少 1 处。
-  assert.ok(uses >= 8, `errText 消费点只有 ${uses} 处（审计口径 13 处同构转换，漏改会保留两套口径）`)
+  // 0.31.0：部分面板错误路径改走 timeoutText（它内部复用 errText）。
+  // 0.32.2：行内回撤也改走 timeoutText（裸 fetch 无超时会让按钮永久 busy），
+  // 因此直接消费点再少 1 处 —— 口径改为「errText + timeoutText 合计」。
+  const direct = (src.match(/\berrText\(/g) || []).length
+  const viaTimeout = (src.match(/\btimeoutText\(/g) || []).length - 1 // 定义自身
+  assert.ok(
+    direct + viaTimeout >= 8,
+    `错误文案单点消费点只有 ${direct + viaTimeout} 处（errText ${direct} + timeoutText ${viaTimeout}；审计口径 13 处同构转换，漏改会保留两套口径）`,
+  )
   // ⚠️ 只数消费点不够 —— M10 变异实测：把调用点退回内联表达式后，消费点还剩 ≥9
   // 处（其余没改），上面那条照样绿。必须**按代码形态**锁死「内联写法只许剩 1 处，
   // 即 errText 定义自身」，多一处就是漏改。

@@ -88,9 +88,16 @@
      * 服务端会以 `surface replace: start seq N not found in surface` 拒绝（实测）。
      * 回滚的前提就是「目标在 surface 上」，所以先筛 visible。
      */
-    var lastRevertable = () => {
-      const cache = __peekRowsCache ? __peekRowsCache() : null
+    var lastRevertable = (cacheArg, currentSidArg) => {
+      // 参数可选：生产调用零参（读全局），测试可注入以便真执行会话守卫。
+      const cache = cacheArg || (__peekRowsCache ? __peekRowsCache() : null)
       if (!cache || !Array.isArray(cache.rows)) return null
+      // 0.32.2：缓存必须属于当前会话。切会话后首次取数失败时 rowsCache 仍是
+      // 上一个会话（fetchRows 的 catch 不改写缓存），旧实现会把 A 的 seq 写到
+      // B 的 /revert 请求上 —— B 中同号若恰是真实用户消息就会被误回撤。
+      // refillComposer 早就有这条闸；/undo 是唯一漏网的读缓存入口。
+      const now = bareSessionId(currentSidArg !== undefined ? currentSidArg : __currentSessionId)
+      if (!now || bareSessionId(cache.sid) !== now) return null
       // 0.11.3：必须同时排除 shadowed。只用 visible 会在「回滚刚落盘、索引还没刷新」
       // 的窗口里再次选中已被遮蔽的 seq → 服务端 409
       // `surface replace: start seq N not found in surface`（实测 2026-10-25）。
@@ -231,7 +238,7 @@
         notifyDone(__t('undo.none') || '没有可回滚的消息', 'error')
         return false
       }
-      fetch('/api/message-ops/revert', {
+      fetchWithTimeout('/api/message-ops/revert', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ sessionId: sid, seq: target.seq }),
@@ -270,7 +277,7 @@
             return null
           }
           const mk = markers[markers.length - 1] // 最新一条未恢复标记
-          return fetch('/api/message-ops/restore', {
+          return fetchWithTimeout('/api/message-ops/restore', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ sessionId: sid, seq: mk.seq }),

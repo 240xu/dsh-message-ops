@@ -83,8 +83,18 @@
     /** 统一失败出口：服务端文案优先，退 `HTTP <status>`（`status` 为 0 时退 `?`）。 */
     var opsError = (status, data) => new Error((data && data.error) || 'HTTP ' + (status || '?'))
     const SYNTHETIC_TURN_STYLE_ID = 'dsh-message-ops-synthetic-turn-hide'
-    const syncSyntheticTurnStyle = messages => {
+    // 0.32.2：turn 号每个会话都从 1 起，旧的全局规则没有会话维度 —— 切会话后
+    // 在新会话首次取数前，旧规则会把 B 的同号 turn-process 行误藏。sid 变化即
+    // 丢弃旧规则，再由调用方按新会话数据重算。
+    let syntheticStyleSid = null
+    const syncSyntheticTurnStyle = (messages, sid) => {
       if (typeof document === 'undefined' || !document.head) return
+      const key = String(sid || '')
+      if (key !== syntheticStyleSid) {
+        syntheticStyleSid = key
+        const stale = document.getElementById(SYNTHETIC_TURN_STYLE_ID)
+        if (stale) stale.remove()
+      }
       const turns = new Set()
       for (const m of messages || []) {
         if (m && m.syntheticTurn === true && Number.isSafeInteger(m.turn)) turns.add(m.turn)

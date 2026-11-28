@@ -515,6 +515,9 @@
           if (!m || busy) return
           setConfirmAction(null)
           setPicked(m)
+          // 0.32.2：换选一条消息即作废上一次分叉的「打开新会话」入口，
+          // 否则回撤/删除成功的横幅里会挂着上一轮 branch 的 childId。
+          setChildId(null)
           setDetail(m.snippet || '')
           setDetailState('loading')
           setDone('')
@@ -524,9 +527,10 @@
           // detailReq 把关（过期结果一律丢弃）。
           loadPanelText(sid, m.seq).then(full => {
             if (req !== detailReq.current) return
-            // 失败（null）→ 只有截断的 snippet，不许冒充原文（MED-5）
+            // 失败（null）→ 只有截断的 snippet，不许冒充原文（MED-5）。
+            // 0.32.2：失败必须显式标注，否则用户以为这 160 字就是全部。
             setDetail(full ?? (m.snippet || ''))
-            setDetailState('ready')
+            setDetailState(full == null ? 'snippet' : 'ready')
           })
         },
         [busy, sid],
@@ -569,6 +573,8 @@
             })
             const r = await readOpsJson(res)
             if (sessionRef.current !== actionSid) return
+            // 非 branch 动作不得复用上一轮 branch 留下的「打开新会话」按钮。
+            setChildId(null)
             if (!r.ok) {
               // 409 → 面板立刻切「运行中」（组件语义，留在调用点）
               if (r.status === 409) {
@@ -1042,6 +1048,9 @@
                           { className: 'mopsDetailText' },
                           detailState === 'loading' ? t('panel.detailLoading') : detail || pickedLive.snippet || '—',
                         ),
+                        detailState === 'snippet'
+                          ? React.createElement('div', { className: 'mopsDetailNote' }, t('panel.snippetOnly'))
+                          : null,
                         React.createElement(
                           'div',
                           { className: 'mopsActions' },

@@ -243,7 +243,7 @@
               if (reqSeq <= landedSeqRef.current) return
               landedSeqRef.current = reqSeq
               const msgs = data.messages || []
-              syncSyntheticTurnStyle(msgs)
+              syncSyntheticTurnStyle(msgs, sessionId)
               const act = activeMarkers(msgs)
               setMarkers(act)
               // 0.5.2（P2）：标题口径 = 标记 range 内 visible=false 的去重 seq 数
@@ -345,7 +345,9 @@
         setRestoring(rowKey(row))
         Promise.resolve()
           .then(() =>
-            fetch('/api/message-ops/restore', {
+            // 0.32.2：裸 fetch 无超时 → 后端挂起时 restoring 永不复位，整条
+            // dock 的按钮永久禁用（只能刷新）。与面板同一 15s 口径。
+            fetchWithTimeout('/api/message-ops/restore', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               // 0.8.0：upToSeq 存在 → 按轮步进恢复（只重放到该 seq）

@@ -52,7 +52,9 @@ test('隐藏规则挂在取数路径（不依赖 dock 挂载）—— dock 卸�
 test('客户端按 syntheticTurn 隐藏旧/新合成 turn 的宿主过程行', () => {
   const doc = fakeDocument()
   const idLine = src.match(/const SYNTHETIC_TURN_STYLE_ID = '[^']+'/)[0]
-  const factory = new Function('document', `${idLine}; ${extractArrow('syncSyntheticTurnStyle')}; return syncSyntheticTurnStyle`)
+  // 0.32.2 起规则带会话维度，状态变量与函数同处一个闭包；抽取时一并带上。
+  const stateLine = 'let syntheticStyleSid = null'
+  const factory = new Function('document', `${idLine}; ${stateLine}; ${extractArrow('syncSyntheticTurnStyle')}; return syncSyntheticTurnStyle`)
   const sync = factory(doc)
 
   sync([
@@ -69,4 +71,13 @@ test('客户端按 syntheticTurn 隐藏旧/新合成 turn 的宿主过程行', (
 
   sync([{ syntheticTurn: false, turn: 121 }])
   assert.equal(doc.head.children.length, 0)
+
+  // 0.32.2：切会话必须丢弃上一个会话的 turn 号规则（turn 号每会话从 1 起，
+  // 否则新会话同号 turn-process 行会被误藏到下一次取数）。
+  sync([{ syntheticTurn: true, turn: 121 }], 'session-a')
+  assert.match(doc.head.children[0].textContent, /data-chat-turn="121"/)
+  sync([{ syntheticTurn: true, turn: 5 }], 'session-b')
+  assert.equal(doc.head.children.length, 1, '旧会话规则必须被移除')
+  assert.doesNotMatch(doc.head.children[0].textContent, /data-chat-turn="121"/)
+  assert.match(doc.head.children[0].textContent, /data-chat-turn="5"/)
 })

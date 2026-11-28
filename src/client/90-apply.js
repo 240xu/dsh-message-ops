@@ -118,5 +118,7 @@
         dockRowText,
         dockPreviewOf,
         activeMarkers,
+        // 0.32.2：/undo 的会话守卫（缓存必须属于当前会话）
+        lastRevertable,
       },
     }

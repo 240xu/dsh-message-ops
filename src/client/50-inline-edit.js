@@ -225,7 +225,16 @@
         clearFail()
         saving = true
         paint()
-        const result = await send({ sessionId: sid, rawSessionId: rawSid, seq: seq, text: text })
+        // 0.32.2：回撤步必须有超时。sendEditAndRevert 明令不许依赖模块级 helper
+        // （它能被单独抽取执行），所以超时通过 deps.fetch 注入；saving 才不会
+        // 因为后端挂起而永久为 true（按钮 aria-disabled + textarea readOnly）。
+        const result = await send({
+          sessionId: sid,
+          rawSessionId: rawSid,
+          seq: seq,
+          text: text,
+          deps: { fetch: (url, init) => fetchWithTimeout(url, init, 15000) },
+        })
         saving = false
         if (result.ok) {
           notify(result.submitted ? __t('edit.doneSubmitted') : __t('edit.manual'))
