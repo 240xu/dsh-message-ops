@@ -7,6 +7,7 @@
  */
 
 import { zstdCompressSync } from 'node:zlib'
+import { constants as fsConstants } from 'node:fs'
 import { open as openFile, truncate as truncateFile, stat as statFile } from 'node:fs/promises'
 import {
   isSessionId,
@@ -439,7 +440,9 @@ async function diskAppend(logPath, newEvents) {
   if (!Array.isArray(newEvents) || newEvents.length === 0) throw new OpsError('diskAppend: empty batch', 400)
   const jsonl = newEvents.map(e => JSON.stringify(e)).join('\n') + '\n'
   const frame = zstdCompressSync(Buffer.from(jsonl, 'utf8'))
-  const handle = await openFile(logPath, 'a')
+  // 0.33.5（sec L4）：追加写不跟随符号链接（Windows 无 O_NOFOLLOW 时退回普通追加）。
+  const noFollow = fsConstants.O_NOFOLLOW | fsConstants.O_APPEND | fsConstants.O_CREAT | fsConstants.O_WRONLY
+  const handle = await openFile(logPath, Number.isSafeInteger(noFollow) ? noFollow : 'a')
   let closed = false
   const closeHandle = async () => {
     if (closed) return
@@ -516,6 +519,29 @@ function withWriteLock(key, task) {
     if (writeChains.get(key) === tail) writeChains.delete(key)
   })
   return run
+}
+
+/**
+ * live 合成 turn 前置闸：宿主的 agents 服务必须存在。
+ *
+ * 0.33.5（sec/srv 审计）：没有 agents 服务时 `alignLiveTurnCursor` 必然返回 false，
+ * 合成 turn 落盘后宿主游标推不动 → 下一轮 turn 重号 → 整份日志拒读。
+ * 旧实现 fail-open（照写、只在响应里给 turnAligned:false，客户端零消费）。
+ * @param {object} ctx 插件上下文
+ * @param {object} session 目标会话
+ * @param {{synthetic?:boolean}} win 窗口规划
+ */
+function assertAgentsService(ctx, session, win) {
+  if (!win || win.synthetic !== true) return
+  let agents = null
+  try {
+    agents = ctx && ctx.agents ? ctx.agents : ctx && typeof ctx.get === 'function' ? ctx.get('agents') : null
+  } catch {
+    agents = null
+  }
+  if (!agents) {
+    throw new OpsError('host agents service is unavailable; refusing to write a synthetic turn (the turn cursor cannot be advanced)', 409)
+  }
 }
 
 /**
@@ -1129,6 +1155,12 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
       // 写完无法推进 lastTurn，宿主下一轮会重号，整份日志被拒读。
       const phaseErr = livePhaseError(targetCtx, session)
       if (phaseErr) throw withResolveDiag(phaseErr, diag)
+      // 0.33.5：agents 服务缺失时不能写合成窗口（游标推不动 = 下一轮重号）。
+      try {
+        assertAgentsService(targetCtx, session, win)
+      } catch (err) {
+        throw withResolveDiag(err, diag)
+      }
       let closed = false
       let windowOpened = false
       const closeWindow = () => {
@@ -1316,6 +1348,8 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
       // 先读盘会把已存在的 marker 判成不存在 → 404）。
       const sourceEvents = liveEvents || (await readSessionFileAsync(logPath)).events
       ;({ win, plan } = buildPlan(sourceEvents))
+      // 0.33.5：agents 服务缺失 → 不写合成窗口（同 opsCommit）。
+      assertAgentsService(targetCtx, acq.session, win)
       for (const pre of noticeWindowPreamble(win)) {
         acq.session.append(pre.kind, pre.data)
         if (pre.kind === 'turn/start') windowOpened = true

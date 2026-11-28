@@ -322,7 +322,9 @@ export function findSessionDirs(sessionId) {
     for (const variant of variants) {
       const dir = path.join(root, slug.name, variant)
       try {
-        if (!fs.statSync(dir).isDirectory()) continue
+        // 0.33.5（sec L4）：拒绝符号链接目录，避免读/写到 sessions 根之外。
+        const st = fs.lstatSync(dir)
+        if (!st.isDirectory() || st.isSymbolicLink()) continue
       } catch {
         continue
       }
@@ -332,7 +334,8 @@ export function findSessionDirs(sessionId) {
       for (const name of ['session.v4.jsonl.zstd', 'session.v3.jsonl.zstd', 'session.jsonl.zstd']) {
         const candidate = path.join(dir, name)
         try {
-          fs.statSync(candidate)
+          const st = fs.lstatSync(candidate)
+          if (!st.isFile() || st.isSymbolicLink()) continue
           logPath = candidate
           break
         } catch {
