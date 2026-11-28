@@ -223,3 +223,14 @@ empty-replay-recovery），并保留 ui-live3 的真机 6/6 PASS 记录（0.35.0
 
 真机证据（ui-verify4）：删除 → 侧栏隐藏/视图关闭/刷新不反弹 PASS；恢复行不回来
 （archivedSessionIds 残留）→ 0.35.5 修复后用 archived 拼写 + 结果校验。
+
+### 11.8 0.35.6 · 宿主限制：不能注册 session-unarchiving listener
+
+真机 A/B：插件只要注册 `workspace/session-unarchiving`（即使 listener 立即返回、
+不抛错），宿主 unarchive RPC 就失败（`gateway/internal`，listener 内日志从未执行）；
+删除注册后立即恢复。因此插件的保护性拦截放弃：
+
+- 回收站恢复走插件自己的 Restore（unarchive 按 archived 集合选拼写 + 校验结果）；
+- 已搬进 trash 的会话若用户点官方 Unarchive，会出现打不开的行（宿主限制），
+  可用插件 Restore 修复；
+- 不在该事件上做任何注册。
