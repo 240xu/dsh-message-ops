@@ -234,3 +234,10 @@ empty-replay-recovery），并保留 ui-live3 的真机 6/6 PASS 记录（0.35.0
 - 已搬进 trash 的会话若用户点官方 Unarchive，会出现打不开的行（宿主限制），
   可用插件 Restore 修复；
 - 不在该事件上做任何注册。
+
+### 11.9 0.36.0–0.36.1
+
+| 版本 | 内容 |
+| --- | --- |
+| 0.36.0 | `message_ops` 工具 `upToSeq` 透传（此前声明未用，模型只能整段恢复）；`applyRestore` 标记 @deprecated（运行时用 applyScriptLive） |
+| 0.36.1 | HTTP 路由契约测试：405/415/400/404、no-store/nosniff、GET 回收站零副作用 |
