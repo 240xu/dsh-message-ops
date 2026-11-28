@@ -18,6 +18,8 @@ const {
   restoreTrash,
   purgeTrash,
   trashRoot,
+  findTrashBySession,
+  assertUnarchiveAllowed,
 } = await import('../src/session-trash.js')
 
 const SID = 'session-55555555-6666-4777-8888-999999999999'
@@ -148,4 +150,16 @@ test('archive 模式下 restore：搬回文件 + 恢复投影 + unarchive + pin'
   assert.deepEqual(calls.unarchive, [SID])
   assert.deepEqual(calls.pin, [SID])
   assert.equal(fs.existsSync(path.join(trashRoot(), trashId)), false, 'manifest 清理')
+})
+
+
+test('官方 Unarchive 不得放出回收站里的会话（插件自己的 restore 放行）', async (t) => {
+  const { ctx } = setup(t)
+  const { trashId } = await deleteSessionToTrash(ctx, SID, '会话标题')
+  assert.deepEqual(findTrashBySession(SID), { trashId, state: 'trashed' })
+  assert.throws(() => assertUnarchiveAllowed(SID), e => e instanceof OpsError && e.status === 409)
+  // 插件自己的 restore 会临时放行 unarchive，随后清理 manifest
+  await restoreTrash(ctx, trashId)
+  assert.equal(findTrashBySession(SID), null)
+  assert.doesNotThrow(() => assertUnarchiveAllowed(SID))
 })

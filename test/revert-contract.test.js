@@ -37,6 +37,7 @@ import {
   buildMarkerEvent, buildRestoreNoticeEvent, buildReplayEvent, planRestore, restoreProgress,
   applySurfaceReplace, expandSourceSeqs, alignLiveTurnCursor,
 } from '../src/ops-core.js'
+import { buildRestoreScript } from '../src/ops-write.js'
 
 const HEADER = { type: 'session', version: 4, id: 'contract-test', createdAt: 1, isSeeded: false, delegationDepth: 0 }
 
@@ -236,21 +237,23 @@ test('buildRestoreNoticeEvent：discard 时调用方传空数组 → 不写该�
   assert.equal(ev.data.restoredSourceSeqs, undefined, '无重放内容时不写空数组')
 })
 
-test('磁盘 restore 路径把 plan.replayable 的 seq 传给 notice', () => {
-  const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
-  const at = src.indexOf('buildRestoreNoticeEvent({')
-  assert.ok(at >= 0, '找不到磁盘路径的 buildRestoreNoticeEvent 调用')
-  // 按**大括号**配平抽出参数对象（prettier 会重排换行，不能靠 `}))` 定位）
-  let depth = 0
-  let end = at
-  for (let i = at; i < src.length; i++) {
-    if (src[i] === '{') depth++
-    else if (src[i] === '}') {
-      depth--
-      if (depth === 0) { end = i + 1; break }
-    }
+test('磁盘 restore 路径把 plan.replayable 的 seq 传给 notice（0.34.0 真执行脚本层）', () => {
+  // 0.34.0：这条原先锁 index.js 的源码文本；收敛到 ops-write 后改为真执行脚本构造。
+  const plan = {
+    restoreSeq: 20,
+    startSeq: 3,
+    endSeq: 4,
+    turnStep: { turn: 3, step: 1 },
+    replayable: [
+      { seq: 3, role: 'user', type: 'user/message', text: 'q' },
+      { seq: 4, role: 'assistant', type: 'assistant/message', text: 'a' },
+    ],
+    discard: false,
+    skipped: 0,
   }
-  const call = src.slice(at, end).replace(/\s+/g, ' ')
-  assert.match(call, /restoredSourceSeqs:\s*plan\.discard \? \[\] : plan\.replayable\.map/,
+  const script = buildRestoreScript({ win: { synthetic: true, turn: 3, step: 1 }, plan })
+  assert.deepEqual(script.steps[0].restoredSourceSeqs, [3, 4],
     '磁盘路径漏写该字段会让 restoreProgress 判 legacy、下一轮重复重放同一批消息')
+  const discardScript = buildRestoreScript({ win: { synthetic: true, turn: 3, step: 1 }, plan: { ...plan, discard: true } })
+  assert.deepEqual(discardScript.steps[0].restoredSourceSeqs, [], 'discard 不写重放来源')
 })

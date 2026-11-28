@@ -328,6 +328,54 @@ function assertTrashId(trashId) {
   if (typeof trashId !== 'string' || !TRASH_ID_RE.test(trashId)) throw new OpsError('invalid trashId', 400)
 }
 
+// 0.34.0：官方 Unarchive 会调用 workspace/session-unarchiving；插件自己 restore 时
+// 需要放行（先 unarchive 再清 manifest），用这个集合区分「用户点官方 Unarchive」
+// 与「插件回收站恢复」。
+const allowedUnarchive = new Set()
+
+/** 会话是否仍躺在回收站（按 manifest 扫描；用于拦截官方 Unarchive）。 */
+export function findTrashBySession(sessionId) {
+  let names = []
+  try {
+    names = fs.readdirSync(trashRoot(), { withFileTypes: true })
+  } catch {
+    return null
+  }
+  const variants = sessionIdVariants(sessionId)
+  for (const name of names) {
+    if (!name.isDirectory() || !TRASH_ID_RE.test(name.name)) continue
+    let manifest
+    try {
+      manifest = readManifest(name.name)
+    } catch {
+      continue
+    }
+    if (variants.includes(manifest.sessionId)) {
+      return { trashId: name.name, state: manifest.state || 'trashed' }
+    }
+  }
+  return null
+}
+
+/**
+ * 官方 Unarchive 前置闸：会话在回收站里时拒绝（用户应走插件 Restore）。
+ * @param {string} sessionId 会话 id
+ * @throws {OpsError} 409 = 已在回收站，必须先恢复或永久删除
+ */
+export function assertUnarchiveAllowed(sessionId) {
+  if (isSessionId(sessionId) && allowedUnarchive.has(sessionId)) return
+  const hit = isSessionId(sessionId) ? findTrashBySession(sessionId) : null
+  if (hit) {
+    throw new OpsError('session is in message-ops trash; use its Restore action instead of unarchive', 409)
+  }
+}
+
+/** 插件 restore 期间放行官方 unarchiving 事件。 */
+function markUnarchiveAllowed(sessionId) {
+  allowedUnarchive.add(sessionId)
+  return () => allowedUnarchive.delete(sessionId)
+}
+
 function readManifest(trashId) {
   assertTrashId(trashId)
   const file = path.join(trashRoot(), trashId, 'manifest.json')
@@ -649,7 +697,12 @@ export async function restoreTrash(ctx, trashId) {
   // 0.33.11：live 会话删除只做了 archive（文件没搬）→ 恢复 = 取消 archive + 恢复 pin。
   if (manifest.state === 'pending-move') {
     if (registry) {
-      await unarchiveByVariant(registry, manifest.sessionId)
+      const release = markUnarchiveAllowed(manifest.sessionId)
+      try {
+        await unarchiveByVariant(registry, manifest.sessionId)
+      } finally {
+        release()
+      }
       if (manifest.pinned) {
         try {
           await registry.pinSession(manifest.archivedVariant || manifest.sessionId)
@@ -685,7 +738,12 @@ export async function restoreTrash(ctx, trashId) {
       // archive 模式：membership 未被剥掉，只需恢复投影行 + 取消归档（+ pin）。
       await restoreProjection(ctx, manifest.sessionId, manifest)
       if (registry) {
-        await unarchiveByVariant(registry, manifest.sessionId)
+        const release = markUnarchiveAllowed(manifest.sessionId)
+        try {
+          await unarchiveByVariant(registry, manifest.sessionId)
+        } finally {
+          release()
+        }
         if (manifest.pinned) {
           try {
             await registry.pinSession(manifest.archivedVariant || manifest.sessionId)

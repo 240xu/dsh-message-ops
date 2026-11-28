@@ -24,14 +24,14 @@ import {
   readReplaceOp,
 } from './session-file.js'
 import {
-  restoreNoticeText,
-  restoreDiscardText,
+  buildCommitScript,
+  buildRestoreScript,
+  materializeDisk,
+} from './ops-write.js'
+import {
   planRevertFromEvents,
   planDeleteFromEvents,
   nextSeqFrom,
-  buildMarkerEvent,
-  buildRestoreNoticeEvent,
-  buildReplayEvent,
   planNoticeWindow,
   noticeWindowPreamble,
   noticeWindowPostamble,
@@ -1250,29 +1250,14 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
     } catch (err) {
       throw withResolveDiag(err, diag)
     }
-    const text = mode === 'delete' ? notice : `[消息回滚] 已回滚到 seq ${seq}（含）之后的 ${plan.shadowedSeqs.length} 个节点`
-    // 0.8.2：磁盘路径同样把 marker 包进合成 turn（裸 zstd 写、零校验，写错就是整份日志报废）
-    const baseTime = Date.now()
-    let cursor = nextSeqFrom(read.events)
-    const batch = noticeWindowPreamble(win).map((e, i) => ({
-      type: e.kind,
-      seq: cursor++,
-      time: baseTime + i,
-      data: e.data,
-    }))
-    const marker = buildMarkerEvent({
-      seq: cursor++,
-      time: baseTime + batch.length,
-      turnStep: { turn: win.turn, step: win.step },
-      text,
+    // 0.8.2：磁盘路径同样把 marker 包进合成 turn（裸 zstd 写、零校验，写错就是整份日志报废）。
+    // 0.34.0：事件序列由 ops-write 单一脚本层物化（与 live 共用同一份语义脚本）。
+    const script = buildCommitScript({ mode, seq, win, plan })
+    const { batch, markerSeq } = materializeDisk(script, {
+      startSeq: nextSeqFrom(read.events),
+      baseTime: Date.now(),
       version: read.header.version ?? 4,
-      startSeq: plan.startSeq,
-      endSeq: plan.endSeq,
-      shadowedSeqs: plan.shadowedSeqs,
     })
-    batch.push(marker)
-    let tail = marker.time + 1
-    for (const e of noticeWindowPostamble(win)) batch.push({ type: e.kind, seq: cursor++, time: tail++, data: e.data })
     await diskAppend(logPath, batch)
     return {
       ok: true,
@@ -1281,7 +1266,7 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
       disk: true,
       syntheticTurn: win.synthetic === true,
       shadowedCount: plan.shadowedSeqs.length,
-      eventSeq: marker.seq,
+      eventSeq: markerSeq,
     }
   })
 }
@@ -1418,47 +1403,13 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
   const read = await readSessionFileAsync(logPath)
   assertWritableSessionLog(read, logPath)
   ;({ win, plan } = buildPlan(read.events))
-  let cursor = nextSeqFrom(read.events)
-  const baseTime = Date.now()
-  const version = read.header.version ?? 4
-  const batch = noticeWindowPreamble(win).map((e, i) => ({
-    type: e.kind,
-    seq: cursor++,
-    time: baseTime + i,
-    data: e.data,
-  }))
-  const noticeBase = baseTime + batch.length
-  batch.push(
-    buildRestoreNoticeEvent({
-      seq: cursor++,
-      time: noticeBase,
-      turnStep: plan.turnStep,
-      version,
-      text: plan.discard ? restoreDiscardText(plan) : restoreNoticeText(plan),
-      restoreSeq: plan.restoreSeq,
-      discard: plan.discard === true,
-      // 0.11.4：把本轮实际重放的源 seq 落进 notice，restoreProgress 才能累计进度、
-      // 下一轮 excludeSeqs 才不会重复重放同一批消息（详见 ops-core 该函数注释）。
-      restoredSourceSeqs: plan.discard ? [] : plan.replayable.map(i => i.seq),
-    }),
-  )
-  let offset = 0
-  // 宿主 UI 以 (turn, step) 作 assistant 消息 id：同一步只保留最后一条。
-  // 重放多条助手回答时每条单独占一步，否则恢复后只显示最后一条（静默丢显）。
-  let replayStep = plan.turnStep.step
-  let assistantInStep = false
-  for (const item of plan.discard ? [] : plan.replayable) {
-    if (item.role === 'assistant' && assistantInStep) {
-      batch.push({ type: 'step/end', seq: cursor++, time: noticeBase + ++offset, data: { turn: plan.turnStep.turn, step: replayStep } })
-      replayStep += 1
-      batch.push({ type: 'step/start', seq: cursor++, time: noticeBase + ++offset, data: { turn: plan.turnStep.turn, step: replayStep } })
-      assistantInStep = false
-    }
-    batch.push(buildReplayEvent({ seq: cursor++, time: noticeBase + ++offset, item, turnStep: { turn: plan.turnStep.turn, step: replayStep }, version }))
-    if (item.role === 'assistant') assistantInStep = true
-  }
-  let tail = noticeBase + offset + 1
-  for (const e of noticeWindowPostamble({ ...win, step: replayStep })) batch.push({ type: e.kind, seq: cursor++, time: tail++, data: e.data })
+  // 0.34.0：notice / 多助手 step 分配 / postamble 由 ops-write 脚本统一物化。
+  const script = buildRestoreScript({ win, plan })
+  const { batch } = materializeDisk(script, {
+    startSeq: nextSeqFrom(read.events),
+    baseTime: Date.now(),
+    version: read.header.version ?? 4,
+  })
   await diskAppend(logPath, batch)
   return {
     ok: true,
@@ -1892,6 +1843,22 @@ export function apply(ctx) {
     })
     sessionAction('/api/message-ops/session/restore', (c, b) => restoreTrash(c, b.trashId))
     sessionAction('/api/message-ops/session/purge', (c, b) => purgeTrash(c, b.trashId))
+  }
+
+  // 0.34.0（delete-seam）：官方 Unarchive 不能把回收站里的会话放出来 ——
+  // 文件可能已经移进 trash，unarchive 后侧栏会出现一条打不开的会话。
+  // `workspace/session-unarchiving` 是 parallel 事件，抛错即拒绝（archived 保持不变）。
+  try {
+    if (ctx && typeof ctx.on === 'function' && typeof ctx.effect === 'function') {
+      ctx.effect(() =>
+        ctx.on('workspace/session-unarchiving', request => {
+          const id = request && request.sessionId
+          if (typeof id === 'string') assertUnarchiveAllowed(id)
+        }),
+      )
+    }
+  } catch {
+    /* 老宿主没有该事件：跳过保护 */
   }
 
   const ws = ctx.get('webServer')
