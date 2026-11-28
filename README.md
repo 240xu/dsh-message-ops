@@ -1721,3 +1721,34 @@ src/client/
 验证：**479 tests / 475 pass / 4 skip / 0 fail**；真机（预览 DSH + CDP）：
 拆分后客户端正常加载，5 个铅笔 / 5 个回撤按钮注入正常、贴条在、面板可打开、
 合成 turn 隐藏生效。
+
+### 0.29.1 · 实机 UI/UX 巡检：焦点归还、chevron 方向、live 恢复的窗口闭合 P0
+
+**服务端 P0（与 0.11.3 同型，但 restore 侧当时没修）**
+
+`opsRestore` 的 live 路径把 postamble（`step/end` + `turn/end`）同时写在成功路径和
+catch 里。成功路径的第二个 postamble 被引擎拒（或 flush 抛错）时，catch 会把已经落盘的
+`step/end` 再写一遍 → 日志变成 `step/end, turn/end, step/end, turn/end`，宿主读盘判
+`step/end does not match an open turn and step`，**整份会话 corrupt**。
+现在用「已写游标 + closed 标志」只补未写的部分；flush 也移到窗口闭合之后
+（否则落盘日志里会留下一个开着的合成 turn）。`opsCommit` 早已是这套写法，
+两条路径现在同构。
+
+**同轮修掉的服务端漂移**
+
+- `discard` 的 `restoredCount`：live 返回 0、磁盘返回 `replayable.length` → 统一为 0；
+- `opsRestore` 为拿 `header.version` 二次全量读盘 → 复用首次读盘的 header；
+- `plan.window` 死写入（全仓无读者）删除。
+
+**实机 UI/UX 巡检（预览 DSH + Chrome/CDP，逐项改）**
+
+| 问题 | 证据 | 修法 |
+|---|---|---|
+| Esc 关闭编辑区后焦点掉到 `body` | `document.activeElement` = BODY | `closeInlineEdit('close')` 把焦点还给铅笔按钮（发送成功/切换会话不还原） |
+| 回撤成功后焦点掉到 `body`（那一行被重建） | 同上 | 成功后 `focusComposer()`，并把回填文本一起交回输入框 |
+| 贴条 chevron 方向反了：折叠时朝上、展开时朝下 | 真机截图 + `transform: rotate(180deg)` | 折叠朝下（点它展开）、展开朝上（点它收起） |
+| chevron 没有 `aria-controls`，展开列表没有 id | 属性探针 | 列表加 `dsh-message-ops-revert-list`，chevron 指向它 |
+
+验证：**482 tests / 478 pass / 4 skip / 0 fail**；新增 `test/restore-live-close.test.js`
+（3 条真执行：成功只闭合一次 / 核心写入失败只闭合一次 / postamble 被拒不重试）。
+真机复验：Esc 后焦点回到铅笔、回撤后焦点在输入框、chevron 两态方向正确。

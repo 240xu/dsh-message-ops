@@ -937,7 +937,7 @@ async function opsText(sessionId, seq) {
 }
 
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
-export const _internals = { opsList, opsSearch, opsText, opsCommit, loadDerived, derivedTexts, derivedCache, searchCorpusOf }
+export const _internals = { opsList, opsSearch, opsText, opsCommit, opsRestore, loadDerived, derivedTexts, derivedCache, searchCorpusOf }
 
 async function opsCommit(targetCtx, mode, sessionId, seq) {
   if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
@@ -1087,7 +1087,7 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
   if (upToSeq !== undefined && (!Number.isSafeInteger(upToSeq) || upToSeq < 0)) throw new OpsError('invalid upToSeq', 400)
   if (isRunning(targetCtx, sessionId)) throw new OpsError('session is running; stop it first', 409)
   const { logPath } = pickSessionDir(sessionId)
-  const { events } = await readSessionFileAsync(logPath)
+  const { header, events } = await readSessionFileAsync(logPath)
   // 0.8.0（B1 修复）：步进恢复必须排除先前轮次已重放的源 seq，
   // 否则每轮从区间头重放 → 消息副本成倍出现。
   // 合成 turn 承载 notice 的完整理由见 opsCommit() 处（0.8.2，实测 340/364 空闲会话）。
@@ -1096,7 +1096,6 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
     const progress = restoreProgress(sourceEvents, restoreSeq)
     const restorePlan = planRestore(sourceEvents, restoreSeq, upToSeq, progress ? progress.restoredSeqs : null)
     restorePlan.turnStep = { turn: window.turn, step: window.step }
-    restorePlan.window = window
     if (discard) restorePlan.discard = true
     if (restorePlan.replayable.length === 0 && progress && !progress.complete && progress.pendingSeqs.length > 0) {
       // 请求的 upTo 之前已全部重放过 → 只补一条进度 notice（不重复重放）
@@ -1112,17 +1111,37 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
     // 0.10.8 孤儿护栏（与 opsCommit 同型）：planRestore/进度校验本就在 preamble
     // 之前完成；applyRestore 里的引擎 append 若抛（如 replay 坐标错开），
     // preamble 已落——闭合合成 turn 再原样抛出，不留常开孤儿窗口。
+    // 0.29.x P0（与 opsCommit 0.11.3 同型）：postamble 只能写一次，且只补**未写**的部分。
+    // 旧实现把整段 postamble 同时放在成功路径和 catch 里；成功路径的第二个 postamble
+    // 事件被引擎拒（或 flush 抛错）时，catch 会把已追加的 step/end 再写一遍 →
+    // 日志落成 `step/end, turn/end, step/end, turn/end`，宿主读盘判
+    // `step/end does not match an open turn and step`，整份会话 corrupt。
+    // 注意：closeWindow 必须声明在 try 之外 —— catch 也要用它。
+    let postamble = []
+    let postWrote = 0
+    let closed = false
+    const closeWindow = () => {
+      if (closed) return
+      closed = true
+      for (let i = postWrote; i < postamble.length; i++) {
+        postWrote = i + 1 // 先占位：即使 append 抛错也绝不再写同一个事件
+        try {
+          acq.session.append(postamble[i].kind, postamble[i].data)
+        } catch {
+          /* postamble 被引擎拒：不让它覆盖已经成功的核心写入 */
+        }
+      }
+    }
     try {
       const liveEvents = sessionLogOf(acq.session)
       if (liveEvents) ({ win, plan } = buildPlan(liveEvents))
+      postamble = noticeWindowPostamble(win)
       for (const pre of noticeWindowPreamble(win)) acq.session.append(pre.kind, pre.data)
-      const result = applyRestore(acq.session, plan, {
-        flush: () => {
-          flushSessions(targetCtx, acq.session)
-        },
-      })
-      for (const post of noticeWindowPostamble(win)) acq.session.append(post.kind, post.data)
+      // flush 交给本层：必须在窗口闭合之后，否则落盘日志里会留下一个开着的合成 turn。
+      const result = applyRestore(acq.session, plan)
+      closeWindow()
       const aligned = win.synthetic ? alignLiveTurnCursor(targetCtx, acq.session, win.turn) : false
+      flushSessions(targetCtx, acq.session)
       return {
         ok: true,
         ...result,
@@ -1133,13 +1152,7 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
         range: { startSeq: plan.startSeq, endSeq: plan.endSeq },
       }
     } catch (err) {
-      for (const post of noticeWindowPostamble(win)) {
-        try {
-          acq.session.append(post.kind, post.data)
-        } catch {
-          /* postamble 被引擎拒：维持原错误上抛 */
-        }
-      }
+      closeWindow()
       throw withResolveDiag(err, diag)
     } finally {
       acq.release()
@@ -1148,7 +1161,7 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
   // store-miss → 磁盘路径：说明事件 + 重放事件批量追加（一个帧）
   let cursor = nextSeqFrom(events)
   const baseTime = Date.now()
-  const version = (await readSessionFileAsync(logPath)).header?.version ?? 4
+  const version = header?.version ?? 4
   const batch = noticeWindowPreamble(win).map((e, i) => ({
     type: e.kind,
     seq: cursor++,
@@ -1181,7 +1194,8 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
     ok: true,
     disk: true,
     syntheticTurn: win.synthetic === true,
-    restoredCount: plan.replayable.length,
+    // discard 的语义是「停用标记、零重放」：与 live 路径（applyRestore 返回 0）一致。
+    restoredCount: plan.discard ? 0 : plan.replayable.length,
     upToSeq: plan.upToSeq,
     restoredSourceSeqs: plan.replayable.map(i => i.seq),
     skipped: plan.skipped,

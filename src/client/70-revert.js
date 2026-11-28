@@ -140,6 +140,9 @@
       return { reload: true, baseline: next }
     }
 
+    // 贴条展开列表的 id：chevron 的 aria-controls 指向它。
+    const LIST_ID = 'dsh-message-ops-revert-list'
+
     function RevertDock(props) {
       const { sessionId, useSessions, inputActions } = props
       if (sessionId) __currentSessionId = sessionId
@@ -425,6 +428,7 @@
           type: 'button',
           'aria-label': open ? t('dock.collapse') : t('dock.expand'),
           'aria-expanded': open,
+          'aria-controls': LIST_ID,
           className: 'mopsRdChevron',
           onClick: e => {
             e.stopPropagation()
@@ -438,7 +442,8 @@
             height: 14,
             viewBox: '0 0 16 16',
             fill: 'none',
-            style: { transform: open ? 'rotate(0deg)' : 'rotate(180deg)', transition: 'transform .15s ease' },
+            // 折叠态朝下（点它展开）、展开态朝上（点它收起）—— 旧实现是反的。
+            style: { transform: open ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform .15s ease' },
           },
           React.createElement('path', {
             d: 'M4 6l4 4 4-4',
@@ -487,6 +492,6 @@
           open ? null : React.createElement('span', { className: 'mopsRdPreview' }, preview),
           React.createElement('span', { style: { marginLeft: 'auto', flex: 'none' } }, chevron),
         ),
-        open ? React.createElement('div', { className: 'mopsRdList' }, dockRows.map(rowEl)) : null,
+        open ? React.createElement('div', { id: LIST_ID, className: 'mopsRdList' }, dockRows.map(rowEl)) : null,
       )
     }

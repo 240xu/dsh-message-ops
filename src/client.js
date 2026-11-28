@@ -2283,15 +2283,32 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function closeInlineEdit() {
-      if (inlineEdit && inlineEdit.el && inlineEdit.el.isConnected) {
+    /**
+     * 关闭编辑区。
+     *
+     * `restoreFocus` 默认 true：Esc / 取消后把焦点还给铅笔按钮 —— 否则焦点掉到
+     * body，键盘用户会丢失位置（真机实测：Esc 后 document.activeElement 是 BODY）。
+     * 发送成功后不还原：那一行会被回撤重建，旧按钮已不在 DOM 里。
+     *
+     * @param {'close'|'sent'} reason 关闭原因（sent = 发送成功，行会被重建）
+     */
+    function closeInlineEdit(reason) {
+      const prev = inlineEdit
+      if (prev && prev.el && prev.el.isConnected) {
         try {
-          inlineEdit.el.remove()
+          prev.el.remove()
         } catch (e) {
           console.warn('[message-ops] inline editor remove failed:', e)
         }
       }
       inlineEdit = null
+      if ((reason || 'close') === 'close' && prev && prev.btn && prev.btn.isConnected) {
+        try {
+          prev.btn.focus()
+        } catch (e) {
+          /* 焦点归还失败不影响编辑 */
+        }
+      }
     }
 
     /** 回撤已成功但发送被拒：文本放回该会话草稿（并更新活着的编辑器）。 */
@@ -2430,7 +2447,8 @@ window.__ModuleLoader__.load({
         saving = false
         if (result.ok) {
           notify(result.submitted ? __t('edit.doneSubmitted') : __t('edit.manual'))
-          closeInlineEdit()
+          closeInlineEdit('sent')
+          focusComposer()
           return
         }
         if (result.stage === 'send') {
@@ -2471,7 +2489,7 @@ window.__ModuleLoader__.load({
         submit()
       })
 
-      inlineEdit = { seq: seq, rawSid: rawSid, el: wrap, block: block, ta: ta }
+      inlineEdit = { seq: seq, rawSid: rawSid, el: wrap, block: block, ta: ta, btn: btn || null }
       paint()
       try {
         ta.focus()
@@ -2490,7 +2508,7 @@ window.__ModuleLoader__.load({
       if (!inlineEdit) return
       // 只有「确实切到了另一个会话」才关；当前会话未知（测试/宿主尚未挂载）时不猜。
       if (__currentSessionId && inlineEdit.rawSid !== __currentSessionId) {
-        closeInlineEdit()
+        closeInlineEdit('detach')
         return
       }
       if (inlineEdit.el.isConnected) return
@@ -2652,6 +2670,16 @@ window.__ModuleLoader__.load({
     }
 
     // 成功反馈统一出口：devkit 标准 toast 优先，无 devkit 时对话框内文案兜底。
+    /** 把焦点送回输入框：回撤/发送后那一行会被重建，焦点本来会掉到 body。 */
+    function focusComposer() {
+      try {
+        const ed = document.querySelector('[contenteditable="true"]')
+        if (ed && typeof ed.focus === 'function') ed.focus()
+      } catch (e) {
+        /* 焦点失败不影响主流程 */
+      }
+    }
+
     function notifyDone(msg, kind) {
       try {
         const dk = window.__dshDevkit
@@ -2893,6 +2921,9 @@ window.__ModuleLoader__.load({
       if (next <= prev) return { reload: false, baseline: prev }
       return { reload: true, baseline: next }
     }
+
+    // 贴条展开列表的 id：chevron 的 aria-controls 指向它。
+    const LIST_ID = 'dsh-message-ops-revert-list'
 
     function RevertDock(props) {
       const { sessionId, useSessions, inputActions } = props
@@ -3179,6 +3210,7 @@ window.__ModuleLoader__.load({
           type: 'button',
           'aria-label': open ? t('dock.collapse') : t('dock.expand'),
           'aria-expanded': open,
+          'aria-controls': LIST_ID,
           className: 'mopsRdChevron',
           onClick: e => {
             e.stopPropagation()
@@ -3192,7 +3224,8 @@ window.__ModuleLoader__.load({
             height: 14,
             viewBox: '0 0 16 16',
             fill: 'none',
-            style: { transform: open ? 'rotate(0deg)' : 'rotate(180deg)', transition: 'transform .15s ease' },
+            // 折叠态朝下（点它展开）、展开态朝上（点它收起）—— 旧实现是反的。
+            style: { transform: open ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform .15s ease' },
           },
           React.createElement('path', {
             d: 'M4 6l4 4 4-4',
@@ -3241,7 +3274,7 @@ window.__ModuleLoader__.load({
           open ? null : React.createElement('span', { className: 'mopsRdPreview' }, preview),
           React.createElement('span', { style: { marginLeft: 'auto', flex: 'none' } }, chevron),
         ),
-        open ? React.createElement('div', { className: 'mopsRdList' }, dockRows.map(rowEl)) : null,
+        open ? React.createElement('div', { id: LIST_ID, className: 'mopsRdList' }, dockRows.map(rowEl)) : null,
       )
     }
 

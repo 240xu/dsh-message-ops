@@ -31,15 +31,32 @@
       }
     }
 
-    function closeInlineEdit() {
-      if (inlineEdit && inlineEdit.el && inlineEdit.el.isConnected) {
+    /**
+     * 关闭编辑区。
+     *
+     * `restoreFocus` 默认 true：Esc / 取消后把焦点还给铅笔按钮 —— 否则焦点掉到
+     * body，键盘用户会丢失位置（真机实测：Esc 后 document.activeElement 是 BODY）。
+     * 发送成功后不还原：那一行会被回撤重建，旧按钮已不在 DOM 里。
+     *
+     * @param {'close'|'sent'} reason 关闭原因（sent = 发送成功，行会被重建）
+     */
+    function closeInlineEdit(reason) {
+      const prev = inlineEdit
+      if (prev && prev.el && prev.el.isConnected) {
         try {
-          inlineEdit.el.remove()
+          prev.el.remove()
         } catch (e) {
           console.warn('[message-ops] inline editor remove failed:', e)
         }
       }
       inlineEdit = null
+      if ((reason || 'close') === 'close' && prev && prev.btn && prev.btn.isConnected) {
+        try {
+          prev.btn.focus()
+        } catch (e) {
+          /* 焦点归还失败不影响编辑 */
+        }
+      }
     }
 
     /** 回撤已成功但发送被拒：文本放回该会话草稿（并更新活着的编辑器）。 */
@@ -178,7 +195,8 @@
         saving = false
         if (result.ok) {
           notify(result.submitted ? __t('edit.doneSubmitted') : __t('edit.manual'))
-          closeInlineEdit()
+          closeInlineEdit('sent')
+          focusComposer()
           return
         }
         if (result.stage === 'send') {
@@ -219,7 +237,7 @@
         submit()
       })
 
-      inlineEdit = { seq: seq, rawSid: rawSid, el: wrap, block: block, ta: ta }
+      inlineEdit = { seq: seq, rawSid: rawSid, el: wrap, block: block, ta: ta, btn: btn || null }
       paint()
       try {
         ta.focus()
@@ -238,7 +256,7 @@
       if (!inlineEdit) return
       // 只有「确实切到了另一个会话」才关；当前会话未知（测试/宿主尚未挂载）时不猜。
       if (__currentSessionId && inlineEdit.rawSid !== __currentSessionId) {
-        closeInlineEdit()
+        closeInlineEdit('detach')
         return
       }
       if (inlineEdit.el.isConnected) return

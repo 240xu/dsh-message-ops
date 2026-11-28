@@ -146,6 +146,16 @@
     }
 
     // 成功反馈统一出口：devkit 标准 toast 优先，无 devkit 时对话框内文案兜底。
+    /** 把焦点送回输入框：回撤/发送后那一行会被重建，焦点本来会掉到 body。 */
+    function focusComposer() {
+      try {
+        const ed = document.querySelector('[contenteditable="true"]')
+        if (ed && typeof ed.focus === 'function') ed.focus()
+      } catch (e) {
+        /* 焦点失败不影响主流程 */
+      }
+    }
+
     function notifyDone(msg, kind) {
       try {
         const dk = window.__dshDevkit

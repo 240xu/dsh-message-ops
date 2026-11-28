@@ -14,7 +14,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { withDom, loadPlugin, userBlock } from './_dom.js'
+import { El, withDom, loadPlugin, userBlock } from './_dom.js'
 
 const src = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
 const tick = () => new Promise(resolve => setImmediate(resolve))
@@ -39,8 +39,27 @@ function openEditor(opts) {
       running: () => o.running === true,
     }
     const rowData = { seq: 12, fullText: '第二条的完整原文', snippet: '第二条的完整原文'.slice(0, 5) }
-    __test.openInlineEdit(null, block, rowData, 'session-95fa', deps)
-    handles = { __test, g, block, row, actions, calls, deps, wrap: () => block.querySelector('.mopsIeWrap') }
+    // 铅笔按钮：关闭后焦点必须回到它（键盘用户不能掉到 body）
+    const btn = new El('button')
+    btn.className = 'mopsUserEdit'
+    let focusCount = 0
+    btn.focus = () => {
+      focusCount += 1
+    }
+    actions.appendChild(btn)
+    __test.openInlineEdit(btn, block, rowData, 'session-95fa', deps)
+    handles = {
+      __test,
+      g,
+      block,
+      row,
+      actions,
+      btn,
+      focusCount: () => focusCount,
+      calls,
+      deps,
+      wrap: () => block.querySelector('.mopsIeWrap'),
+    }
     // 让 withDom 的 finally 不提前拆环境：把断言留在回调外
     return handles
   })
@@ -99,6 +118,7 @@ test('B2 成功后关闭编辑器（视图会被回撤重建，不留孤儿节�
   textareaOf(wrap).dispatch('keydown', { key: 'Enter' })
   await tick()
   assert.equal(wrap.isConnected, false, '成功后编辑器必须从消息行里移除')
+  assert.equal(h.focusCount(), 0, '发送成功后行会被重建，不得把焦点还给已消失的按钮')
 })
 
 test('B3 Shift+Enter 是换行不是提交', async () => {
@@ -137,6 +157,7 @@ test('C1 Esc 关闭且零副作用（不 send、不写草稿）', async () => {
   assert.equal(h.calls.send.length, 0)
   assert.equal(h.calls.stash.length, 0)
   assert.equal(h.wrap(), null)
+  assert.equal(h.focusCount(), 1, 'Esc 关闭后焦点必须回到铅笔按钮（不能掉到 body）')
 })
 
 test('C2 回撤失败：编辑器与文本都保留，并显示失败原因', async () => {
