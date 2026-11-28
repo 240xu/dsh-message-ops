@@ -1182,6 +1182,40 @@ async function runLiveScript(targetCtx, session, sessionId, win, script, diag) {
   }
 }
 
+/**
+ * 磁盘写入的统一编排（0.35.3 M5）：read→assert→plan→script→materialize→append。
+ *
+ * opsCommit / opsRestore 的磁盘分支原先各自复制这一串（含锁内重读、v4 断言、
+ * seq/time 分配、错误诊断）。差异只有规划与响应字段，用三个回调表达。
+ * @param {object} input 编排参数
+ * @param {string} input.logPath 会话日志路径
+ * @param {object} input.diag 诊断收集器
+ * @param {(events:Array)=>object} input.plannedOf 由最新事件规划（返回任意计划对象）
+ * @param {(planned:object)=>object} input.scriptOf 计划 → ops-write 语义脚本
+ * @param {(planned:object, materialized:object, read:object)=>object} input.resultOf 构造响应
+ * @returns {Promise<object>} resultOf 的返回值
+ */
+async function runDiskWrite({ logPath, diag, plannedOf, scriptOf, resultOf }) {
+  return withWriteLock(logPath, async () => {
+    const read = await readSessionFileAsync(logPath)
+    assertWritableSessionLog(read, logPath)
+    let planned
+    try {
+      planned = plannedOf(read.events)
+    } catch (err) {
+      throw withResolveDiag(err, diag)
+    }
+    const script = scriptOf(planned)
+    const materialized = materializeDisk(script, {
+      startSeq: nextSeqFrom(read.events),
+      baseTime: Date.now(),
+      version: read.header.version ?? 4,
+    })
+    await diskAppend(logPath, materialized.batch)
+    return resultOf(planned, materialized, read)
+  })
+}
+
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
 export const _internals = {
   opsList,
@@ -1301,34 +1335,26 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
   // 0.33.1（P0）：read→plan→append 整段进 per-logPath 串行队列。两个并发请求
   // 各自读到同一 maxSeq 会各写一份 seq，宿主加载判 `event seq N is not dense`，
   // 整份会话打不开（已用宿主 format catalog 复现）。
-  return withWriteLock(logPath, async () => {
-    const read = await readSessionFileAsync(logPath)
-    assertWritableSessionLog(read, logPath)
-    win = planNoticeWindow(read.events)
-    let plan
-    try {
-      plan = mode === 'delete' ? planDeleteFromEvents(read.events, seq) : planRevertFromEvents(read.events, seq)
-    } catch (err) {
-      throw withResolveDiag(err, diag)
-    }
-    // 0.8.2：磁盘路径同样把 marker 包进合成 turn（裸 zstd 写、零校验，写错就是整份日志报废）。
-    // 0.34.0：事件序列由 ops-write 单一脚本层物化（与 live 共用同一份语义脚本）。
-    const script = buildCommitScript({ mode, seq, win, plan })
-    const { batch, markerSeq } = materializeDisk(script, {
-      startSeq: nextSeqFrom(read.events),
-      baseTime: Date.now(),
-      version: read.header.version ?? 4,
-    })
-    await diskAppend(logPath, batch)
-    return {
+  // 0.8.2：磁盘路径同样把 marker 包进合成 turn（裸 zstd 写、零校验，写错就是整份日志报废）。
+  // 0.34.0：事件序列由 ops-write 单一脚本层物化（与 live 共用同一份语义脚本）。
+  return runDiskWrite({
+    logPath,
+    diag,
+    plannedOf: events => {
+      const plannedWin = planNoticeWindow(events)
+      const plannedPlan = mode === 'delete' ? planDeleteFromEvents(events, seq) : planRevertFromEvents(events, seq)
+      return { win: plannedWin, plan: plannedPlan }
+    },
+    scriptOf: ({ win: plannedWin, plan: plannedPlan }) => buildCommitScript({ mode, seq, win: plannedWin, plan: plannedPlan }),
+    resultOf: ({ win: plannedWin, plan: plannedPlan }, { markerSeq }) => ({
       ok: true,
       mode,
       seq,
       disk: true,
-      syntheticTurn: win.synthetic === true,
-      shadowedCount: plan.shadowedSeqs.length,
+      syntheticTurn: plannedWin.synthetic === true,
+      shadowedCount: plannedPlan.shadowedSeqs.length,
       eventSeq: markerSeq,
-    }
+    }),
   })
 }
 
@@ -1422,32 +1448,28 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
   }
   // store-miss → 磁盘路径：说明事件 + 重放事件批量追加（一个帧）。
   // 0.33.1：read→plan→append 串行化，并在锁内重读重规划（并发 restore 会写出重复 seq）。
-  return withWriteLock(logPath, async () => {
-  const read = await readSessionFileAsync(logPath)
-  assertWritableSessionLog(read, logPath)
-  ;({ win, plan } = buildPlan(read.events))
   // 0.34.0：notice / 多助手 step 分配 / postamble 由 ops-write 脚本统一物化。
-  const script = buildRestoreScript({ win, plan })
-  const { batch } = materializeDisk(script, {
-    startSeq: nextSeqFrom(read.events),
-    baseTime: Date.now(),
-    version: read.header.version ?? 4,
-  })
-  await diskAppend(logPath, batch)
-  return {
-    ok: true,
-    disk: true,
-    // 与 live 路径同字段：discard 的语义要让调用方一眼可见（此前只有 live 有）
-    discarded: plan.discard === true,
-    syntheticTurn: win.synthetic === true,
-    // discard 的语义是「停用标记、零重放」：与 live 路径（applyRestore 返回 0）一致。
-    restoredCount: plan.discard ? 0 : plan.replayable.length,
-    upToSeq: plan.upToSeq,
-    restoredSourceSeqs: plan.discard ? [] : plan.replayable.map(i => i.seq),
-    skipped: plan.skipped,
-    eventSeqs: batch.map(e => e.seq),
-    range: { startSeq: plan.startSeq, endSeq: plan.endSeq },
-  }
+  return runDiskWrite({
+    logPath,
+    diag,
+    plannedOf: events => {
+      const planned = buildPlan(events)
+      return { win: planned.win, plan: planned.plan }
+    },
+    scriptOf: ({ win: plannedWin, plan: plannedPlan }) => buildRestoreScript({ win: plannedWin, plan: plannedPlan }),
+    resultOf: ({ win: plannedWin, plan: plannedPlan }, { batch }) => ({
+      ok: true,
+      disk: true,
+      // 与 live 路径同字段：discard 的语义要让调用方一眼可见。
+      discarded: plannedPlan.discard === true,
+      syntheticTurn: plannedWin.synthetic === true,
+      restoredCount: plannedPlan.discard ? 0 : plannedPlan.replayable.length,
+      upToSeq: plannedPlan.upToSeq,
+      restoredSourceSeqs: plannedPlan.discard ? [] : plannedPlan.replayable.map(i => i.seq),
+      skipped: plannedPlan.skipped,
+      eventSeqs: batch.map(e => e.seq),
+      range: { startSeq: plannedPlan.startSeq, endSeq: plannedPlan.endSeq },
+    }),
   })
 }
 
