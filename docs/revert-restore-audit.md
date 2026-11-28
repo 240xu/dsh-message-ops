@@ -103,3 +103,15 @@
 4. 面板不补恢复动作：见 `docs/DECISIONS.md` D-7（恢复入口唯一，避免「选中一条 → 点按钮」
    的语义分叉）。
 5. marker 文案保持中文纯文本：见 D-8（它解释上下文缺口，排障价值真实存在）。
+
+## 10. 后续版本的实际状态（0.29.1 → 0.31.0）
+
+| 版本 | 内容 | 证据 |
+| --- | --- | --- |
+| 0.29.1 | live 路径 postamble 双写（成功 + catch 各写一次）修复：`postWrote` 游标 + `closed` 标志；窗口关闭后再 flush | `test/revert-contract.test.js` + 真机 |
+| 0.29.2 | 磁盘恢复路径首次有真执行测试（notice/replay/窗口/seq 连续/v3-v4）；返回值补 `discarded` | `test/restore-paths.test.js`（3 条） |
+| 0.30.0 | UI 审计 P0：详情区 token、键盘导航降级 snippet → 分叉截断、Enter 提示与实现不一致；另修焦点/宽度/滚动/aria/restore 重复点击 | 486 tests |
+| 0.31.0 | **反馈通道**：宿主 `__dshDevkit` 实为 undefined → `notifyDone` 全静默，补自绘 toast；贴条 header button/空列表/409 文案；编辑器 Esc 作用域/detach 存草稿/运行态可见；面板 running 自愈/超时/错误位置/tabs aria；`:first-of-type` → `data-mops-first` | 502 tests |
+
+仍未做：服务端 single-service（`src/ops-write.js` 的 `performWrite` + live/disk adapters）——已由
+`server-plan` 子代理给出 M0–M6 路线，排到下一轮；`eventSeqs` 的 live/disk 同名不同义待定。
