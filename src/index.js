@@ -421,7 +421,14 @@ async function diskAppend(logPath, newEvents) {
     } catch (error) {
       try {
         await closeHandle()
-        await truncateFile(logPath, before)
+        // 0.33.1：只在「文件确实是 before + 我们这一帧」时才回滚。并发写者可能已在
+        // 之后追加了自己的帧，无条件 truncate(before) 会把对方的数据一并截掉。
+        const after = await statFile(logPath)
+        if (after.size === before + frame.length) {
+          await truncateFile(logPath, before)
+        } else {
+          throw new Error(`append rollback skipped: size ${after.size} != expected ${before + frame.length} (concurrent writer?)`)
+        }
       } catch (rollbackError) {
         throw new AggregateError([error, rollbackError], `failed to roll back append to "${logPath}"`)
       }
@@ -432,16 +439,82 @@ async function diskAppend(logPath, newEvents) {
   }
 }
 
-function flushSessions(ctx, session) {
+/**
+ * flush 宿主持久化并**吞掉失败**（不把已成功的写入改成失败）。
+ *
+ * 0.33.1：必须 await —— 旧实现只 catch 同步 throw，`sessions.flush()` 返回的
+ * rejected promise 被裸丢弃；Node 24 默认 `--unhandled-rejections=throw`，
+ * 一次 fsync EIO/磁盘满就会打死整个 dsh 进程。await 同时把「响应返回」放到
+ * 落盘之后，紧接的 restore 才能读到刚写的 marker。
+ * @param {object} ctx 插件上下文
+ * @param {object} session 目标会话
+ * @returns {Promise<void>} 无返回值；失败只告警
+ */
+async function flushSessions(ctx, session) {
   const sessions = ctx.get('sessions')
-  if (sessions && typeof sessions.flush === 'function') {
-    try {
-      return sessions.flush(session)
-    } catch {
-      /* flush 失败不回滚已接受的事件 */
-    }
+  if (!sessions || typeof sessions.flush !== 'function') return
+  try {
+    await sessions.flush(session)
+  } catch (error) {
+    console.warn('[message-ops] flush failed (events stay in memory):', error && error.message)
   }
-  return undefined
+}
+
+// ── 0.33.1 磁盘写硬化 ──────────────────────────────────────────────────────
+// 同一 logPath 的 read→plan→append 必须串行：两个并发请求各自读到同一 maxSeq，
+// 会各写一份 seq，宿主加载判 `event seq N is not dense` → 整份会话打不开
+// （已用宿主 format catalog 复现）。跨进程仍需宿主 flock，这里是进程内第一道闸。
+const writeChains = new Map()
+/**
+ * 在同一会话日志上串行执行一次写事务。
+ * @param {string} key 会话日志绝对路径
+ * @param {Function} task 事务体（内部必须重新读盘，不得复用锁外快照）
+ * @returns {Promise<any>} task 的返回值
+ */
+function withWriteLock(key, task) {
+  const prev = writeChains.get(key) ?? Promise.resolve()
+  const run = prev.then(task, task)
+  const tail = run.then(
+    () => {},
+    () => {},
+  )
+  writeChains.set(key, tail)
+  tail.finally(() => {
+    if (writeChains.get(key) === tail) writeChains.delete(key)
+  })
+  return run
+}
+
+/**
+ * 磁盘写前置闸：撕裂尾 / 完整帧内撕裂行 / 非 v4 一律拒绝。
+ *
+ * 撕裂尾后直接 append 会让新帧与残字节拼成非法帧界（宿主扫描器同样抛
+ * `invalid frame magic`），整份日志从此不可加载；正确做法是让宿主打开一次
+ * 会话完成修复，用户再重试。v3 的 system/message 必须带 plugin source，
+ * 而我们的 source 形状按 v4 写，写一次就会让 v3 校验器拒绝整份日志。
+ * @param {{header:object,tornTail:boolean,tornRecords:number}} read 读盘结果
+ * @param {string} logPath 会话日志路径（仅用于报错）
+ */
+function assertWritableSessionLog(read, logPath) {
+  const version = read && read.header ? read.header.version : 4
+  if (Number.isSafeInteger(version) && version !== 4) {
+    throw new OpsError(
+      `session log ${logPath} is format v${version}; disk writes only support v4 (v3 requires a plugin source shape). Open the session once in the host so it migrates, then retry`,
+      409,
+    )
+  }
+  if (read && read.tornTail) {
+    throw new OpsError(
+      `session log ${logPath} has a torn tail (uncommitted write). Open the session once in the host to repair it, then retry`,
+      409,
+    )
+  }
+  if (read && read.tornRecords > 0) {
+    throw new OpsError(
+      `session log ${logPath} contains ${read.tornRecords} torn record(s) inside complete frames; refusing to append until the host repairs it`,
+      409,
+    )
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -946,23 +1019,25 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
   if (!Number.isSafeInteger(seq) || seq < 0) throw new OpsError('invalid seq', 400)
   if (isRunning(targetCtx, sessionId)) throw new OpsError('session is running; stop it first', 409)
   const { logPath } = pickSessionDir(sessionId)
-  const { header, events } = await readSessionFileAsync(logPath)
   // 0.8.2：空闲会话（实测 340/364）没有打开的 turn/step → 用自足的**合成 turn**
   // 承载 notice，而不是拒绝。引擎 append-only 插不进已有 step，但合成一整个 turn 合法
-  //��已对官方校验闸实测：append 型 / 单节点 replace / 多节点 replace 全 PASS，遮蔽受保护头正确拒绝）。
+  //（已对官方校验闸实测：append 型 / 单节点 replace / 多节点 replace 全 PASS，遮蔽受保护头正确拒绝）。
   // 带 reason:"message-ops"，UI 与审计可识别，不与真实模型轮次混淆。
-  let win = planNoticeWindow(events)
   const notice = mode === 'delete' ? `[消息删除] 已遮蔽 seq ${seq}` : null // revert 文案含 shadowed 数量，规划后拼
   // 审计 §1.6 + §2.2：live 面拿不到时会退回磁盘路径 —— 那是**正常**的 lazy-view 形态，
   // 但「为什么拿不到」以前被扔进没人读的全局变量。现在只在**真的失败**时把它
   // 拼进 OpsError（成功路径零字符串开销、也不改变任何控制流）。
   const diag = {}
   const acq = await acquireSession(targetCtx, sessionId, diag)
+  let win = null
   if (acq !== null && acq.session !== undefined) {
     try {
       const session = acq.session
       const liveEvents = sessionLogOf(session)
-      if (liveEvents) win = planNoticeWindow(liveEvents)
+      // 0.33.1：live 面是权威；只有拿不到事件本体时才读盘做规划兜底（store 命中时
+      // 磁盘可能落后于落盘批窗，先读盘会把「已存在的 marker」判成不存在）。
+      const sourceEvents = liveEvents || (await readSessionFileAsync(logPath)).events
+      win = planNoticeWindow(sourceEvents)
       const turnStep = { turn: win.turn, step: win.step }
       // 0.5.4（P0）：v4 准入要求 system/message 带正 turn/step——缺字段时持久层
       // encodeEventBatch 的 SessionFormatError 未捕获会**打死整个 dsh 进程**。
@@ -1008,11 +1083,9 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
       // P0（0.32.0）：宿主动机不在 idle（maintenance 也算 status 空闲）时禁止写合成窗口——
       // 写完无法推进 lastTurn，宿主下一轮会重号，整份日志被拒读。
       const phaseErr = livePhaseError(targetCtx, session)
-      if (phaseErr) {
-        withResolveDiag(phaseErr, diag)
-        throw phaseErr
-      }
+      if (phaseErr) throw withResolveDiag(phaseErr, diag)
       let closed = false
+      let windowOpened = false
       const closeWindow = () => {
         if (closed) return
         closed = true
@@ -1025,12 +1098,20 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
         }
       }
       try {
-        for (const pre of noticeWindowPreamble(win)) session.append(pre.kind, pre.data)
+        for (const pre of noticeWindowPreamble(win)) {
+          session.append(pre.kind, pre.data)
+          if (pre.kind === 'turn/start') windowOpened = true
+        }
         const event = applySurfaceReplace(session, plan.startSeq, plan.endSeq, plan.shadowedSeqs, text, turnStep)
         // 必须闭合：否则引擎内存里 turn 永远开着 → isRunning 恒真 → 后续操作全被 409
         closeWindow()
         const aligned = win.synthetic ? alignLiveTurnCursor(targetCtx, session, win.turn) : false
-        flushSessions(targetCtx, session)
+        // 0.33.1：推不动游标时必须留日志线索。危害与 phase 闸拦掉的那类同源：
+        // 日志出现 turn N 而宿主 lastTurn 仍是 N-1 → 下一轮重号 → 整份日志拒读。
+        if (win.synthetic && !aligned) {
+          console.warn('[message-ops] synthetic turn written but agent cursor was not advanced', { session: sessionId, turn: win.turn })
+        }
+        await flushSessions(targetCtx, session)
         return {
           ok: true,
           mode,
@@ -1045,54 +1126,73 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
       } catch (err) {
         // 只补闭合**尚未发生**的窗口；已闭合过就绝不再写第二遍。
         closeWindow()
+        // 0.33.1 P0：失败路径也必须把宿主 turn 游标推到已落盘的合成 turn。
+        // 旧实现只闭合、不推进 → 宿主下一轮用旧 lastTurn 重号 → 整份日志拒读。
+        // 只有**真的写过 turn/start** 才推进（否则游标会跳到不存在的 turn）。
+        if (win.synthetic && windowOpened) {
+          try {
+            alignLiveTurnCursor(targetCtx, session, win.turn)
+          } catch {
+            /* 尽力而为：对齐失败不覆盖原始错误 */
+          }
+        }
         throw withResolveDiag(err, diag)
       }
     } finally {
       acq.release()
     }
   }
-  // store-miss（lazy-view 只读盘会话）→ 磁盘路径：镜像引擎字段直接追加 zstd 帧
+  // store-miss（lazy-view 只读盘会话）→ 磁盘路径：镜像引擎字段直接追加 zstd 帧。
   // 审计 §2.2：这条路径的失败（`start seq N not visible on current surface` 等）
   // 现在带上 diag —— 它正是「live 面也没拿到 + 磁盘面也拒」的最终现场。
-  let plan
-  try {
-    plan = mode === 'delete' ? planDeleteFromEvents(events, seq) : planRevertFromEvents(events, seq)
-  } catch (err) {
-    throw withResolveDiag(err, diag)
-  }
-  const text = mode === 'delete' ? notice : `[消息回滚] 已回滚到 seq ${seq}（含）之后的 ${plan.shadowedSeqs.length} 个节点`
-  // 0.8.2：磁盘路径同样把 marker 包进合成 turn（裸 zstd 写、零校验，写错就是整份日志报废）
-  const baseTime = Date.now()
-  let cursor = nextSeqFrom(events)
-  const batch = noticeWindowPreamble(win).map((e, i) => ({
-    type: e.kind,
-    seq: cursor++,
-    time: baseTime + i,
-    data: e.data,
-  }))
-  const marker = buildMarkerEvent({
-    seq: cursor++,
-    time: baseTime + batch.length,
-    turnStep: { turn: win.turn, step: win.step },
-    text,
-    version: header?.version ?? 4,
-    startSeq: plan.startSeq,
-    endSeq: plan.endSeq,
-    shadowedSeqs: plan.shadowedSeqs,
+  //
+  // 0.33.1（P0）：read→plan→append 整段进 per-logPath 串行队列。两个并发请求
+  // 各自读到同一 maxSeq 会各写一份 seq，宿主加载判 `event seq N is not dense`，
+  // 整份会话打不开（已用宿主 format catalog 复现）。
+  return withWriteLock(logPath, async () => {
+    const read = await readSessionFileAsync(logPath)
+    assertWritableSessionLog(read, logPath)
+    win = planNoticeWindow(read.events)
+    let plan
+    try {
+      plan = mode === 'delete' ? planDeleteFromEvents(read.events, seq) : planRevertFromEvents(read.events, seq)
+    } catch (err) {
+      throw withResolveDiag(err, diag)
+    }
+    const text = mode === 'delete' ? notice : `[消息回滚] 已回滚到 seq ${seq}（含）之后的 ${plan.shadowedSeqs.length} 个节点`
+    // 0.8.2：磁盘路径同样把 marker 包进合成 turn（裸 zstd 写、零校验，写错就是整份日志报废）
+    const baseTime = Date.now()
+    let cursor = nextSeqFrom(read.events)
+    const batch = noticeWindowPreamble(win).map((e, i) => ({
+      type: e.kind,
+      seq: cursor++,
+      time: baseTime + i,
+      data: e.data,
+    }))
+    const marker = buildMarkerEvent({
+      seq: cursor++,
+      time: baseTime + batch.length,
+      turnStep: { turn: win.turn, step: win.step },
+      text,
+      version: read.header.version ?? 4,
+      startSeq: plan.startSeq,
+      endSeq: plan.endSeq,
+      shadowedSeqs: plan.shadowedSeqs,
+    })
+    batch.push(marker)
+    let tail = marker.time + 1
+    for (const e of noticeWindowPostamble(win)) batch.push({ type: e.kind, seq: cursor++, time: tail++, data: e.data })
+    await diskAppend(logPath, batch)
+    return {
+      ok: true,
+      mode,
+      seq,
+      disk: true,
+      syntheticTurn: win.synthetic === true,
+      shadowedCount: plan.shadowedSeqs.length,
+      eventSeq: marker.seq,
+    }
   })
-  batch.push(marker)
-  let tail = marker.time + 1
-  for (const e of noticeWindowPostamble(win)) batch.push({ type: e.kind, seq: cursor++, time: tail++, data: e.data })
-  await diskAppend(logPath, batch)
-  return {
-    ok: true,
-    mode,
-    seq,
-    disk: true,
-    syntheticTurn: win.synthetic === true,
-    shadowedCount: plan.shadowedSeqs.length,
-    eventSeq: marker.seq,
-  }
 }
 
 // 0.8.0：upToSeq 可选 —— 给定则按轮步进恢复（只重放到该 seq，后续仍遮蔽）。
@@ -1105,8 +1205,8 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
   const { logPath } = pickSessionDir(sessionId)
   // ⚠️ 这里曾尝试用 `session.lock` 存在性判定「宿主仍持有写租约」，已撤回：
   // 宿主崩溃后锁文件会残留（文件在、flock 已释放），只查存在性会把磁盘写永久 409。
-  // 正确的互斥需要 fcntl/flock（Node 无内建）；在拿到真锁之前不做猜测。
-  const { header, events } = await readSessionFileAsync(logPath)
+  // 0.33.1：磁盘写走进程内 per-logPath 串行队列（withWriteLock），并在锁内重读；
+  // 跨进程仍依赖宿主 flock（插件不参与），文档已声明单宿主限制。
   // 0.8.0（B1 修复）：步进恢复必须排除先前轮次已重放的源 seq，
   // 否则每轮从区间头重放 → 消息副本成倍出现。
   // 合成 turn 承载 notice 的完整理由见 opsCommit() 处（0.8.2，实测 340/364 空闲会话）。
@@ -1129,7 +1229,8 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
   }
   // 与 opsCommit 同一诊断口径（审计 §1.6）：restore 也走两条面，失败要把原因带上。
   const diag = {}
-  let { win, plan } = buildPlan(events)
+  let win = null
+  let plan = null
   const acq = await acquireSession(targetCtx, sessionId, diag)
   if (acq !== null && acq.session !== undefined) {
     // 0.10.8 孤儿护栏（与 opsCommit 同型）：planRestore/进度校验本就在 preamble
@@ -1162,10 +1263,17 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
         }
       }
     }
+    let windowOpened = false
     try {
       const liveEvents = sessionLogOf(acq.session)
-      if (liveEvents) ({ win, plan } = buildPlan(liveEvents))
-      for (const pre of noticeWindowPreamble(win)) acq.session.append(pre.kind, pre.data)
+      // 0.33.1：live 面是权威；拿不到事件本体才读盘兜底（磁盘可能落后于落盘批窗，
+      // 先读盘会把已存在的 marker 判成不存在 → 404）。
+      const sourceEvents = liveEvents || (await readSessionFileAsync(logPath)).events
+      ;({ win, plan } = buildPlan(sourceEvents))
+      for (const pre of noticeWindowPreamble(win)) {
+        acq.session.append(pre.kind, pre.data)
+        if (pre.kind === 'turn/start') windowOpened = true
+      }
       // flush 交给本层：必须在窗口闭合之后，否则落盘日志里会留下一个开着的合成 turn。
       const result = applyRestore(acq.session, plan)
       // 多条助手重放各占一个 step（否则 UI 只显示最后一条）→ postamble 必须闭合最后一个 step。
@@ -1178,7 +1286,7 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
       if (win.synthetic && !aligned) {
         console.warn('[message-ops] synthetic turn written but agent cursor was not advanced', { session: sessionId, turn: win.turn })
       }
-      flushSessions(targetCtx, acq.session)
+      await flushSessions(targetCtx, acq.session)
       return {
         ok: true,
         ...result,
@@ -1189,10 +1297,16 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
         range: { startSeq: plan.startSeq, endSeq: plan.endSeq },
       }
     } catch (err) {
-      postamble = noticeWindowPostamble({ ...win, step: Number.isSafeInteger(plan.finalStep) ? plan.finalStep : win.step })
+      // 规划阶段失败（buildPlan 抛 409/404）时 win/plan 仍是 null：没有窗口可闭合。
+      if (win && plan) {
+        postamble = noticeWindowPostamble({ ...win, step: Number.isSafeInteger(plan.finalStep) ? plan.finalStep : win.step })
+      }
       closeWindow()
       // 失败路径同样推进宿主 turn 游标：preamble 可能已经落盘，不推进就会重号。
-      if (win.synthetic) {
+      // 0.33.1：只有真的写过 turn/start 才推进。旧实现无条件 align —— 规划阶段
+      // （replan 409 / preamble 第一条就抛）一个字都没落，却把游标跳到不存在的
+      // turn 号，宿主下一轮 turn/start 同样被关系闸拒绝。
+      if (win && win.synthetic && windowOpened) {
         try {
           alignLiveTurnCursor(targetCtx, acq.session, win.turn)
         } catch {
@@ -1204,10 +1318,15 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
       acq.release()
     }
   }
-  // store-miss → 磁盘路径：说明事件 + 重放事件批量追加（一个帧）
-  let cursor = nextSeqFrom(events)
+  // store-miss → 磁盘路径：说明事件 + 重放事件批量追加（一个帧）。
+  // 0.33.1：read→plan→append 串行化，并在锁内重读重规划（并发 restore 会写出重复 seq）。
+  return withWriteLock(logPath, async () => {
+  const read = await readSessionFileAsync(logPath)
+  assertWritableSessionLog(read, logPath)
+  ;({ win, plan } = buildPlan(read.events))
+  let cursor = nextSeqFrom(read.events)
   const baseTime = Date.now()
-  const version = header?.version ?? 4
+  const version = read.header.version ?? 4
   const batch = noticeWindowPreamble(win).map((e, i) => ({
     type: e.kind,
     seq: cursor++,
@@ -1261,6 +1380,7 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
     eventSeqs: batch.map(e => e.seq),
     range: { startSeq: plan.startSeq, endSeq: plan.endSeq },
   }
+  })
 }
 
 // ---------------------------------------------------------------------------

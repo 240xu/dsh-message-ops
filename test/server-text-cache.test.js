@@ -278,5 +278,6 @@ test('10 · 缓存被清空后 /text 仍正确（冷分支不依赖残存状态�
   assert.equal(text, messageTextFull(EVENTS.find(e => e.seq === LONG_SEQ)))
   assert.equal(derivedCache.size, 1, '冷请求应重新建条目')
   const snapshot = await readSessionFileAsync(LOG)
-  assert.deepEqual(Object.keys(snapshot).sort(), ['events', 'frameCount', 'header', 'partial'])
+  // 0.33.1：读盘结果带撕裂尾/撕裂行标记（写路径据此拒绝追加）。
+  assert.deepEqual(Object.keys(snapshot).sort(), ['events', 'frameCount', 'header', 'partial', 'tornRecords', 'tornStart', 'tornTail'])
 })

@@ -45,8 +45,8 @@ function fixtureEvents() {
   ]
 }
 
-/** 写一份 v3 日志（v3 与 v4 的 source 形状不同，正好锁住版本分支）。 */
-function writeSessionLog(version = 3) {
+/** 写一份 v4 日志（0.33.1 起磁盘写只支持 v4；v3 会被显式 409）。 */
+function writeSessionLog(version = 4) {
   const dir = path.join(process.env.DSH_HOME, 'sessions', 'proj-restore-disk', SID)
   fs.mkdirSync(dir, { recursive: true })
   const logPath = path.join(dir, 'session.v' + version + '.jsonl.zstd')
@@ -59,16 +59,29 @@ function writeSessionLog(version = 3) {
 
 const emptyCtx = { get: () => undefined }
 
+test('⓪ 磁盘路径拒绝写 v3 日志（v3 的 system source 形状会让整份日志被拒）', async () => {
+  const logPath = writeSessionLog(3)
+  const before = fs.readFileSync(logPath)
+  await assert.rejects(
+    () => opsRestore(emptyCtx, SID, MARKER),
+    (e) => e.status === 409 && /format v3/.test(e.message),
+    'v3 必须 409，而不是写出一条宿主无法加载的 system/message',
+  )
+  assert.deepEqual(fs.readFileSync(logPath), before, '拒绝时文件必须逐字节不变')
+})
+
 test('① 磁盘路径 restore：真的落盘 notice + 两条重放 + 窗口闭合', async () => {
-  writeSessionLog(3)
+  // 先把 ⓪ 留下的 v3 文件清掉，避免同目录两个版本并存时读到旧文件
+  fs.rmSync(path.join(process.env.DSH_HOME, 'sessions', 'proj-restore-disk'), { recursive: true, force: true })
+  writeSessionLog(4)
   const out = await opsRestore(emptyCtx, SID, MARKER)
   assert.equal(out.ok, true)
   assert.equal(out.disk, true, 'store-miss 必须走磁盘分支')
   assert.equal(out.restoredCount, 2)
   assert.deepEqual(out.restoredSourceSeqs, [3, 4])
 
-  const { header, events } = await readSessionFile(fs.readdirSync(path.join(process.env.DSH_HOME, 'sessions', 'proj-restore-disk', SID)).map(f => path.join(process.env.DSH_HOME, 'sessions', 'proj-restore-disk', SID, f))[0])
-  assert.equal(header.version, 3, '磁盘路径不得改写 header 版本')
+  const { header, events } = await readSessionFile(path.join(process.env.DSH_HOME, 'sessions', 'proj-restore-disk', SID, 'session.v4.jsonl.zstd'))
+  assert.equal(header.version, 4, '磁盘路径不得改写 header 版本')
   const notice = events.find(e => e.data && e.data.restoresSeq === MARKER)
   assert.ok(notice, '必须写入恢复 notice（dock 靠 restoresSeq 收敛）')
   assert.deepEqual(notice.data.restoredSourceSeqs, [3, 4], '进度字段必须落盘，否则下一轮会重复重放')
@@ -90,7 +103,7 @@ test('① 磁盘路径 restore：真的落盘 notice + 两条重放 + 窗口闭�
 test('② 磁盘路径 discard：零重放、notice 带 discarded、restoredCount 与 live 同口径（0）', async () => {
   // 换一份全新日志，避免上一轮的 notice 干扰「待恢复」判断
   fs.rmSync(path.join(process.env.DSH_HOME, 'sessions', 'proj-restore-disk'), { recursive: true, force: true })
-  writeSessionLog(3)
+  writeSessionLog(4)
   const out = await opsRestore(emptyCtx, SID, MARKER, undefined, true)
   assert.equal(out.ok, true)
   assert.equal(out.discarded, true)

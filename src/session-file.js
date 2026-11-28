@@ -180,6 +180,7 @@ export function scanZstdFrames(buf) {
  */
 function collectHeaderAndEvents(text, events) {
   let header = null
+  let tornRecords = 0
   for (const line of text.split('\n')) {
     const t = line.trim()
     if (!t) continue
@@ -187,7 +188,8 @@ function collectHeaderAndEvents(text, events) {
     try {
       json = JSON.parse(t)
     } catch {
-      continue /* torn record: skip */
+      tornRecords += 1 /* torn record: skip, but the writer must refuse to append */
+      continue
     }
     if (!header && json && typeof json === 'object' && json.type === 'session') {
       header = json
@@ -195,7 +197,7 @@ function collectHeaderAndEvents(text, events) {
     }
     events.push(json)
   }
-  return header
+  return { header, tornRecords }
 }
 
 /**
@@ -205,22 +207,27 @@ function collectHeaderAndEvents(text, events) {
 export function readSessionFile(file) {
   const buf = fs.readFileSync(file)
   const { frames, tornStart } = scanZstdFrames(buf)
-  if (tornStart !== undefined) {
+  const tornTail = tornStart !== undefined
+  if (tornTail) {
     // 0.32.0：尾部半帧（写入中被杀/断电）不是坏日志 —— 宿主把它当「未提交」丢弃并修复。
-    // 旧实现逐帧解压 → zstd 抛错 → 所有读路由 500（用户看到「插件坏了」）。
-    frames.pop()
-    console.warn('[message-ops] session log has a torn tail; ignoring the last frame:', file)
+    // 0.33.1：只有**真的从 tornStart 开始的半帧**才丢。完整帧之后只剩 1–3 字节残魔数时，
+    // 旧实现无条件 frames.pop() 会把最后一个**完整**帧也丢掉（读少一条），而宿主修复会保留它。
+    const last = frames[frames.length - 1]
+    if (last && last.start === tornStart && last.end === buf.length) frames.pop()
+    console.warn('[message-ops] session log has a torn tail; ignoring the incomplete frame:', file)
   }
   if (frames.length === 0) throw new Error('empty or header-less session log')
   const events = []
   let header = null
+  let tornRecords = 0
   for (const f of frames) {
     const text = zstdDecompressSync(buf.subarray(f.start, f.end)).toString('utf8')
     const found = collectHeaderAndEvents(text, events)
-    if (!header) header = found
+    tornRecords += found.tornRecords
+    if (!header) header = found.header
   }
   if (!header) throw new Error(`session log ${file}: no {type:"session"} header line in any frame`)
-  return { header, events }
+  return { header, events, tornTail, tornStart, tornRecords }
 }
 
 /** Read only the first zstd frame (header); a damaged body cannot block titles. */
@@ -554,18 +561,23 @@ const yieldToLoop = () => new Promise(resolve => setImmediate(resolve))
 export async function readSessionFileAsync(file, { framesPerYield = 8, frameBudget = 500 } = {}) {
   const buf = await fs.promises.readFile(file)
   const { frames, tornStart } = scanZstdFrames(buf)
-  if (tornStart !== undefined) {
-    frames.pop()
-    console.warn('[message-ops] session log has a torn tail; ignoring the last frame:', file)
+  const tornTail = tornStart !== undefined
+  if (tornTail) {
+    // 同 sync：只丢真正从 tornStart 开始的半帧；完整帧后的 1–3 字节残魔数保留全部帧。
+    const last = frames[frames.length - 1]
+    if (last && last.start === tornStart && last.end === buf.length) frames.pop()
+    console.warn('[message-ops] session log has a torn tail; ignoring the incomplete frame:', file)
   }
   if (frames.length === 0) throw new Error('empty or header-less session log')
   const events = []
   let header = null
+  let tornRecords = 0
   let framesSinceYield = 0
   for (const f of frames) {
     const text = zstdDecompressSync(buf.subarray(f.start, f.end)).toString('utf8')
     const found = collectHeaderAndEvents(text, events)
-    if (!header) header = found
+    tornRecords += found.tornRecords
+    if (!header) header = found.header
     if (++framesSinceYield >= framesPerYield) {
       framesSinceYield = 0
       await yieldToLoop()
@@ -573,5 +585,5 @@ export async function readSessionFileAsync(file, { framesPerYield = 8, frameBudg
   }
   if (!header) throw new Error(`session log ${file}: no {type:"session"} header line in any frame`)
   const bodyFrames = frames.length - 1
-  return { header, events, frameCount: bodyFrames, partial: bodyFrames > frameBudget }
+  return { header, events, frameCount: bodyFrames, partial: bodyFrames > frameBudget, tornTail, tornStart, tornRecords }
 }
