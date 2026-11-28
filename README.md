@@ -1894,3 +1894,13 @@ use(Callback|Effect|Ref|State|Memo|LayoutEffect)」——这类错误以后在 `
 的 `system/message` 正文会被宿主在下一轮改写成空（建议正文改 `[]` + 数据字段承载文案，
 涉及 D-8 决策）；磁盘写路径串行化与拼写探测；面板 tabs 的 roving tabindex/tabpanel；
 回滚后 turn-process/turn-tail 空壳行。
+
+### 0.32.1 · 撤回「session.lock 存在即拒绝」的猜测
+
+0.32.0 为防磁盘路径与宿主写句柄竞速，加过一条「store-miss 且 `session.lock` 存在 → 409」。
+真机发现宿主崩溃后锁文件会残留（文件在、flock 已释放），这条会把**所有磁盘写永久 409**，
+比它想防的竞态更糟。撤回：不做存在性猜测；正确互斥需要 fcntl/flock（Node 无内建），
+在拿到真锁之前保持现状并在 README 记录限制。
+
+验证：513 tests / 509 pass / 4 skip / 0 fail；预览会话日志（95 事件）经宿主
+`restoreReleasedV4Artifact` 复验 **HOST ACCEPTS**。

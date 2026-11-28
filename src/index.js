@@ -8,8 +8,6 @@
 
 import { zstdCompressSync } from 'node:zlib'
 import { open as openFile, truncate as truncateFile, stat as statFile } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
-import { join as joinPath } from 'node:path'
 import {
   isSessionId,
   sessionIdVariants,
@@ -1104,12 +1102,10 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
   if (!Number.isSafeInteger(restoreSeq) || restoreSeq < 0) throw new OpsError('invalid seq', 400)
   if (upToSeq !== undefined && (!Number.isSafeInteger(upToSeq) || upToSeq < 0)) throw new OpsError('invalid upToSeq', 400)
   if (isRunning(targetCtx, sessionId)) throw new OpsError('session is running; stop it first', 409)
-  const { dir, logPath } = pickSessionDir(sessionId)
-  // store-miss 只能证明「插件解析不到 live 面」，不代表宿主没有写句柄。
-  // 宿主为每个写句柄持有 session.lock；它还在 → 盲写会让宿主下一次 append 重号。
-  if (existsSync(joinPath(dir, 'session.lock'))) {
-    throw new OpsError('session is still held by the host writer (session.lock present); retry after it is released', 409)
-  }
+  const { logPath } = pickSessionDir(sessionId)
+  // ⚠️ 这里曾尝试用 `session.lock` 存在性判定「宿主仍持有写租约」，已撤回：
+  // 宿主崩溃后锁文件会残留（文件在、flock 已释放），只查存在性会把磁盘写永久 409。
+  // 正确的互斥需要 fcntl/flock（Node 无内建）；在拿到真锁之前不做猜测。
   const { header, events } = await readSessionFileAsync(logPath)
   // 0.8.0（B1 修复）：步进恢复必须排除先前轮次已重放的源 seq，
   // 否则每轮从区间头重放 → 消息副本成倍出现。
