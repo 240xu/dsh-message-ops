@@ -122,9 +122,10 @@ test('0.25.0 手感：三连 [150,700,1600] 已删除，改为「写后立即一
   const rs = lastFnBlock(src, '__refreshSurface =')
   assert.ok(rs, '找不到 __refreshSurface')
   assert.match(rs, /refreshDeadline = now \+ 300/, '尾随防抖窗口必须降到 300ms')
-  // 红线（不变）：兜底那一发不能砍成 0 —— 三处调用点必须仍在
+  // 红线（不变）：兜底那一发不能砍成 0。0.28.0 起 runUserRevert 并入 afterWrite，
+  // 调用点收敛为 2 处（restoreRow / afterWrite），语义不变。
   const calls = (src.match(/__refreshSurface\(/g) || []).length
-  assert.ok(calls >= 3, `兜底刷新不得砍成 0（restoreRow/runUserRevert/afterWrite 各一处），实际 ${calls}`)
+  assert.ok(calls >= 2, `兜底刷新不得砍成 0（restoreRow/afterWrite 各一处），实际 ${calls}`)
 })
 
 test('读合并：兜底刷新强制作废窗口走真网络（与尾随窗口解耦）', () => {
@@ -148,15 +149,16 @@ test('红线：refillComposer / setDraft 必须发生在首次刷新之前', () 
   assert.ok(s1 > s0, '找不到 runUserRevert 收尾')
   const block = src.slice(s0, s1)
   const r = block.indexOf('refillComposer(')
-  const done = block.indexOf("notifyDone(__t('done.revert'))")
-  const warn = block.indexOf("notifyDone(__t('done.revertNoRefill'), 'warn')")
-  const e = block.indexOf('emitChanged(')
-  // 0.25.0：三连退休，新形态是紧跟 emitChanged 的一次 __refreshSurface(sid)
-  const l = block.indexOf('__refreshSurface(sid)')
+  // 0.28.0：收尾单点在 afterWrite（notify → emitChanged → openSession → 重算隐藏）。
+  const done = block.indexOf("__t('done.revert')")
+  const warn = block.indexOf("__t('done.revertNoRefill')")
+  const e = block.indexOf('afterWrite(')
   assert.ok(r >= 0, 'runUserRevert 不回填 composer')
   assert.ok(done > r && warn > r, '必须先回填，再按结果报成功/warn（不能先报成功）')
-  assert.ok(e > r, 'emitChanged（= 首次刷新）必须排在 refillComposer 之后')
-  assert.ok(l > e, '兜底刷新必须排在 emitChanged 之后')
+  assert.ok(e > r, 'afterWrite（= 首次刷新）必须排在 refillComposer 之后')
+  // 旧的「紧跟 emitChanged 的 __refreshSurface(sid)」已并入 afterWrite —— 确认它还在
+  const tail = lastFnBlock(src, 'var afterWrite =')
+  assert.ok(tail && /emitChanged\(\)/.test(tail) && /__refreshSurface\(bare\)/.test(tail), 'afterWrite 必须仍做 emitChanged + 重算隐藏')
 
   // /undo：refill → afterWrite（afterWrite 内部才是 emitChanged + 三连）
   const un = src.indexOf('refillComposer(rawSid, target.seq)')

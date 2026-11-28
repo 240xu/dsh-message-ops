@@ -542,7 +542,7 @@ export function planRestore(events, restoreSeq, upToSeq, excludeSeqs) {
       // 按轮步进：落在 upToSeq 之后的候选仍保持遮蔽（不计 skipped，它们不是"跳过"）
       if (stepCap !== null && e.seq > stepCap) continue
     }
-    if (e.type === 'user/message' || e.type === 'assistant/message') {
+    if (isReplayableMessage(e)) {
       if (excluded && excluded.has(e.seq)) continue
       // 0.23.0（深挖 S-1）：重放必须取**全段**。宿主把长文本拆成多个 content
       // 段（compaction checkpoint 实测 321+7954+20 三段），旧实现用 messageText
@@ -569,7 +569,8 @@ export function planRestore(events, restoreSeq, upToSeq, excludeSeqs) {
               : undefined,
       })
     } else {
-      skipped++ // tool/call 等不可安全重放的事件：跳过并在结果里计数
+      // tool/*、system/* 与注入行（非真实用户输入）都不是重放对象：跳过并计数
+      skipped++
     }
   }
   // 0.5.6：区间无可重放消息（如只遮蔽了 tool/system 事件）不再 409 ——
@@ -644,6 +645,34 @@ export function applyRestore(session, plan, { flush } = {}) {
  *   - legacy：旧通知（无 restoredSourceSeqs 字段）→ 视为整段已恢复
  */
 /**
+ * 可重放候选 = 真实用户输入 + 助手回复。
+ *
+ * 注入行（runtime-context / system-reminder / time-context / skill-catalog …）虽然
+ * 也是 user/message 且带文本，但它们**不是对话内容**：宿主下一轮会重新注入，
+ * 重放只会把内部提示再发一遍，并在 dock 里生成「#35」这种无意义行 ——
+ * 真机实测：回撤一条用户消息，展开框出现 4 行，其中 3 行是 #35/#36/#37。
+ *
+ * @param {object} e 会话事件
+ * @returns {boolean} 是否可作为恢复（重放）对象
+ */
+function isReplayableMessage(e) {
+  if (!e) return false
+  if (e.type === 'assistant/message') return true
+  if (e.type !== 'user/message') return false
+  const d = e.data
+  // v4 把消息本体摊在 data 上；v3/旧日志包在 data.message 里（两套读法都要认）。
+  const source =
+    d && d.source && typeof d.source === 'object'
+      ? d.source
+      : d && d.message && d.message.source && typeof d.message.source === 'object'
+        ? d.message.source
+        : null
+  // 没有 source 的旧日志 / 夹具：按用户内容处理（真实 v4 注入行一定带 kind）
+  if (!source) return true
+  return source.kind === 'user'
+}
+
+/**
  * 「该 marker 的可重放候选集」单点口径（restoreProgress 直算版与索引版共用）。
  *
  * 0.26.0：候选取**宿主遮蔽集**（`markerShadowedSeqs`），不再取数值区间。
@@ -664,7 +693,7 @@ function restoreCandidates(events, marker, range, fold = null) {
     const set = new Set(shadowed.filter(q => Number.isSafeInteger(q)))
     for (const e of events) {
       if (!e || typeof e.seq !== 'number' || !set.has(e.seq)) continue
-      if (e.type !== 'user/message' && e.type !== 'assistant/message') continue
+      if (!isReplayableMessage(e)) continue
       if (!messageTextFull(e).trim()) continue
       candidates.push(e.seq)
     }
@@ -681,7 +710,7 @@ function restoreCandidates(events, marker, range, fold = null) {
   if (range.startSeq > range.endSeq) return []
   for (const e of events) {
     if (!e || typeof e.seq !== 'number' || e.seq < lo || e.seq > hi) continue
-    if (e.type !== 'user/message' && e.type !== 'assistant/message') continue
+    if (!isReplayableMessage(e)) continue
     if (!messageTextFull(e).trim()) continue
     candidates.push(e.seq)
   }
@@ -744,7 +773,7 @@ export function buildRestoreIndex(events) {
   for (const e of events) {
     if (!e || typeof e.seq !== 'number') continue
     bySeq.set(e.seq, e)
-    if (e.type === 'user/message' || e.type === 'assistant/message') {
+    if (isReplayableMessage(e)) {
       // 0.26.0：判据与 planRestore 对齐 —— 首段为空但后段有内容的也算候选
       // （实测 0 条「首段空而全文非空」，但口径必须一处，否则未来必分裂）。
       if (messageTextFull(e).trim()) {
@@ -808,20 +837,44 @@ export function restoreProgressFromIndex(index, markerSeq) {
   }
 }
 
-export function pendingRestoreTurnsFromIndex(index, markerSeq, progress) {
-  if (!progress || progress.pendingSeqs.length === 0) return []
+/**
+ * 把待恢复 seq 按「轮」分组：真实用户输入开一轮，其后的助手回复并入同轮；
+ * 换 turn 号的助手回复单起一轮（注入行引导的轮没有真实用户消息）。
+ *
+ * 0.28.0：注入行已不在候选集里（见 isReplayableMessage），旧实现「user 就开新轮」
+ * 会把一条用户消息后面的助手回复按 user 切分，恢复面板出现同一轮拆成多行。
+ *
+ * @param {number[]} seqs 升序待恢复 seq
+ * @param {Map<number, object>} bySeq seq → 事件
+ * @returns {Array<{turnSeq:number, turn:number|null, seqs:number[]}>} 按轮分组
+ */
+function groupPendingTurns(seqs, bySeq) {
   const turns = []
   let current = null
-  for (const q of progress.pendingSeqs) {
-    const e = index.bySeq.get(q)
+  for (const q of seqs) {
+    const e = bySeq.get(q)
     if (!e) continue
+    const turn = e.data && Number.isSafeInteger(e.data.turn) ? e.data.turn : null
     if (e.type === 'user/message') {
-      current = { turnSeq: q, seqs: [q] }
+      current = { turnSeq: q, turn: turn, seqs: [q] }
       turns.push(current)
-    } else if (current) current.seqs.push(q)
-    else turns.push({ turnSeq: q, seqs: [q] })
+      continue
+    }
+    const sameTurn = current !== null && (current.turn === null || turn === null || current.turn === turn)
+    if (sameTurn) {
+      if (current.turn === null) current.turn = turn
+      current.seqs.push(q)
+      continue
+    }
+    current = { turnSeq: q, turn: turn, seqs: [q] }
+    turns.push(current)
   }
   return turns
+}
+
+export function pendingRestoreTurnsFromIndex(index, markerSeq, progress) {
+  if (!progress || progress.pendingSeqs.length === 0) return []
+  return groupPendingTurns(progress.pendingSeqs, index.bySeq).map(t => ({ turnSeq: t.turnSeq, seqs: t.seqs }))
 }
 
 /**
@@ -844,18 +897,7 @@ export function pendingRestoreTurns(events, markerSeq, progress = null) {
   const list = Array.isArray(events) ? events : []
   const bySeq = new Map()
   for (const e of list) if (e && typeof e.seq === 'number') bySeq.set(e.seq, e)
-  const turns = []
-  let current = null
-  for (const q of prog.pendingSeqs) {
-    const e = bySeq.get(q)
-    if (!e) continue
-    if (e.type === 'user/message') {
-      current = { turnSeq: q, seqs: [q] }
-      turns.push(current)
-    } else if (current) current.seqs.push(q)
-    else turns.push({ turnSeq: q, seqs: [q] }) // 孤立 assistant（无前导 user）
-  }
-  return turns
+  return groupPendingTurns(prog.pendingSeqs, bySeq).map(t => ({ turnSeq: t.turnSeq, seqs: t.seqs }))
 }
 
 // ---------------------------------------------------------------------------

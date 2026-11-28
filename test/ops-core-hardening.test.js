@@ -222,8 +222,8 @@ test('① 恢复候选 = marker 真正遮蔽的节点，不是数值区间（ab6
   const plan = planRestore(events, 1197)
   assert.deepEqual(
     plan.replayable.map(i => i.seq),
-    [89, 90],
-    '只应重放 1197 真正遮蔽的两条 user 消息；数值区间会把 114/115/1185 一起重放',
+    [89],
+    '0.28.0：只重放 1197 遮蔽的**真实用户输入**；90 是 agent-instructions 注入行、114/115/1185 已被更早 marker 遮蔽',
   )
   const numericCandidates = events
     .filter(e => (e.type === 'user/message' || e.type === 'assistant/message') && e.seq >= 89 && e.seq <= 1191)
@@ -236,11 +236,11 @@ test('① 恢复候选 = marker 真正遮蔽的节点，不是数值区间（ab6
 test('① 恢复进度与恢复计划同源：pendingSeqs 与 planRestore 候选集一致', () => {
   const events = ab6fFixture()
   const prog = restoreProgress(events, 1197)
-  assert.deepEqual(prog.pendingSeqs, [89, 90], '进度条不得显示上百条待恢复（真实日志里就是 2 条）')
+  assert.deepEqual(prog.pendingSeqs, [89], '进度条不得显示上百条待恢复（真实日志里只有 1 条真实输入；注入行不算）')
   assert.equal(prog.complete, false)
   assert.deepEqual(prog.restoredSeqs, [])
 
-  events.push(notice(1210, 1197, [89, 90]))
+  events.push(notice(1210, 1197, [89]))
   const after = restoreProgress(events, 1197)
   assert.equal(after.complete, true, '全部候选已重放 → 标记不再活跃')
   assert.deepEqual(after.pendingSeqs, [])
@@ -258,8 +258,8 @@ test('① 索引版与直算版在真实拓扑上完全等价（含 pendingResto
       'turn seq ' + markerSeq,
     )
   }
-  assert.deepEqual(restoreProgress(events, 1197).pendingSeqs, [90], '只重放了 89 → 还剩注入行 90')
-  assert.deepEqual(pendingRestoreTurns(events, 1197), [{ turnSeq: 90, seqs: [90] }])
+  assert.deepEqual(restoreProgress(events, 1197).pendingSeqs, [], '只重放了 89 → 没有待恢复项（注入行 90 不是候选）')
+  assert.deepEqual(pendingRestoreTurns(events, 1197), [])
 })
 
 // ── ② 反向区间（startSeq > endSeq）是合法的节点序区间 ─────────────────────
@@ -295,10 +295,10 @@ test('② 反向区间按节点序遮蔽（afcc marker 718 replace(530,465)）',
   // 其中 204/465 是 tool/result（不可重放 → skipped），530/202 是可重放消息。
   assert.deepEqual(
     plan.replayable.map(i => i.seq),
-    [202, 530],
-    '两条 message 型节点按 seq 升序重放',
+    [202],
+    '0.28.0：只重放助手回复 202；530 是 compact-checkpoint（摘要，不是用户输入）',
   )
-  assert.equal(plan.skipped, 2, '遮蔽集里的 2 条 tool/result 计入 skipped')
+  assert.equal(plan.skipped, 3, '遮蔽集里的 2 条 tool/result + 1 条 checkpoint 计入 skipped')
 
   const numericRange = events.filter(e => (e.type === 'user/message' || e.type === 'assistant/message') && e.seq >= 465 && e.seq <= 465)
   assert.equal(numericRange.length, 0, '数值区间里确实没有任何消息（旧口径 →「区间无可重放」的假停用）')
@@ -307,11 +307,8 @@ test('② 反向区间按节点序遮蔽（afcc marker 718 replace(530,465)）',
 test('② 反向区间的候选必须升序（贴条逐行展示与按轮步进都假定升序）', () => {
   const events = afccFixture()
   const prog = restoreProgress(events, 718)
-  assert.deepEqual(prog.pendingSeqs, [202, 530], '节点序遮蔽集里 530 在前，候选必须按 seq 升序')
-  assert.deepEqual(pendingRestoreTurns(events, 718), [
-    { turnSeq: 202, seqs: [202] },
-    { turnSeq: 530, seqs: [530] },
-  ])
+  assert.deepEqual(prog.pendingSeqs, [202], '候选只含可重放消息（202）；checkpoint 530 被排除')
+  assert.deepEqual(pendingRestoreTurns(events, 718), [{ turnSeq: 202, seqs: [202] }])
 })
 
 test('② 候选顺序稳定升序（事件数组乱序也要归一化）', () => {
@@ -322,7 +319,7 @@ test('② 候选顺序稳定升序（事件数组乱序也要归一化）', () =
   // 打乱顺序（保持同一份事件，只改数组顺序）
   const perm = [4, 0, 5, 1, 6, 2, 3].map(i => shuffled[i])
   const prog = restoreProgress(perm, 718)
-  assert.deepEqual(prog.pendingSeqs, [202, 530], '乱序输入下的候选必须仍按 seq 升序')
+  assert.deepEqual(prog.pendingSeqs, [202], '乱序输入下的候选必须仍按 seq 升序（530 checkpoint 已排除）')
 })
 
 // ── ③ 节点 0 保护（system prompt）────────────────────────────────────────────
@@ -478,7 +475,7 @@ test('⑥ upToSeq 只重放到该 seq，后续候选仍保持遮蔽且不计 ski
   const step1 = planRestore(events, 1197, 89)
   assert.deepEqual(
     full.replayable.map(i => i.seq),
-    [89, 90],
+    [89],
   )
   assert.deepEqual(
     step1.replayable.map(i => i.seq),
@@ -490,8 +487,8 @@ test('⑥ upToSeq 只重放到该 seq，后续候选仍保持遮蔽且不计 ski
   const step2 = planRestore(events, 1197, 1200, [89])
   assert.deepEqual(
     step2.replayable.map(i => i.seq),
-    [90],
-    'excludeSeqs=已重放的 89 → 只补 90',
+    [],
+    'excludeSeqs=已重放的 89 → 没有剩余候选（注入行 90 不是重放对象）',
   )
 })
 

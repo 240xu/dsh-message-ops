@@ -50,10 +50,10 @@ const indexSrc = fs.readFileSync(path.join(ROOT, 'src', 'index.js'), 'utf8')
 function header() {
   return { type: 'session', version: 3, id: SID, createdAt: 1, cwd: '/tmp/x', delegationDepth: 0 }
 }
-function msg(type, seq, text, sourceKind) {
+function msg(type, seq, text, sourceKind, turn = 1) {
   const m = {
     type, seq, time: 1000 + seq, surfaceOp: 'append',
-    data: { turn: 1, step: 1, message: { role: type === 'user/message' ? 'user' : 'assistant', content: [{ type: 'text', text }] } },
+    data: { turn, step: 1, message: { role: type === 'user/message' ? 'user' : 'assistant', content: [{ type: 'text', text }] } },
   }
   if (sourceKind) m.data.source = { kind: sourceKind }
   return m
@@ -81,7 +81,7 @@ const baseEvents = [
   msg('user/message', 0, '真实问题：部署密钥是多少', 'user'),
   msg('assistant/message', 1, '回答：密钥是 ALPHA'),
   msg('user/message', 2, '<system-reminder> Updated instructions for the assistant', 'tool-jobs'),
-  msg('assistant/message', 3, '这是紧跟注入行之后的真实回复'),
+  msg('assistant/message', 3, '这是紧跟注入行之后的真实回复', undefined, 2),
   {
     type: 'system/message', seq: 4, time: 1100,
     surfaceOp: { op: 'replace', startSeq: 0, endSeq: 3 },
@@ -98,9 +98,11 @@ test('F7: 注入行（source.kind != user）不进 seqText —— 预览不再�
   const turns = (r.messages.find((m) => m.marker) || {}).pendingTurns || []
   assert.ok(turns.length > 0, '必须有待恢复轮')
   // pendingTurns 只产出 {upTo, count, preview}（无 turnSeq），按内容断言
+  // 0.28.0：注入行（seq2）不再是恢复候选，也不再有「注入行起一轮」的切分。
+  // 真实候选只有 [0,1]（turn 1）与 [3]（turn 2，注入行引导的轮）。
   assert.deepEqual(turns.map((t) => ({ upTo: t.upTo, count: t.count })),
-    [{ upTo: 1, count: 2 }, { upTo: 3, count: 2 }],
-    `轮切分应为 [0,1] 与 [2,3]，实际 ${JSON.stringify(turns)}`)
+    [{ upTo: 1, count: 2 }, { upTo: 3, count: 1 }],
+    `轮切分应为 [0,1] 与 [3]，实际 ${JSON.stringify(turns)}`)
   const previews = turns.map((t) => t.preview)
   assert.ok(!previews.some((p) => /system-reminder/i.test(p)),
     `预览不得含注入文案，实际：${JSON.stringify(previews)}`)
@@ -109,6 +111,29 @@ test('F7: 注入行（source.kind != user）不进 seqText —— 预览不再�
   // 轮二（起点 seq2 是注入行）→ 必须落到同轮的真实回复 seq3，而非 <system-reminder>
   assert.match(previews[1], /真实回复/,
     `轮二起点是注入行，预览应落到同轮真实内容，实际 "${previews[1]}"`)
+})
+
+test('F7 回归：回撤「一条用户消息 + 3 条注入行」→ dock 只有 1 个待恢复轮', async () => {
+  // 真机形态：回撤一条用户消息时，区间里通常还跟着 runtime-context / skill-catalog /
+  // time-context 等注入行。旧候选集把它们当消息，dock 展开框出现 4 行
+  // （#34 第二条 / #35 / #36 / #37），用户看到的是三条无意义垃圾行。
+  writeSession([
+    msg('user/message', 0, '第二条：帮我数一下 1 到 3', 'user'),
+    msg('user/message', 1, '<system-reminder> The following workspace instructions…', 'agent-instructions'),
+    msg('user/message', 2, '<system-reminder> A skill is a reusable set of task-specific instructions…', 'skill-catalog'),
+    msg('user/message', 3, 'Time sampled while preparing turn 1, step 1: …', 'time-context'),
+    {
+      type: 'system/message', seq: 4, time: 1100,
+      surfaceOp: { op: 'replace', startSeq: 0, endSeq: 3 },
+      sourceEventSeqs: [0, 1, 2, 3],
+      data: { turn: 1, step: 1, message: { role: 'system', content: [{ type: 'text', text: '[消息回滚] 到 seq 3' }] } },
+    },
+  ])
+  const r = await opsList(ctxFor(), SID)
+  const marker = r.messages.find((m) => m.marker)
+  assert.deepEqual(marker.pendingTurns, [
+    { upTo: 0, count: 1, preview: '第二条：帮我数一下 1 到 3' },
+  ], `只应有 1 个待恢复轮，实际 ${JSON.stringify(marker.pendingTurns)}`)
 })
 
 test('F7: 全注入轮（seqs 里没有真实内容）→ 诚实回退 #seq，不编造文案', async () => {
@@ -124,9 +149,11 @@ test('F7: 全注入轮（seqs 里没有真实内容）→ 诚实回退 #seq，�
     },
   ])
   const r = await opsList(ctxFor(), SID)
-  const turns = (r.messages.find((m) => m.marker) || {}).pendingTurns || []
-  assert.equal(turns.length, 1, `应只有 1 个待恢复轮，实际 ${turns.length}`)
-  assert.equal(turns[0].preview, '#2', `全注入轮应回退 #seq，实际 "${turns[0].preview}"`)
+  const marker = r.messages.find((m) => m.marker) || {}
+  // 0.28.0：区间里只有注入行 → 没有可恢复内容，dock 不再编造「#2」这种行；
+  // 标记按「0 条可重放」走停用语义（restoreProgress 直接 complete）。
+  assert.deepEqual(marker.pendingTurns || [], [], `全注入区间不得产出待恢复轮，实际 ${JSON.stringify(marker.pendingTurns)}`)
+  assert.equal(marker.restoreComplete, true, '无候选的标记视为已完成（停止常驻）')
 })
 
 test('F7: 无 marker 的会话 → pendingTurns 空（seqText 短路，preview reduce 不执行）', async () => {

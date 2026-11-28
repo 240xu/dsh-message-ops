@@ -199,7 +199,9 @@ test('1a 形状：三连 [150,700,1600] 彻底消失，且不再有「按 delay 
   assert.doesNotMatch(src, /\[150, 700, 1600\]/, '三连字面量必须消失（注释里也别留，防止照抄回去）')
   assert.doesNotMatch(src, /for \(const delay of \[/, '不许再用 delay 数组批量排刷新')
   const sites = [...src.matchAll(/if \(__refreshSurface\) __refreshSurface\(/g)]
-  assert.ok(sites.length >= 3, `三处兜底刷新调用必须保留（restoreRow/runUserRevert/afterWrite），实际 ${sites.length} 处`)
+  // 0.28.0：runUserRevert 的收尾并入 afterWrite —— 调用点从 3 处收敛为 2 处
+  // （afterWrite 与 restoreRow），语义不变：写操作后仍有兜底重算隐藏。
+  assert.ok(sites.length >= 2, `兜底刷新调用必须保留（restoreRow / afterWrite），实际 ${sites.length} 处`)
 })
 
 test('1b 形状：__refreshSurface 尾随防抖 = 300ms，且仍是「真网络 + 重算隐藏」', () => {
@@ -302,12 +304,12 @@ test('1d 真执行：尾随刷新跨会话必须丢弃（不把旧会话 idx 刷
 // ═══════════════════════════════════════════════════════════════════════════
 // 2 · ensureAssign 之后不再重复 fetchRows（只改 runUserRevert）
 // ═══════════════════════════════════════════════════════════════════════════
-test('2a 形状：runUserRevert 复用 ensureAssign 的返回值，不再 .then(() => fetchRows(sid))', () => {
+test('2a 形状：runUserRevert 复用 ensureAssign 的返回值，不再 .then(() => fetchRows(rawSid))', () => {
   const body = blockAt(src, 'var runUserRevert = (btn, block) =>')
   assert.ok(body, '找不到 runUserRevert')
-  assert.doesNotMatch(body, /\.then\(\(\) => fetchRows\(sid\)\)/, '重复的第二次 fetchRows 必须删掉')
-  assert.match(body, /\.then\(cache => cache \|\| fetchRows\(sid\)\)/, '必须复用 ensureAssign 返回的 cache（仅 null 时补一次）')
-  assert.match(body, /\.then\(\(\) => ensureAssign\(sid\)\)/, 'ensureAssign 仍是点击时的同步配对入口')
+  assert.doesNotMatch(body, /\.then\(\(\) => fetchRows\(rawSid\)\)/, '重复的第二次 fetchRows 必须删掉')
+  assert.match(body, /\.then\(cache => cache \|\| fetchRows\(rawSid\)\)/, '必须复用 ensureAssign 返回的 cache（仅 null 时补一次）')
+  assert.match(body, /\.then\(\(\) => ensureAssign\(rawSid\)\)/, 'ensureAssign 仍是点击时的同步配对入口')
 })
 
 test('2b 真执行：ensureAssign 命中数据时，一次点击 0 次额外 fetchRows', async () => {
@@ -320,7 +322,7 @@ test('2b 真执行：ensureAssign 命中数据时，一次点击 0 次额外 fet
   let ensureCalls = 0
   let fetchRowsCalls = 0
   // eslint-disable-next-line no-new-func
-  const run = new Function('ensureAssign', 'fetchRows', 'sid', 'return ' + chainSrc)
+  const run = new Function('ensureAssign', 'fetchRows', 'rawSid', 'return ' + chainSrc)
   const cache = await run(
     () => {
       ensureCalls += 1
@@ -345,7 +347,7 @@ test('2c 真执行：ensureAssign 拿不到数据（null）时才补一次 fetch
   const chainSrc = body.slice(chainStart, chainEnd)
   let fetchRowsCalls = 0
   // eslint-disable-next-line no-new-func
-  const run = new Function('ensureAssign', 'fetchRows', 'sid', 'return ' + chainSrc)
+  const run = new Function('ensureAssign', 'fetchRows', 'rawSid', 'return ' + chainSrc)
   const cache = await run(
     () => Promise.resolve(null),
     () => {

@@ -133,7 +133,7 @@ test('① 注入行重放保留原 source kind（不得伪装成用户发言）'
   assert.equal(data.source.form, 'snapshot', '原 source 的其它字段一并保留')
 })
 
-test('① planRestore 必须把 user 消息的 source 带进重放项', () => {
+test('① planRestore 把真实用户输入的 source 带进重放项；注入行不再是候选', () => {
   const events = [
     ev(0, 'turn/start', { turn: 1 }),
     ev(1, 'step/start', { turn: 1, step: 1 }),
@@ -152,8 +152,11 @@ test('① planRestore 必须把 user 消息的 source 带进重放项', () => {
   const m = appendMarker(events, 2, 2, 4, [2, 3, 4])
   const plan = planRestore(events, m, undefined, null)
   const bySeq = new Map(plan.replayable.map(i => [i.seq, i]))
-  assert.equal(bySeq.get(2).source.kind, 'user')
-  assert.equal(bySeq.get(3).source.kind, 'time-context', '候选集含注入行时，source 必须随项下发')
+  assert.equal(bySeq.get(2).source.kind, 'user', '真实用户输入的 source 必须随项下发')
+  // 0.28.0：注入行不是对话内容（宿主下一轮会重新注入），不得进重放计划 ——
+  // 否则 dock 会为它生成「#35」这类无意义行，恢复还会把 system-reminder 再发一遍。
+  assert.equal(bySeq.has(3), false, '注入行（time-context）不得进入重放计划')
+  assert.equal(plan.skipped, 1, '被排除的注入行计入 skipped')
 })
 
 test('① 重放副本不得把 marker 误判成「已提交」（否则 dock 一恢复就消失）', () => {
@@ -195,6 +198,44 @@ test('① listMessages 暴露 replayed 标记（客户端/服务端同判）', (
   assert.equal(msgs.find(m => m.seq === 9).replayed, true)
   assert.equal(msgs.find(m => m.seq === 9).replayedFrom, 3)
   assert.equal(msgs.find(m => m.seq === 3).replayed, false)
+})
+
+test('② 折叠态预览取第一条待恢复轮的纯内容（不带 (+n) 计数）', () => {
+  const previewOf = extractClientFn('dockPreviewOf')
+  assert.equal(previewOf([{ preview: '第一条：你好', snippet: '第一条：你好 (+1)' }]), '第一条：你好')
+  assert.equal(previewOf([{ snippet: 'seq 12..19' }]), 'seq 12..19', '整段行没有 preview 字段时退回 snippet')
+  assert.equal(previewOf([]), '')
+})
+
+test('② dock 行文案：预览就是序号时不重复拼（#35 · #35）', () => {
+  const text = extractClientFn('dockRowText', ['dockRowLabel'])
+  assert.equal(text({ seq: 44, upTo: 13, snippet: '第二条：帮我数一下' }), '#13 · 第二条：帮我数一下')
+  assert.equal(text({ seq: 44, upTo: 13, snippet: '#13' }), '#13', '同值只显示一次')
+  assert.equal(text({ seq: 44, upTo: 35, snippet: '#35' }), '#35', '旧实现会拼接成「#35 · #35」')
+  assert.equal(text({ seq: 44, upTo: 13, snippet: '' }), '#13')
+})
+
+test('③ 生产链路：/messages 行表必须带 sourceKind，/undo 才选得到目标（0.27 的假绿）', () => {
+  // 0.27 的 pickRevertTarget 要求 row.sourceKind === 'user'，但 fetchRows 的行表
+  // 当时**没有这个字段** —— 生产里 /undo 永远选不到目标，而单元测试用手造行是绿的。
+  const rowsOf = extractClientFn('revertRowsOf')
+  const pick = extractClientFn('pickRevertTarget', ['isRevertTarget'])
+  const payload = {
+    messages: [
+      { seq: 6, role: 'user', sourceKind: 'user', snippet: '第一问', fullText: '第一问', visible: true },
+      { seq: 7, role: 'assistant', sourceKind: null, snippet: '第一答', visible: true },
+      { seq: 9, role: 'user', sourceKind: 'tool-jobs', snippet: '<system-reminder> injected', fullText: 'x', visible: true },
+      { seq: 12, role: 'user', sourceKind: 'user', snippet: '第二问', fullText: '第二问', visible: true },
+      { seq: 13, role: 'user', sourceKind: 'time-context', snippet: 'Time sampled', fullText: 'y', visible: true },
+      { seq: 20, role: 'user', sourceKind: 'user', snippet: '已遮蔽', fullText: 'z', visible: false, shadowed: true },
+    ],
+  }
+  const rows = rowsOf(payload)
+  // 行表保留真实用户输入（含已遮蔽的行：配对与回填仍需要它），注入行/助手行剔除。
+  assert.deepEqual(rows.map(r => r.seq), [6, 12, 20], '注入行 / 助手行剔除；遮蔽行保留给配对与回填')
+  assert.equal(rows[0].sourceKind, 'user', '行表必须带 sourceKind（否则 pickRevertTarget 永不命中）')
+  assert.equal(rows[0].fullText, '第一问', '回填仍要全文')
+  assert.equal(pick(rows).seq, 12, '/undo 必须选到最后一条可见真实用户输入')
 })
 
 // ── ② dock 行标签 ─────────────────────────────────────────────────────────

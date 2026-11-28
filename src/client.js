@@ -2755,6 +2755,41 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * `/messages` 响应 → 回撤目标 / 回填用的行表。
+     *
+     * 0.28.0：判据以服务端 `sourceKind` 为准（`kind !== 'user'` 一律不是"我发的消息"）。
+     * 旧实现只靠一条文本正则挡注入行，覆盖不到的形态会漏进来；更糟的是行表里
+     * **根本没有 sourceKind 字段**，而 0.27 的 `pickRevertTarget` 要求它等于 'user'
+     * —— 于是 /undo 在生产里永远选不到目标（单元测试用的是手造行，假绿）。
+     *
+     * @param {object} payload GET /api/message-ops/messages 的响应
+     * @returns {Array<object>} 按 seq 升序的用户消息行（含 sourceKind / fullText）
+     */
+    function revertRowsOf(payload) {
+      const norm = x => String(x || '').replace(/\s+/g, '')
+      // 兜底正则只服务「没有 sourceKind 的旧载荷」；有字段就按字段判。
+      const injected = raw =>
+        /^<system-reminder|current\s+runtime\s+context|^<system-Reminder|^background job\s+[\w-]+|^Background subagent\s+[0-9a-f]{8}-|^Agent\s+[0-9a-f]{8}-|^\[model changed:/i.test(
+          String(raw || ''),
+        )
+      return ((payload && payload.messages) || [])
+        .filter(m => m && m.role === 'user')
+        .map(m => ({
+          seq: m.seq,
+          role: 'user',
+          sourceKind: m.sourceKind == null ? null : String(m.sourceKind),
+          sn: norm(m.snippet),
+          raw: String(m.snippet == null ? '' : m.snippet),
+          fullText: m.fullText ?? null,
+          visible: m.visible !== false,
+          shadowed: m.shadowed === true,
+          turnStartSeq: m.turnStartSeq ?? null,
+        }))
+        .filter(r => r.sn && (r.sourceKind === null ? !injected(r.raw) : r.sourceKind === 'user'))
+        .sort((a, b) => a.seq - b.seq)
+    }
+
     /** 从尾往头找最后一条可回撤的用户消息；没有返回 null。 */
     function pickRevertTarget(rows) {
       if (!Array.isArray(rows)) return null
@@ -2766,6 +2801,30 @@ window.__ModuleLoader__.load({
     function dockRowLabel(row) {
       const at = row && row.upTo != null ? row.upTo : row && row.seq
       return '#' + at
+    }
+
+    /**
+     * 折叠态预览：第一条待恢复轮的**纯内容**（不带行内的「(+n)」计数后缀）。
+     * @param {Array<{preview?:string,snippet?:string}>} rows dockRows
+     * @returns {string} 预览文本
+     */
+    function dockPreviewOf(rows) {
+      if (!Array.isArray(rows) || rows.length === 0) return ''
+      const first = rows[0]
+      return (first && (first.preview || first.snippet)) || ''
+    }
+
+    /**
+     * dock 行文案：`#13 · 第二条…`。
+     *
+     * 无文本可预览时服务端给的是 `'#' + turnSeq` —— 旧实现再拼一次前缀，出现
+     * 「#35 · #35」这种既重复又无信息的行（真机实测）。同值只显示一次。
+     */
+    function dockRowText(row) {
+      const label = dockRowLabel(row)
+      const snippet = row && row.snippet ? String(row.snippet) : ''
+      if (snippet === '' || snippet === label) return label
+      return label + ' · ' + snippet
     }
 
     function activeMarkers(msgs) {
@@ -3039,16 +3098,9 @@ window.__ModuleLoader__.load({
           .finally(() => setRestoring(null))
       }
 
-      const headerKbd = e => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          setOpen(v => !v)
-        }
-      }
       // 0.5.2（P2）：标题报「被遮蔽消息数」而非标记数——一个 revert 可遮蔽数百条，
       // 用标记数会严重低报（0.4.2 文案引入的错口径）；无 range 数据时回退标记数
       const label = t('dock.title', { n: String(shadowCount || markers.length) })
-      const preview = markers[0] && markers[0].snippet ? markers[0].snippet : ''
 
       // 0.8.0：行 = 待恢复"轮"（对齐 opencode 按轮步进）；无可重放轮的标记
       // 保留旧式整段行（空区间 → 停用 notice 路径）。restoring 键区分同标记多轮。
@@ -3057,7 +3109,7 @@ window.__ModuleLoader__.load({
         React.createElement(
           'div',
           { key: rowKey(row), className: 'mopsRdRow' },
-          React.createElement('span', { className: 'mopsRdRowText' }, dockRowLabel(row) + ' · ' + (row.snippet || '')),
+          React.createElement('span', { className: 'mopsRdRowText' }, dockRowText(row)),
           React.createElement(
             'button',
             {
@@ -3087,19 +3139,23 @@ window.__ModuleLoader__.load({
         // 区间退化成单点且恰好是另一条 marker 时，这条 marker 是**冗余生成**的，
         // 直接标出来，别让用户以为它是一轮真实对话。
         const span = rng ? (rng.endSeq > rng.startSeq ? 'seq ' + rng.startSeq + '..' + rng.endSeq : '#' + rng.startSeq) : ''
-        const rangeSnippet = mk.previewFirst || span
+        const rangeSnippet = span
         if (Array.isArray(mk.pendingTurns) && mk.pendingTurns.length > 0) {
           for (const t of mk.pendingTurns) {
             dockRows.push({
               seq: mk.seq,
               upTo: t.upTo,
+              preview: t.preview,
               snippet: t.preview + (t.count > 1 ? ' (+' + (t.count - 1) + ')' : ''),
             })
           }
         } else if (rng) {
-          dockRows.push({ seq: mk.seq, snippet: rangeSnippet, markerRange: rng })
+          dockRows.push({ seq: mk.seq, preview: rangeSnippet, snippet: rangeSnippet })
         }
       }
+
+      // 折叠态预览 = 第一条待恢复轮的内容（不是 marker 自己的「[消息回滚] …seq N」notice）。
+      const preview = dockPreviewOf(dockRows)
 
       const chevron = React.createElement(
         'button',
@@ -3139,10 +3195,10 @@ window.__ModuleLoader__.load({
           'div',
           {
             className: 'mopsRdHead',
-            role: 'button',
-            tabIndex: 0,
+            // 交互控件是右侧的 chevron（aria-expanded）；头部只做鼠标点击区。
+            // 旧实现把头部也设成 role=button，里面再嵌一个 <button> —— 嵌套交互元素，
+            // 读屏器会把它念成两个按钮。
             onClick: () => setOpen(v => !v),
-            onKeyDown: headerKbd,
           },
           React.createElement(
             'span',
@@ -3192,7 +3248,6 @@ window.__ModuleLoader__.load({
       window.__MOPS_USER_REVERT_INSTALLED = true
       var rowsCache = { sid: null, rows: null, at: 0, running: false }
       __peekRowsCache = () => rowsCache
-      var norm = x => String(x || '').replace(/\s+/g, '')
 
       var fetchRows = sidIn => {
         // 0.9.7：统一按**裸 uuid** 作缓存键。调用方有的传 `session-xxx`（scan /
@@ -3202,31 +3257,8 @@ window.__ModuleLoader__.load({
         if (rowsCache.sid === sid && rowsCache.rows && Date.now() - rowsCache.at < 8000) return Promise.resolve(rowsCache)
         return fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sid))
           .then(d => {
-            // 宿主会把 <system-reminder> / runtime context 等也记为 role=user 的行，
-            // DOM 里并不渲染成"我的消息"块 —— 必须滤掉，否则按序配对会错位（0.7.0 根因）。
-            // 注意：对话框的「可回滚目标」列表仍应过滤 visible（那是另一套语义）。
-            // 稳妥做法本该在服务端打 injected 标志，先在客户端补齐正则。
-            // 判据一律用**原始 snippet**（norm() 删掉全部空白，正则必然失配）。
-            // 0.9.0 / 0.9.6 两轮事故复盘 + 120 份日志普查样本见 README「历史事故记录」#3。
-            // 关键约束：id 后必须跟得上具体形态（[\w-]+ / [0-9a-f]{8}-），
-            // 否则 `Background job 是我自己的问题` 这种真人输入会被误杀
-            // （曾用 ^background job\b，测试当场抓到这个误杀）。
-            // 样本里没出现过的模式（已停止 / User feedback:）一律**不加** —— 没证据就不猜。
-            const injected = raw =>
-              /^<system-reminder|current\s+runtime\s+context|^<system-Reminder|^background job\s+[\w-]+|^Background subagent\s+[0-9a-f]{8}-|^Agent\s+[0-9a-f]{8}-|^\[model changed:/i.test(
-                String(raw || ''),
-              )
-            const rows = ((d && d.messages) || [])
-              .filter(m => m && m.role === 'user')
-              .map(m => ({
-                seq: m.seq,
-                sn: norm(m.snippet),
-                raw: String(m.snippet == null ? '' : m.snippet),
-                fullText: m.fullText ?? null,
-                visible: m.visible !== false,
-                turnStartSeq: m.turnStartSeq ?? null,
-              }))
-              .filter(r => r.sn && !injected(r.raw))
+            // 行表判据单点在 revertRowsOf（0.28.0 起以 sourceKind 为准，正则只兜旧载荷）。
+            const rows = revertRowsOf(d)
             // 0.9.1：同时产出 node-key 查表索引（隐藏 transcript 用）
             const idx = buildIndex(d)
             // 0.25.0：把服务端 isRunning 一起缓存 —— 注入器是纯 DOM 闭包，拿不到
@@ -3542,17 +3574,17 @@ window.__ModuleLoader__.load({
       // 0.7.0：点击时先**同步完成**配对（打标是异步 fetch 的结果，
       // 早先点在未打标的按钮上会静默失败 = 用户反馈的"点了没用"）。
       var runUserRevert = (btn, block) => {
-        const sid = __currentSessionId
-        if (!sid) return
+        const rawSid = __currentSessionId
+        if (!rawSid) return
         btn.disabled = true
         // 0.25.0（手感）：ensureAssign 内部第一件事就是 fetchRows，并把同一个
-        // cache 返回出来 —— 旧实现在它后面再 fetchRows(sid) 一次是纯重复
+        // cache 返回出来 —— 旧实现在它后面再 fetchRows(rawSid) 一次是纯重复
         // （命中 8s 缓存只是空转，未命中时平白多打一次 GET /messages）。
         // 复用返回值即可；只有 ensureAssign 彻底拿不到数据（网络失败 → null）
         // 时才补一次，避免「一次抖动就让这次点击变成点了没用」。
         Promise.resolve()
-          .then(() => ensureAssign(sid))
-          .then(cache => cache || fetchRows(sid))
+          .then(() => ensureAssign(rawSid))
+          .then(cache => cache || fetchRows(rawSid))
           .then(cache => {
             const rows = cache && cache.rows
             // 0.9.1：seq 来自 node-key 精确查表，**不再**做文本前缀匹配验证
@@ -3560,7 +3592,7 @@ window.__ModuleLoader__.load({
             const seq = Number(block.getAttribute('data-mops-seq'))
             const row = rows && rows.find(r => r.seq === seq)
             if (!row) {
-              ensureAssign(sid)
+              ensureAssign(rawSid)
               notifyDone(__t('errorPrefix') + __t('slot.revertUnmatched'), 'error')
               return
             }
@@ -3570,7 +3602,7 @@ window.__ModuleLoader__.load({
                 fetch('/api/message-ops/revert', {
                   method: 'POST',
                   headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({ sessionId: sid, seq: row.seq }),
+                  body: JSON.stringify({ sessionId: rawSid, seq: row.seq }),
                 }),
               )
               .then(async res => {
@@ -3582,17 +3614,10 @@ window.__ModuleLoader__.load({
                 // 0.17.0（冲突 C2）：按钮路径原先漏了「立刻标遮蔽」，
                 // 导致刷新窗口内重复点击会拿已遮蔽的 seq 去 POST → 409。
                 markRowsShadowedFrom(row.seq)
-                const filled = refillComposer(sid, row.seq)
-                if (filled) notifyDone(__t('done.revert'))
-                else notifyDone(__t('done.revertNoRefill'), 'warn')
-                emitChanged()
-                // 0.26.0：统一走 safeOpenSession（失败 warn，不静默吞）
-                safeOpenSession(sid, 'user-revert')
-                // 0.9.1：视图重建后重新拉权威可见性并隐藏被遮蔽的行。
-                // openSession 会重挂 DOM，旧节点上的 hidden 属性随之失效，必须重刷。
-                // 0.25.0（手感）：三连 [150,700,1600] → 立即一次（自带 300ms 尾随防抖）。
-                if (rowsCache) rowsCache.at = 0
-                if (__refreshSurface) __refreshSurface(sid)
+                // 收尾单点在 afterWrite（emitChanged / safeOpenSession / 重算隐藏）。
+                // 0.23.0：回填失败要让用户知道（旧实现报「已回滚」却给出空输入框）。
+                const filled = refillComposer(rawSid, row.seq)
+                afterWrite(rawSid, filled ? __t('done.revert') : __t('done.revertNoRefill'), filled ? undefined : 'warn')
               })
               .catch(reason => {
                 notifyDone(errText(reason, __t('errorPrefix')), 'error')
@@ -4146,8 +4171,8 @@ window.__ModuleLoader__.load({
      * 本文件其它调用点（对话框 :403、:684、:858、:1229）传的都是带前缀的，
      * 只有 /undo /redo 因为先 `bareSessionId` 而传错。
      */
-    var afterWrite = (rawSid, okMsg) => {
-      notifyDone(okMsg)
+    var afterWrite = (rawSid, okMsg, level) => {
+      notifyDone(okMsg, level)
       // emitChanged = 作废消息读缓存 + 清 rowsCache TTL + 广播 CHANGED
       // （dock 重拉 / 已打标 seq 摘牌），一次写只做一次。
       emitChanged()
@@ -4274,8 +4299,9 @@ window.__ModuleLoader__.load({
           // 0.11.3：立刻把本行标成已遮蔽，否则 afterWrite 的异步刷新窗里
           // 再点一次 /undo 仍会选中同一个 seq → 409。
           markRowsShadowedFrom(target.seq)
-          refillComposer(rawSid, target.seq) // 先回填，再重建视图（与对话框一致）
-          afterWrite(rawSid, __t('undo.done.undo'))
+          // 与按钮路径同一收尾：先回填再重建视图；回填失败必须说出来（旧实现静默）。
+          const filled = refillComposer(rawSid, target.seq)
+          afterWrite(rawSid, filled ? __t('undo.done.undo') : __t('done.revertNoRefill'), filled ? undefined : 'warn')
         })
         .catch(reason => notifyDone(errText(reason, __t('errorPrefix')), 'error'))
       return true
@@ -4500,7 +4526,10 @@ window.__ModuleLoader__.load({
         isActiveMarker,
         isRevertTarget,
         pickRevertTarget,
+        revertRowsOf,
         dockRowLabel,
+        dockRowText,
+        dockPreviewOf,
         activeMarkers,
       },
     }
