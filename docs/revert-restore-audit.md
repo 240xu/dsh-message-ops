@@ -178,4 +178,18 @@
 | --- | --- |
 | ops-write M3 | live 也由语义脚本驱动；`applyScriptLive` 窗口开合单点、失败先闭合 |
 | parity | `test/ops-write-parity.test.js`：commit/restore/discard 两条物化路径逐事件等价 |
-| 剩余 | performWrite 统一错误/投影；eventSeqs live/disk 口径；`applyRestore` 收编 |
+| 剩余 | performWrite 统一错误/投影；旧 `applyRestore` 收编（仅测试面）；写路径合并 derived 缓存 |
+
+### 11.4 真机冒烟（0.34.3，ui-live2）
+
+| 项 | 结果 |
+| --- | --- |
+| 单条回撤 | PASS：200、composer 回填、19 行 hidden、贴条 4 轮/10 条 |
+| 多 assistant 恢复 | PASS：replayed 4、`8:1/8:2/8:3` 三条分别显示 |
+| 部分恢复 | PASS：逐轮 replayed 2，pending 3→2→1→0，无 409 |
+| 面板删除单条 | PASS：200、列表 25→14、shadowed 10→11 |
+| 就地编辑 | PASS：失败保留文本；成功回撤并提交新消息 |
+| console/日志 | PASS：0 exception/warning/NETFAIL，无重复 system 气泡 |
+| 宿主校验 | PASS：gate exit 0（events=120，turn 15/15、step 20/20 闭合） |
+
+证据：`/tmp/mops-live2/REPORT.md`、`shots/`、`session-final.zstd`。
