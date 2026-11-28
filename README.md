@@ -1970,3 +1970,11 @@ use(Callback|Effect|Ref|State|Memo|LayoutEffect)」——这类错误以后在 `
   seq/time 由引擎分配、replace 仍走 `applySurfaceReplace` 的拼写探测；窗口开合
   「要么没开、要么恰好闭合一次」，失败时内部先闭合再抛出。
 - 新增 live/disk 逐事件 parity 测试（commit / 恢复多助手 / discard）。
+
+### 0.35.0 · live 会话内存派生（写后首屏不再重读全量日志）
+
+- 新增 `deriveFromEvents` / `deriveFromLive`：`/messages`、`/search`、`/text` 在会话
+  仍在宿主内存时直接用 `session.log` 派生（WeakMap 按事件数组 + 长度失效），
+  写路径落盘后的首屏不再对 131MB 日志做全量解压+解析。
+- 基准（100k 事件 / 4.2MB，冷进程）：disk 770ms → live 286ms；收益随单事件体积增长。
+- 磁盘文件损坏时 live 路径仍可服务（新增测试锁定「不读盘」）；无 sessions 服务时退回文件缓存。

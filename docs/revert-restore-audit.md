@@ -193,3 +193,11 @@
 | 宿主校验 | PASS：gate exit 0（events=120，turn 15/15、step 20/20 闭合） |
 
 证据：`/tmp/mops-live2/REPORT.md`、`shots/`、`session-final.zstd`。
+
+### 11.5 0.35.0
+
+| 项 | 内容 |
+| --- | --- |
+| live 派生 | `derivedAndLive`：live 有事件时用内存派生，否则退回文件缓存；WeakMap 按数组+长度失效 |
+| 基准 | 100k 事件 / 4.2MB：disk 770ms → live 286ms（冷进程首调）；131MB 日志避免全量解码 |
+| 测试 | 磁盘写坏仍能 /messages /search /text；append 自动刷新；无 sessions 退回文件路径 |
