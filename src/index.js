@@ -993,7 +993,12 @@ async function opsList(targetCtx, sessionId, opts = {}) {
 // 现在只有 0.37MB/条的 messageTexts）。
 
 /** derived 的 messages → 可搜索语料（文本优先取 messageTexts，缺失退回 snippet）。 */
+// 0.33.12（perf-audit #5）：语料只依赖 derived（shadowed 是该文件的纯派生），
+// 缓存到 WeakMap 后 /search 不再每次重建 + 逐行 toLowerCase（45k 行 140ms → ~10ms）。
+const searchCorpusCache = new WeakMap()
 function searchCorpusOf(derived) {
+  const cached = searchCorpusCache.get(derived)
+  if (cached) return cached
   const texts = derivedTexts.get(derived) || new Map()
   const { messages, shadowed } = derived
   const corpus = []
@@ -1006,8 +1011,10 @@ function searchCorpusOf(derived) {
       marker: m.marker === true,
       shadowed: shadowed.has(m.seq),
       text,
+      lower: text.toLowerCase(),
     })
   }
+  searchCorpusCache.set(derived, corpus)
   return corpus
 }
 
@@ -1038,7 +1045,7 @@ async function opsSearch(targetCtx, sessionId, query, opts = {}) {
   let total = 0
   for (const row of corpus) {
     if (role && row.role !== role) continue
-    if (!row.text.toLowerCase().includes(needle)) continue
+    if (!row.lower.includes(needle)) continue
     total++
     if (results.length >= limit) continue
     results.push({

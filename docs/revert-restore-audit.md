@@ -139,8 +139,23 @@
 | 面板串会话 | **缺陷（已修）** | 面板不随会话切换关闭，可对旧会话执行写；dock 广播 session-changed |
 | 贴条标题口径 | **债务（已修）** | 遮蔽数不随恢复减少；有 pending 时改为「N 轮待恢复（共 M 条）」 |
 | tabs APG | **债务（已修）** | 补 aria-controls/tabpanel/roving/方向键 |
-| 删除会话侧栏残留 | **缺口（宿主约束）** | 宿主内存 session list 无公开失效 seam（单独立项调研） |
+| 删除会话侧栏残留 | **缺陷（已修）** | 宿主无 delete API；改走 `workspaceRegistry.archiveSession()`（侧栏隐藏/视图关闭/刷新不反弹），live 会话只 archive 不搬文件 |
 | 跨进程写互斥 | **已知限制** | 插件不参与宿主 flock；单宿主假设，文档化 |
+| agents 服务不可见 | **已知限制** | 本机 profile 拿不到 agents（实测），游标对齐只能告警；已回退 fail-open |
 | 性能：marker O(n²) / 面板滚动 | **债务** | `events.find`×marker、面板每帧全量 filter+sort；已在性能报告量化，排后续 |
 
 测试基线：539 / 535 pass / 4 skip / 0 fail（新增五组真执行回归）。
+
+### 11.1 第二轮后续（0.33.4 → 0.33.12）
+
+| 版本 | 内容 |
+| --- | --- |
+| 0.33.4 | marker O(n²) 查表 → restoreIndex.bySeq；头帧只读 64KB；LRU 16→48；面板 memo+rAF |
+| 0.33.5 | 符号链接会话目录/日志拒绝；diskAppend O_NOFOLLOW（agents 闸后被证明误判，0.33.10 回退） |
+| 0.33.6 | host-gate.test.js 用安装版宿主校验器承接官方闸契约 |
+| 0.33.7 | GET 去副作用；trash manifest 只认本会话投影键 |
+| 0.33.8 | 真机 P0：useMemo 未解构 / ref TDZ（客户端 hooks 结构锁） |
+| 0.33.9 | 真机 P0：OpsPanel 条件 return 后 hook（React #310） |
+| 0.33.10 | agents 缺失回退 fail-open（本机 profile 恒缺失，硬拒绝堵死写路径） |
+| 0.33.11 | 删除会话改 archive-first；live 会话延迟搬移；purge 仍 live → 409 |
+| 0.33.12 | /search 语料缓存 + 预存小写；focusComposer 限定当前会话容器 |

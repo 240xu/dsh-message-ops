@@ -2962,7 +2962,14 @@ window.__ModuleLoader__.load({
     /** 把焦点送回输入框：回撤/发送后那一行会被重建，焦点本来会掉到 body。 */
     function focusComposer() {
       try {
-        const ed = document.querySelector('[contenteditable="true"]')
+        // 0.33.12：只在**当前会话**的容器里找编辑器。全文档第一个
+        // [contenteditable=true] 可能是隐藏的旧会话/别的编辑器。
+        const sid = typeof __currentSessionId === 'string' ? __currentSessionId : ''
+        const scope =
+          (sid && document.querySelector('[data-session-id="' + sid.replace(/"/g, '') + '"]')) ||
+          document.querySelector('[data-chat-flow]') ||
+          document
+        const ed = scope.querySelector('[contenteditable="true"]')
         if (ed && typeof ed.focus === 'function') ed.focus()
       } catch (e) {
         /* 焦点失败不影响主流程 */
