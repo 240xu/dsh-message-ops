@@ -1364,7 +1364,9 @@ export function buildRestoreNoticeEvent({ seq, time, turnStep, text, restoreSeq,
           : { id: randomUUID(), role: 'system', source: messageSource('system', version), content: [{ type: 'text', text }] },
       ...(version === 4 ? { text, opsMarker: 'message-ops/v1' } : {}),
       restoresSeq: restoreSeq,
-      ...(restored.length > 0 ? { restoredSourceSeqs: restored } : {}),
+      // 0.35.2：非 discard 时即使为空也要写 []。restoreProgress 把「字段缺失」
+      // 判成 legacy（complete=true）→ 一次空重放通知会让 marker 永久 409。
+      ...(discard ? {} : { restoredSourceSeqs: restored }),
       ...(discard ? { discarded: true } : {}),
     },
     surfaceOp: 'append',

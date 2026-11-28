@@ -180,6 +180,9 @@ export function applyScriptLive(session, script, state = {}) {
   if (!Array.isArray(state.emitted)) state.emitted = []
   if (typeof state.windowOpened !== 'boolean') state.windowOpened = false
   if (typeof state.closed !== 'boolean') state.closed = false
+  // 0.35.2（BUG-1/2）：记录**实际打开**的 step；失败时只能按它闭合。
+  // null = 没有打开的 step（preamble 未执行 / step/start 抛错 / advance 的 step/end 已写）。
+  if (!('stepOpened' in state)) state.stepOpened = null
   const emit = (kind, data, opts) => {
     const event = session.append(kind, data, opts)
     if (event) state.emitted.push(event)
@@ -188,8 +191,15 @@ export function applyScriptLive(session, script, state = {}) {
   const closeWindow = () => {
     if (state.closed) return
     state.closed = true
-    const endStep = script.kind === 'restore' ? script.finalStep : script.win.step
-    for (const post of noticeWindowPostamble({ ...script.win, step: endStep })) {
+    // BUG-2：turn/start 都没写成功时绝不能闭合（否则落出无窗口的 step/end、turn/end）。
+    if (!state.windowOpened) return
+    // BUG-1：只能用**实际打开的** step 闭合。写死 script.finalStep 会在
+    // 「notice/replay 抛错、advance 只走到一半」时落成 step/end@2 而日志只开到
+    // step 1，宿主判 `step/end does not match an open turn and step`（整份会话不可加载）。
+    const step = typeof state.stepOpened === 'number' ? state.stepOpened : null
+    const postamble = noticeWindowPostamble({ ...script.win, ...(step == null ? {} : { step }) })
+    for (const post of postamble) {
+      if (step == null && post.kind === 'step/end') continue
       try {
         emit(post.kind, post.data)
       } catch {
@@ -201,6 +211,7 @@ export function applyScriptLive(session, script, state = {}) {
     for (const pre of noticeWindowPreamble(script.win)) {
       emit(pre.kind, pre.data)
       if (pre.kind === 'turn/start') state.windowOpened = true
+      else if (pre.kind === 'step/start') state.stepOpened = pre.data && pre.data.step
     }
     for (const step of script.steps) {
       switch (step.form) {
@@ -225,7 +236,9 @@ export function applyScriptLive(session, script, state = {}) {
         }
         case 'advance':
           emit('step/end', { turn: step.turn, step: step.fromStep })
+          state.stepOpened = null // step/end 已落，尚未开新 step
           emit('step/start', { turn: step.turn, step: step.toStep })
+          state.stepOpened = step.toStep
           break
         case 'replay': {
           const built = buildReplayEvent({ seq: 0, time: 0, version: 4, item: step.item, turnStep: step.turnStep })
