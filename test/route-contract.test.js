@@ -1,0 +1,137 @@
+/**
+ * HTTP 路由胶水测试（0.36.0）：注册表 + 围栏 + 方法/参数/错误映射。
+ *
+ * 不启动真实服务器：用假 webServer 捕获 apply() 注册的 handler，直接喂 req/res。
+ * 覆盖真实机器不便稳定复现的分支（405 / 415 / 400 / 404 / 空回收站）。
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-routes-'))
+
+const { apply } = await import('../src/index.js')
+const { encodeSessionFile } = await import('../src/session-file.js')
+
+const SID = 'session-12345678-1111-4222-8333-444455556666'
+const dir = path.join(process.env.DSH_HOME, 'sessions', 'proj-routes', SID)
+fs.mkdirSync(dir, { recursive: true })
+const events = [
+  { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } },
+  { type: 'step/start', seq: 1, time: 2, data: { turn: 1, step: 1 } },
+  { type: 'user/message', seq: 2, time: 3, data: { id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] }, surfaceOp: 'append' },
+  { type: 'assistant/message', seq: 3, time: 4, data: { turn: 1, step: 1, stream: [], message: { id: 'a1', role: 'assistant', source: { kind: 'model', provider: 't', model: 't' }, content: [{ type: 'text', text: 'yo' }] } }, surfaceOp: 'append' },
+  { type: 'step/end', seq: 4, time: 5, data: { turn: 1, step: 1 } },
+  { type: 'turn/end', seq: 5, time: 6, data: { turn: 1, reason: { kind: 'completed' } } },
+]
+fs.writeFileSync(path.join(dir, 'session.v4.jsonl.zstd'), encodeSessionFile({ type: 'session', version: 4, id: SID, createdAt: 1, cwd: '/tmp/routes', delegationDepth: 0 }, events))
+
+/** 假 webServer + 假 ctx：apply() 注册的 handler 全部捕获。 */
+function boot() {
+  const routes = new Map()
+  const host = { register: spec => { routes.set(spec.path, spec.handler); return () => {} } }
+  const connection = { requestRejection: () => false }
+  const ctx = {
+    effect: fn => (typeof fn === 'function' ? fn() : fn),
+    get: n => (n === 'webServer' ? host : n === 'connection' ? connection : undefined),
+    inject: (_deps, fn) => fn(ctx),
+    on: () => () => {},
+  }
+  const log = console.log
+  console.log = () => {}
+  try {
+    apply(ctx)
+  } finally {
+    console.log = log
+  }
+  return routes
+}
+
+const routes = boot()
+
+function call(method, url, { headers = {}, body } = {}) {
+  const req = { method, url, headers: { host: '127.0.0.1:3099', ...headers }, async *[Symbol.asyncIterator]() { if (body !== undefined) yield Buffer.from(body) } }
+  const res = {
+    status: null,
+    payload: null,
+    writeHead(status) { this.status = status },
+    end(payload) { this.payload = payload === undefined ? undefined : JSON.parse(payload) },
+  }
+  const pathname = url.split('?')[0]
+  const handler = routes.get(pathname)
+  assert.ok(handler, `路由未注册: ${pathname}`)
+  return handler(req, res).then(() => res)
+}
+
+test('GET /messages：正常列表 + 缺 sessionId 400 + 未知会话 404', async () => {
+  const ok = await call('GET', `/api/message-ops/messages?sessionId=${SID}`)
+  assert.equal(ok.status, 200)
+  assert.equal(ok.payload.ok, true)
+  assert.equal(ok.payload.messages.length, 2)
+
+  const bad = await call('GET', '/api/message-ops/messages')
+  assert.equal(bad.status, 400)
+  assert.match(bad.payload.error, /invalid sessionId/)
+
+  const missing = await call('GET', '/api/message-ops/messages?sessionId=session-99999999-1111-4222-8333-444455556666')
+  assert.equal(missing.status, 404)
+})
+
+test('POST 路由用 GET 方法 → 405（不读 body）', async () => {
+  const r = await call('GET', '/api/message-ops/revert')
+  assert.equal(r.status, 405)
+  assert.equal(r.payload.ok, false)
+})
+
+test('POST 缺 content-type → 415；JSON 解析失败 → 400', async () => {
+  const noType = await call('POST', '/api/message-ops/delete', { body: '{}' })
+  assert.equal(noType.status, 415)
+  assert.match(noType.payload.error, /content-type/)
+
+  const badJson = await call('POST', '/api/message-ops/delete', { headers: { 'content-type': 'application/json' }, body: '{oops' })
+  assert.equal(badJson.status, 400)
+})
+
+test('GET /search：缺 q 400；GET /text：seq=0 404、非整数 400', async () => {
+  const s = await call('GET', `/api/message-ops/search?sessionId=${SID}`)
+  assert.equal(s.status, 400)
+  assert.match(s.payload.error, /query is required/)
+
+  const t0 = await call('GET', `/api/message-ops/text?sessionId=${SID}&seq=0`)
+  assert.equal(t0.status, 404)
+  const tBad = await call('GET', `/api/message-ops/text?sessionId=${SID}&seq=x`)
+  assert.equal(tBad.status, 400)
+  const tOk = await call('GET', `/api/message-ops/text?sessionId=${SID}&seq=2`)
+  assert.equal(tOk.status, 200)
+  assert.match(tOk.payload.text, /hi/)
+})
+
+test('GET /session/trash：空回收站 200 []（零副作用）', async () => {
+  const r = await call('GET', '/api/message-ops/session/trash')
+  assert.equal(r.status, 200)
+  assert.deepEqual(r.payload, { ok: true, entries: [] })
+})
+
+test('POST /session/purge：非法 trashId 400，不存在的 404', async () => {
+  const bad = await call('POST', '/api/message-ops/session/purge', {
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ trashId: '../../etc' }),
+  })
+  assert.equal(bad.status, 400)
+  const missing = await call('POST', '/api/message-ops/session/purge', {
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ trashId: '1790000000000-deadbeef' }),
+  })
+  assert.equal(missing.status, 404)
+})
+
+test('响应头：no-store + nosniff + JSON', async () => {
+  const res = { status: null, headers: null, writeHead(status, headers) { this.status = status; this.headers = headers }, end(payload) { this.payload = payload } }
+  const req = { method: 'GET', url: `/api/message-ops/messages?sessionId=${SID}`, headers: { host: '127.0.0.1:3099' }, async *[Symbol.asyncIterator]() {} }
+  await routes.get('/api/message-ops/messages')(req, res)
+  assert.equal(res.headers['content-type'], 'application/json; charset=utf-8')
+  assert.equal(res.headers['cache-control'], 'no-store')
+  assert.equal(res.headers['x-content-type-options'], 'nosniff')
+})
