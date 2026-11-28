@@ -102,6 +102,9 @@ test('① 成功路径：窗口只闭合一次（step/end + turn/end 各一条�
   assert.equal('turnAligned' in out, true, 'live 路径独有字段 —— 证明真的走了 session.append 分支')
   assert.equal(kindCount(attempts, 'step/end', TURN), 1, '合成窗口的 step/end 只能写一次')
   assert.equal(kindCount(attempts, 'turn/end', TURN), 1, '合成窗口的 turn/end 只能写一次')
+  // 0.34.3：eventSeqs 与磁盘路径同口径 —— 覆盖本次写入的**全部**事件（含窗口开合）。
+  assert.equal(out.eventSeqs.length, attempts.length, 'eventSeqs 必须覆盖全部写入事件')
+  assert.deepEqual(out.eventSeqs, session.log.slice(session.log.length - attempts.length).map(e => e.seq))
   assert.equal(logKindCount(session.log, 'step/end', TURN), 1)
   assert.equal(logKindCount(session.log, 'turn/end', TURN), 1)
 })

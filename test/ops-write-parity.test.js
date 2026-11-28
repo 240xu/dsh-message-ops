@@ -84,6 +84,7 @@ test('commit 脚本：live 与 disk 逐事件等价（含 marker 字段）', () 
   const disk = materializeDisk(script, { startSeq: 100, baseTime: 5000, version: 4 }).batch
   const live = runLive(script)
   assert.deepEqual(live.map(normalize), disk.map(normalize))
+  assert.equal(live.length, disk.length, 'eventSeqs 口径必须一致（全部写入事件）')
 })
 
 test('restore 脚本：live 与 disk 逐事件等价（notice + 多助手 step）', () => {

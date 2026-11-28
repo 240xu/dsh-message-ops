@@ -1091,7 +1091,19 @@ async function opsText(sessionId, seq) {
 }
 
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
-export const _internals = { opsList, opsSearch, opsText, opsCommit, opsRestore, fence, loadDerived, derivedTexts, derivedCache, searchCorpusOf }
+export const _internals = {
+  opsList,
+  opsSearch,
+  opsText,
+  opsCommit,
+  opsRestore,
+  fence,
+  diskAppend,
+  loadDerived,
+  derivedTexts,
+  derivedCache,
+  searchCorpusOf,
+}
 
 async function opsCommit(targetCtx, mode, sessionId, seq) {
   if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
@@ -1316,10 +1328,9 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
         console.warn('[message-ops] synthetic turn written but agent cursor was not advanced', { session: sessionId, turn: win.turn })
       }
       await flushSessions(targetCtx, acq.session)
-      // 与旧 applyRestore 的 eventSeqs 口径一致：只收 notice 与重放消息。
-      const eventSeqs = state.emitted
-        .filter(e => e && e.seq != null && (e.type === 'system/message' || e.type === 'user/message' || e.type === 'assistant/message'))
-        .map(e => e.seq)
+      // 0.34.3：与磁盘路径同口径 —— eventSeqs = 本次实际写入的**全部**事件
+      // （含窗口开合）。旧 live 只返回 notice+replay，模型看到的进度与磁盘路径不一致。
+      const eventSeqs = state.emitted.filter(e => e && e.seq != null).map(e => e.seq)
       return {
         ok: true,
         restoredCount: plan.discard ? 0 : plan.replayable.length,
