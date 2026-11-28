@@ -1766,3 +1766,36 @@ catch 里。成功路径的第二个 postamble 被引擎拒（或 flush 抛错�
 - ③ seq 连续且与返回的 `eventSeqs` 一致（裸 zstd 写、无引擎校验兜底）。
 
 同轮补一个 live/disk 字段漂移：磁盘路径的返回值原先没有 `discarded`（只有 live 有）。
+
+### 0.30.0 · UI/UX 审计落地（子代理清单逐项改）
+
+专家子代理对 `70-revert` / `50-inline-edit` / `30-panel` + 主题令牌做了逐行审计（含本机
+宿主 0.2.2-rc.5 的 CSS/组件核对），本轮按清单改动。
+
+**P0（会误导或损坏用户数据）**
+
+| 问题 | 证据 | 修法 |
+|---|---|---|
+| 面板详情区在暗色下与底色同色（正文不可见） | `--dsw-alias-bg-secondary` 在宿主主题里 **0 命中**，回退 `#fafafa` 永远生效 | 改 `--dsw-alias-bg-layer-2` |
+| 面板方向键导航把「全文」降级成 160 字 snippet，随后「从此条分叉」把截断文本写进新会话 | 键盘走只塞 snippet 的实现，鼠标走取全文路径 | 键盘改走 `pick`（取全文）；分叉前再 `loadPanelText` 一次，取不到就报错取消（新增 `panel.textFail`） |
+| 编辑区快捷键说明写「Ctrl/⌘+Enter 发送」，实际 Enter 直接发送 | 最重的破坏性动作，误按即回撤 | 说明改为「Enter 发送 · Shift+Enter 换行 · Esc 取消」，与实现一致 |
+
+**交互/可达性**
+
+- 编辑区：`readOnly` 代替 `disabled`（保存中不丢焦点）；Esc 后焦点回铅笔；宿主重建块后
+  焦点与光标一起恢复；发送被拒 → 焦点回输入框；铅笔 `aria-expanded`/`aria-controls`；
+  同一条再点铅笔**同步**收起（不再等 `/messages` 往返）；错误行移到按钮上方；
+  挂载点用铅笔自己的 `userRow`（批量 steering 块里不会挂错气泡）；宽度对齐气泡；
+  `scrollIntoView` 保证按钮可见；焦点环用 business-primary（原先 `outline:none` +
+  更浅的边框 = 没有焦点指示）。
+- 贴条：运行中按钮 title 说明原因；无可恢复行不再渲染空列表；行文本/预览补 `title`；
+  `restoring` 只在 `finally` 复位（重拉窗口内不能重复点）；区间行前缀改用 `seq a..b`。
+- 面板：Esc 先清搜索词/先关确认层，再关面板；遮罩点击在确认态不关；切回收站/恢复时
+  撤销「再点一次永久删除」的 armed 态（原先可跨操作残留一次点击即真删）。
+- 视觉：遮罩改用 `--dsw-alias-bg-mask-1`；选中行不再硬编码蓝色；详情区只保留一层滚动。
+- 死代码：删除浮层时代遗留的 5 个 i18n key、`slot.editNoText`、`.mopsPrivacyNote`，
+  并更新对应测试；面板里过期的「浮层/点外面关闭」契约注释重写。
+
+验证：**486 tests / 482 pass / 4 skip / 0 fail**；真机复验：编辑区焦点环生效
+（business-primary + 2px 环）、Enter 提示、贴条行 title、面板 Esc 清搜索词且不关窗、
+详情区单层滚动。

@@ -197,7 +197,10 @@
       }, [t])
 
       useEffect(() => {
-        if (open && tab === 'trash') loadTrash()
+        if (open && tab === 'trash') {
+          setPurgeId(null) // 重新进入回收站 → 撤防（避免跨操作残留的二次确认态）
+          loadTrash()
+        }
       }, [open, tab, loadTrash])
 
       const close = useCallback(() => {
@@ -245,7 +248,11 @@
             if (busy) return
             if (confirmDelete) closeConfirm()
             else if (confirmAction) cancelAction()
-            else close()
+            // 有搜索词时 Esc = 退一步（清过滤），不是把整个面板关掉
+            else if (query.trim()) {
+              setQuery('')
+              clearPick()
+            } else close()
           } else if (e.key === '/') {
             if (confirmDelete || confirmAction) return
             const el = e.target
@@ -257,7 +264,7 @@
         }
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
-      }, [open, busy, confirmDelete, confirmAction, close, closeConfirm, cancelAction])
+      }, [open, busy, confirmDelete, confirmAction, query, close, closeConfirm, cancelAction])
 
       useEffect(() => {
         if (!open) return undefined
@@ -399,16 +406,6 @@
         setConfirmAction(null)
       }
 
-      const previewRow = m => {
-        if (!m) return
-        detailReq.current += 1
-        setPicked(m)
-        setDetail(m.snippet || '')
-        setDetailState('ready')
-        setConfirmAction(null)
-        setDone('')
-      }
-
       const scrollRowIntoView = index => {
         const el = listRef.current
         if (!el) return
@@ -447,7 +444,9 @@
         e.preventDefault()
         const row = rows[next]
         if (!row) return
-        previewRow(row)
+        // 0.30.0 P0：键盘与鼠标必须走同一条取全文路径。旧实现只把 detail 塞成
+        // 160 字摘要，接着点「从此条分叉」会把截断文本写进新会话输入框。
+        pick(row)
         scrollRowIntoView(next)
       }
 
@@ -511,7 +510,15 @@
               // 非破坏操作，故不受 running 限制（官方 fork 会自己拒绝运行中源会话）。
               // 取文本用 `detail`（该条全文，pick 时已按 seq 拉好）；非用户消息不带文本。
               const pickedRole = picked && picked.role
-              const created = await forkFromUserMessage(actionSid, picked.seq, pickedRole === 'user' ? detail : '', picked.turnStartSeq)
+              // 0.30.0 P0：分叉写入新会话输入框的必须是**全文**。detail 可能是列表/键盘
+              // 路径留下的 snippet（160 字），直接写进去会静默截断用户原文。
+              let text = ''
+              if (pickedRole === 'user') {
+                const full = await loadPanelText(actionSid, picked.seq).catch(() => null)
+                if (full == null || String(full).trim() === '') throw new Error(t('panel.textFail'))
+                text = full
+              }
+              const created = await forkFromUserMessage(actionSid, picked.seq, text, picked.turnStartSeq)
               if (sessionRef.current !== actionSid) return
               setChildId(created || null)
               setDone(t('panel.branchDone', { id: String(created || '') }))
@@ -605,8 +612,11 @@
       }, [target, busy, confirmTitle, t])
 
       const restoreEntry = useCallback(
+        // 任何一次恢复都先撤防永久删除：否则「删→恢复→再删」会一次点击就真删。
+
         async trashId => {
           if (busy) return
+          setPurgeId(null) // 撤防永久删除（见上）
           setBusy('restore:' + trashId)
           setError(null)
           setDone('')
@@ -717,7 +727,9 @@
           role: 'presentation',
           ref: scrimRef,
           onMouseDown: e => {
-            if (e.target === e.currentTarget) close()
+            // 确认层开着时点遮罩不关整个面板（与 Esc 一致：先退一层）
+            if (e.target !== e.currentTarget || confirmDelete || confirmAction) return
+            close()
           },
         },
         React.createElement(
@@ -1243,12 +1255,14 @@
       )
     }
 
-    // --- 0.26.0 · 「编辑并回撤重发」的编排层 -------------------------------------
+    // --- 0.26.0 / 0.28.0 · 「编辑并回撤重发」的编排层 -----------------------------
     //
-    // 语义（用户原话：干净的定制编辑框，就在那条消息旁边弹出，然后发送）：
+    // 语义（用户原话：干净的定制编辑框，就在那条消息旁边展开，然后发送）：
     //
-    //   点铅笔 → **纯读**：GET /text 取全文，在贴着该消息的浮层里改文字。零写操作。
-    //   取消 / Esc / 点外面 → 只清本地 state。零 fetch、零写盘、零 openSession。
+    //   点铅笔 → 纯读：预填 `/messages` 的 row.fullText，在**这条消息自己的行内**
+    //            （气泡下、动作行上）展开编辑区。零写操作。
+    //   取消 / Esc → 关闭编辑区并把焦点还给铅笔。零 fetch、零写盘、零 openSession。
+    //   （0.28.0 起没有贴边浮层、也没有 click-outside：编辑区是行内元素。）
     //   点「撤销并发送」这一刻才写，顺序严格如下：
     //     ① POST /api/message-ops/revert { sessionId, seq }
     //          失败（含 409 运行中）→ 保留浮层与用户已改的文本，报错，**零副作用**

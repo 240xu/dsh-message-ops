@@ -187,18 +187,12 @@ test('4.3 成功后依次：标遮蔽 → emitChanged → openSession → 官方
 const EDIT_KEYS = [
   'slot.edit',
   'slot.editHint',
-  'slot.editNoText',
   'slot.editUnmatched',
   'edit.title',
-  'edit.subtitle',
-  'edit.loading',
-  'edit.loadFail',
-  'edit.retry',
   'edit.placeholder',
   'edit.cancel',
   'edit.send',
   'edit.sending',
-  'edit.resend',
   'edit.sendFailed',
   'edit.empty',
   'edit.failed',
@@ -249,7 +243,7 @@ test('7.3 zh / en key 序列一致，且编辑 key 成块紧接 slot.forkUnavail
   const zhKeys = dictKeyOrder('zhDict')
   const enKeys = dictKeyOrder('enDict')
   assert.deepEqual(zhKeys, enKeys, 'zh / en key 序列必须完全一致（含顺序）')
-  // 0.26.0：块序按实现里的实际序列锁（新增 edit.resend / edit.sendFailed 之后）。
+  // 块序按实现里的实际序列锁（0.30.0 删掉了浮层时代遗留的 subtitle/loading/loadFail/retry/resend）。
   // 不再手抄一份「应该是什么」的常量 —— 直接从 EDIT_KEYS 推：它已经按实现顺序列好，
   // 只需断言它整体紧接 slot.forkUnavailable 之后、且顺序逐项相等。
   for (const keys of [zhKeys, enKeys]) {

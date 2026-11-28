@@ -164,6 +164,22 @@ test('6 · done.delete / action.reload / dock.shadowedN / edit.done 已删除', 
   }
 })
 
+test('0.30 P0：面板键盘导航走全文（不许把 detail 降级成 snippet 再拿去分叉）', () => {
+  const at = src.indexOf('const handleListKeyDown = e => {')
+  assert.ok(at >= 0, '找不到 handleListKeyDown')
+  const block = src.slice(at, src.indexOf('\n      }', src.indexOf('scrollRowIntoView(next)', at)))
+  assert.match(block, /pick\(row\)/, '方向键选中必须走 pick（取全文），否则 detail 只有 160 字')
+  assert.doesNotMatch(src, /previewRow/, 'previewRow（只塞 snippet 的实现）必须删除')
+})
+
+test('0.30 P0：分叉前必须拿全文，取不到就明确失败', () => {
+  const at = src.indexOf("mode === 'branch'")
+  assert.ok(at >= 0)
+  const block = src.slice(at, at + 1400)
+  assert.match(block, /await loadPanelText\(actionSid, picked\.seq\)/, '分叉前必须按 seq 取全文')
+  assert.match(block, /panel\.textFail/, '取不到全文要报错取消，不许拿 snippet 分叉')
+})
+
 test('6 · i18n 两侧 key 序列仍完全一致（删 key 必须 zh/en 同删）', () => {
   const zhAt = src.indexOf('const zhDict = {')
   const enAt = src.indexOf('const enDict = {')
@@ -171,6 +187,6 @@ test('6 · i18n 两侧 key 序列仍完全一致（删 key 必须 zh/en 同删�
   const grab = at => [...blockAt(src, src.slice(at, at + 16)).matchAll(/'([a-zA-Z][\w.]*)':/g)].map(m => m[1])
   const zh = grab(zhAt)
   const en = grab(enAt)
-  assert.ok(zh.length > 100, `zhDict key 数量异常（${zh.length}）`)
+  assert.ok(zh.length >= 90, `zhDict key 数量异常（${zh.length}）`)  // 0.30.0：删掉 6 个浮层时代遗留 key 后 96
   assert.deepEqual(zh, en, 'zh / en key 序列必须逐项相同（含顺序）')
 })

@@ -12,10 +12,10 @@
         const tag = document.createElement('style')
         tag.id = IE_STYLE_ID
         tag.textContent = [
-          '.mopsIeWrap{display:flex;flex-direction:column;gap:8px;width:100%;margin-top:2px;text-align:left}',
+          '.mopsIeWrap{display:flex;flex-direction:column;gap:8px;align-self:flex-end;width:min(calc(var(--dsh-chat-content-width,748px)*.702),82%);margin-top:2px;text-align:left}',
           '.mopsIeWrap *{box-sizing:border-box}',
-          '.mopsIeText{width:100%;min-height:72px;max-height:32vh;resize:vertical;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:14px;line-height:1.6;outline:none}',
-          '.mopsIeText:focus{border-color:var(--dsw-alias-border-l1,#c8c8cc)}',
+          '.mopsIeText{width:100%;min-height:72px;max-height:32vh;resize:vertical;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:14px;line-height:1.6}',
+          '.mopsIeText:focus{border-color:var(--dsw-alias-state-business-primary,#4d6bfe);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary,#4d6bfe) 24%,transparent)}',
           '.mopsIeText:disabled{opacity:.7}',
           '.mopsIeHint{font-size:12px;line-height:1.5;color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
           '.mopsIeStatus{font-size:12px;line-height:1.5;color:var(--dsw-alias-state-error-primary,#d33)}',
@@ -50,6 +50,14 @@
         }
       }
       inlineEdit = null
+      if (prev && prev.btn && prev.btn.isConnected) {
+        try {
+          prev.btn.setAttribute('aria-expanded', 'false')
+          prev.btn.removeAttribute('aria-controls')
+        } catch (e) {
+          /* aria 复位失败不影响编辑 */
+        }
+      }
       if ((reason || 'close') === 'close' && prev && prev.btn && prev.btn.isConnected) {
         try {
           prev.btn.focus()
@@ -77,8 +85,8 @@
     }
 
     /** 行内挂载点：气泡栈之后、宿主动作行之前（动作行始终在最下面）。 */
-    function mountInlineEdit(block, el) {
-      const rowEl = block.querySelector('[class*="userRow"]') || block
+    function mountInlineEdit(block, el, rowHint) {
+      const rowEl = rowHint || block.querySelector('[class*="userRow"]') || block
       const acts = rowEl.querySelector('[class*="' + HOST_CLS.actions + '"]')
       if (acts && acts.parentElement === rowEl) rowEl.insertBefore(el, acts)
       else rowEl.appendChild(el)
@@ -107,10 +115,18 @@
       }
       closeInlineEdit()
       ensureIeStyle()
+      // 批量 steering 的一个 flow 块里可能有多个 userRow（pending/echo 各一条），
+      // 从 block 里 querySelector 会挂到上一条消息下面 —— 用铅笔自己的祖先定位。
+      const rowHint = btn && typeof btn.closest === 'function' ? btn.closest('[class*="userRow"]') : null
 
       const wrap = document.createElement('div')
       wrap.className = IE_CLASS
+      wrap.id = 'mops-ie-' + seq
       wrap.setAttribute('data-mops-ie', '1')
+      if (btn && typeof btn.setAttribute === 'function') {
+        btn.setAttribute('aria-expanded', 'true')
+        btn.setAttribute('aria-controls', wrap.id)
+      }
 
       const ta = document.createElement('textarea')
       ta.className = 'mopsIeText'
@@ -144,9 +160,10 @@
 
       wrap.appendChild(ta)
       wrap.appendChild(hint)
-      wrap.appendChild(actions)
+      // 错误贴着输入框与按钮，而不是被按钮行隔开（IE-12）
       wrap.appendChild(status)
-      mountInlineEdit(block, wrap)
+      wrap.appendChild(actions)
+      mountInlineEdit(block, wrap, rowHint)
 
       let saving = false
       const send = (deps && deps.send) || sendEditAndRevert
@@ -161,7 +178,7 @@
             })()
       const paint = () => {
         const running = runningNow()
-        ta.disabled = saving
+        ta.readOnly = saving
         cancelBtn.disabled = saving
         sendBtn.disabled = saving || running || ta.value.trim() === ''
         sendBtn.textContent = saving ? __t('edit.sending') : __t('edit.send')
@@ -204,7 +221,8 @@
           // 不赌「浮层活过重建」：文本直接放回输入框，用户按回车即可重发。
           stash(rawSid, text)
           notify(__t('edit.sendFailed') + (result.reason || ''), 'warn')
-          closeInlineEdit()
+          closeInlineEdit('sent')
+          focusComposer()
           return
         }
         // 回撤失败（或参数非法）：编辑区与文本都必须保留
@@ -237,10 +255,24 @@
         submit()
       })
 
-      inlineEdit = { seq: seq, rawSid: rawSid, el: wrap, block: block, ta: ta, btn: btn || null }
+      inlineEdit = { seq: seq, rawSid: rawSid, el: wrap, block: block, ta: ta, btn: btn || null, focused: false, sel: null }
+      ta.addEventListener('focus', () => {
+        if (inlineEdit && inlineEdit.ta === ta) inlineEdit.focused = true
+      })
+      ta.addEventListener('blur', () => {
+        if (inlineEdit && inlineEdit.ta === ta) {
+          inlineEdit.focused = false
+          inlineEdit.sel = [ta.selectionStart, ta.selectionEnd]
+        }
+      })
+      ta.addEventListener('input', () => {
+        if (inlineEdit && inlineEdit.ta === ta) inlineEdit.sel = [ta.selectionStart, ta.selectionEnd]
+      })
       paint()
       try {
-        ta.focus()
+        // 编辑区比气泡高约 150px：靠近底部时要保证按钮与说明也在视口内
+        if (typeof wrap.scrollIntoView === 'function') wrap.scrollIntoView({ block: 'nearest' })
+        ta.focus({ preventScroll: true })
         ta.setSelectionRange(ta.value.length, ta.value.length)
       } catch (e) {
         /* 聚焦失败不影响编辑 */
@@ -266,6 +298,15 @@
       if (!target) return
       mountInlineEdit(target, inlineEdit.el)
       inlineEdit.block = target
+      // 宿主重建块会摘掉元素 → 焦点掉到 body。用户正在打字时必须把焦点与光标还回去。
+      if (inlineEdit.focused && document.activeElement === document.body) {
+        try {
+          inlineEdit.ta.focus({ preventScroll: true })
+          if (inlineEdit.sel) inlineEdit.ta.setSelectionRange(inlineEdit.sel[0], inlineEdit.sel[1])
+        } catch (e) {
+          /* 恢复焦点失败不影响编辑 */
+        }
+      }
     }
 
     // --- 头部按钮 ---------------------------------------------------------------

@@ -253,18 +253,12 @@ window.__ModuleLoader__.load({
       // 我们（铅笔）是**回撤源会话**再重发。同名让用户无法预判后果，故显式写出「回撤」。
       'slot.edit': '编辑并回撤重发',
       'slot.editHint': '打开编辑框；点「撤销并发送」会回撤此条及之后的全部可见消息，再把改后文本当新消息发出',
-      'slot.editNoText': '这条消息没有可编辑的文本',
       'slot.editUnmatched': '在日志里定位不到这条消息的 seq，暂时无法编辑',
       'edit.title': '编辑并回撤重发',
-      'edit.subtitle': '这条消息 · seq #{seq}',
-      'edit.loading': '正在读取原文…',
-      'edit.loadFail': '原文读取失败：',
-      'edit.retry': '重试',
       'edit.placeholder': '编辑这条消息…',
       'edit.cancel': '取消',
       'edit.send': '撤销并发送',
       'edit.sending': '撤销并发送中…',
-      'edit.resend': '重新发送',
       'edit.sendFailed': '回撤已生效，但发送被拒：',
       'edit.empty': '内容为空，无法发送',
       'edit.failed': '回撤失败：',
@@ -273,7 +267,7 @@ window.__ModuleLoader__.load({
       'edit.running': '会话正在运行：可以先改文字，但要等它停下来才能撤销并发送',
       'edit.replaceHint':
         '发送会先回撤此条及其之后的全部可见消息，再把改后的文本作为新消息发出。注意：这不是删除——AI 看不到被回撤的内容，但原文仍保留在本地会话文件、可被恢复，直接翻看会话文件仍能读到。',
-      'edit.shortcut': 'Ctrl/⌘ + Enter 发送 · Esc 取消',
+      'edit.shortcut': 'Enter 发送 · Shift+Enter 换行 · Esc 取消',
       'done.restore': '恢复完成：重放 {n} 条，跳过不可重放 {s} 条',
       'done.revert': '已回滚，原文可从恢复区放回',
       'done.revertNoRefill': '已回滚，但原文未能放回输入框（会话可能尚未挂载）；可重试或从消息操作面板手动复制',
@@ -372,18 +366,12 @@ window.__ModuleLoader__.load({
       'slot.edit': 'Edit & revert-resend',
       'slot.editHint':
         'Opens the editor. Pressing "Undo and send" reverts this message and every visible message after it, then sends the edited text as a new message.',
-      'slot.editNoText': 'This message has no text to edit',
       'slot.editUnmatched': 'Cannot locate this message seq in the log, so it cannot be edited yet',
       'edit.title': 'Edit & revert-resend',
-      'edit.subtitle': 'This message · seq #{seq}',
-      'edit.loading': 'Loading the original text…',
-      'edit.loadFail': 'Could not load the original text: ',
-      'edit.retry': 'Retry',
       'edit.placeholder': 'Edit this message…',
       'edit.cancel': 'Cancel',
       'edit.send': 'Undo and send',
       'edit.sending': 'Undoing and sending…',
-      'edit.resend': 'Send again',
       'edit.sendFailed': 'The revert went through, but sending was rejected: ',
       'edit.empty': 'Nothing to send — the text is empty',
       'edit.failed': 'Revert failed: ',
@@ -392,7 +380,7 @@ window.__ModuleLoader__.load({
       'edit.running': 'The session is running: edit freely, but Undo and send waits until it stops',
       'edit.replaceHint':
         'Sending reverts this message and every visible message after it, then sends the edited text as a new message. Note: this is not deletion — the AI will not see the reverted content, but the original text stays in the local session file, can be restored, and is still readable by opening that file directly.',
-      'edit.shortcut': 'Ctrl/⌘ + Enter to send · Esc to cancel',
+      'edit.shortcut': 'Enter to send · Shift+Enter for a new line · Esc to cancel',
       'done.restore': 'Restored: replayed {n}, skipped non-replayable {s}',
       'done.revert': 'Reverted — restore the original from the restore area',
       'done.revertNoRefill':
@@ -699,7 +687,7 @@ window.__ModuleLoader__.load({
         const tag = document.createElement('style')
         tag.id = 'dsh-message-ops-panel-style'
         tag.textContent = [
-          '.mopsPanelScrim{position:fixed;inset:0;z-index:1200;background:rgba(15,17,21,.28);display:flex;align-items:center;justify-content:center;padding:24px;animation:mopsFade .12s ease-out}',
+          '.mopsPanelScrim{position:fixed;inset:0;z-index:1200;background:var(--dsw-alias-bg-mask-1,rgba(15,17,21,.28));display:flex;align-items:center;justify-content:center;padding:24px;animation:mopsFade .12s ease-out}',
           '@keyframes mopsFade{from{opacity:0}to{opacity:1}}',
           '@keyframes mopsRise{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:none}}',
           '.mopsPanel{width:560px;max-width:min(560px,100%);height:min(760px,100%);max-height:100%;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);border:1px solid var(--dsw-alias-border-l2,#e6e6e6);box-shadow:0 24px 64px rgba(15,17,21,.24);font-family:inherit;font-size:13px;line-height:1.45;animation:mopsRise .16s cubic-bezier(.2,.8,.3,1)}',
@@ -727,7 +715,7 @@ window.__ModuleLoader__.load({
           '.mopsList:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:-2px}',
           '.mopsRow{position:absolute;left:0;right:0;display:grid;grid-template-columns:44px 26px minmax(0,1fr) 48px;align-items:center;gap:8px;width:100%;border:0;border-bottom:1px solid var(--dsw-alias-border-l1,#f0f0f0);background:transparent;text-align:left;cursor:pointer;padding:0 12px 0 18px;color:inherit;font:inherit}',
           '.mopsRow:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(15,17,21,.045))}',
-          '.mopsRow.on{background:rgba(77,107,254,.08);box-shadow:inset 2px 0 0 var(--dsw-alias-brand-primary,#4d6bfe)}',
+          '.mopsRow.on{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 10%,transparent);box-shadow:inset 2px 0 0 var(--dsw-alias-brand-primary,#4d6bfe)}',
           '.mopsRow.shadowed{opacity:.42}',
           '.mopsSeq{font-variant-numeric:tabular-nums;font-size:10px;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
           '.mopsRole{width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--dsw-alias-border-l2,#d8d8d8);font-size:9px;font-weight:600;color:var(--dsw-alias-label-secondary,#6b6b70)}',
@@ -736,16 +724,15 @@ window.__ModuleLoader__.load({
           '.mopsEmpty{padding:28px 18px;color:var(--dsw-alias-label-tertiary,#8a8a8e);font-size:12px}',
           '.mopsErrorState{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;color:var(--dsw-alias-state-error-primary,#c63b32)}',
           '.mopsErrorState .mopsAction{flex:none}',
-          '.mopsDetail{flex:none;max-height:37%;overflow-y:auto;border-top:1px solid var(--dsw-alias-border-l2,#e6e6e6);padding:12px 18px 10px;background:var(--dsw-alias-bg-secondary,#fafafa)}',
+          '.mopsDetail{flex:none;max-height:37%;overflow-y:auto;border-top:1px solid var(--dsw-alias-border-l2,#e6e6e6);padding:12px 18px 10px;background:var(--dsw-alias-bg-layer-2,#f5f5f5)}',
           '.mopsDetailMeta{display:flex;gap:8px;align-items:center;font-size:10px;color:var(--dsw-alias-label-tertiary,#8a8a8e);margin-bottom:6px}',
-          '.mopsDetailText{margin:0;white-space:pre-wrap;word-break:break-word;max-height:108px;overflow:auto;font-family:inherit;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-primary,#0f1115)}',
+          '.mopsDetailText{margin:0;white-space:pre-wrap;word-break:break-word;max-height:none;overflow:visible;font-family:inherit;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-primary,#0f1115)}',
           '.mopsDetailHint{padding:10px 0 14px;color:var(--dsw-alias-label-tertiary,#8a8a8e);font-size:12px}',
           '.mopsActions{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}',
           '.mopsActionConfirm{display:flex;flex-direction:column;gap:7px;margin-top:10px;padding:10px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:var(--dsw-alias-bg-layer-1,#fff)}',
           '.mopsImpactTitle{font-size:12px;font-weight:600}',
           '.mopsImpact{font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary,#6b6b70)}',
           // 常显隐私告知条：左竖线 + 灰底，与红色错误条区分；不可关闭，避免"勾了就真删"的误解
-          '.mopsPrivacyNote{margin-top:2px;padding:6px 9px;border-left:2px solid var(--dsw-alias-label-tertiary,#9a9aa0);background:var(--dsw-alias-bg-layer-2,#efefef);border-radius:0 4px 4px 0;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary,#6b6b70)}',
           '.mopsAction{height:30px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2,#cfcfcf);background:transparent;cursor:pointer;font-size:11px}',
           '.mopsAction:hover:not(:disabled){border-color:var(--dsw-alias-label-primary,#0f1115)}',
           '.mopsAction.primary{border-color:var(--dsw-alias-label-primary,#0f1115);background:var(--dsw-alias-label-primary,#0f1115);color:var(--dsw-alias-bg-layer-1,#fff)}',
@@ -978,7 +965,10 @@ window.__ModuleLoader__.load({
       }, [t])
 
       useEffect(() => {
-        if (open && tab === 'trash') loadTrash()
+        if (open && tab === 'trash') {
+          setPurgeId(null) // 重新进入回收站 → 撤防（避免跨操作残留的二次确认态）
+          loadTrash()
+        }
       }, [open, tab, loadTrash])
 
       const close = useCallback(() => {
@@ -1026,7 +1016,11 @@ window.__ModuleLoader__.load({
             if (busy) return
             if (confirmDelete) closeConfirm()
             else if (confirmAction) cancelAction()
-            else close()
+            // 有搜索词时 Esc = 退一步（清过滤），不是把整个面板关掉
+            else if (query.trim()) {
+              setQuery('')
+              clearPick()
+            } else close()
           } else if (e.key === '/') {
             if (confirmDelete || confirmAction) return
             const el = e.target
@@ -1038,7 +1032,7 @@ window.__ModuleLoader__.load({
         }
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
-      }, [open, busy, confirmDelete, confirmAction, close, closeConfirm, cancelAction])
+      }, [open, busy, confirmDelete, confirmAction, query, close, closeConfirm, cancelAction])
 
       useEffect(() => {
         if (!open) return undefined
@@ -1180,16 +1174,6 @@ window.__ModuleLoader__.load({
         setConfirmAction(null)
       }
 
-      const previewRow = m => {
-        if (!m) return
-        detailReq.current += 1
-        setPicked(m)
-        setDetail(m.snippet || '')
-        setDetailState('ready')
-        setConfirmAction(null)
-        setDone('')
-      }
-
       const scrollRowIntoView = index => {
         const el = listRef.current
         if (!el) return
@@ -1228,7 +1212,9 @@ window.__ModuleLoader__.load({
         e.preventDefault()
         const row = rows[next]
         if (!row) return
-        previewRow(row)
+        // 0.30.0 P0：键盘与鼠标必须走同一条取全文路径。旧实现只把 detail 塞成
+        // 160 字摘要，接着点「从此条分叉」会把截断文本写进新会话输入框。
+        pick(row)
         scrollRowIntoView(next)
       }
 
@@ -1292,7 +1278,15 @@ window.__ModuleLoader__.load({
               // 非破坏操作，故不受 running 限制（官方 fork 会自己拒绝运行中源会话）。
               // 取文本用 `detail`（该条全文，pick 时已按 seq 拉好）；非用户消息不带文本。
               const pickedRole = picked && picked.role
-              const created = await forkFromUserMessage(actionSid, picked.seq, pickedRole === 'user' ? detail : '', picked.turnStartSeq)
+              // 0.30.0 P0：分叉写入新会话输入框的必须是**全文**。detail 可能是列表/键盘
+              // 路径留下的 snippet（160 字），直接写进去会静默截断用户原文。
+              let text = ''
+              if (pickedRole === 'user') {
+                const full = await loadPanelText(actionSid, picked.seq).catch(() => null)
+                if (full == null || String(full).trim() === '') throw new Error(t('panel.textFail'))
+                text = full
+              }
+              const created = await forkFromUserMessage(actionSid, picked.seq, text, picked.turnStartSeq)
               if (sessionRef.current !== actionSid) return
               setChildId(created || null)
               setDone(t('panel.branchDone', { id: String(created || '') }))
@@ -1386,8 +1380,11 @@ window.__ModuleLoader__.load({
       }, [target, busy, confirmTitle, t])
 
       const restoreEntry = useCallback(
+        // 任何一次恢复都先撤防永久删除：否则「删→恢复→再删」会一次点击就真删。
+
         async trashId => {
           if (busy) return
+          setPurgeId(null) // 撤防永久删除（见上）
           setBusy('restore:' + trashId)
           setError(null)
           setDone('')
@@ -1498,7 +1495,9 @@ window.__ModuleLoader__.load({
           role: 'presentation',
           ref: scrimRef,
           onMouseDown: e => {
-            if (e.target === e.currentTarget) close()
+            // 确认层开着时点遮罩不关整个面板（与 Esc 一致：先退一层）
+            if (e.target !== e.currentTarget || confirmDelete || confirmAction) return
+            close()
           },
         },
         React.createElement(
@@ -2024,12 +2023,14 @@ window.__ModuleLoader__.load({
       )
     }
 
-    // --- 0.26.0 · 「编辑并回撤重发」的编排层 -------------------------------------
+    // --- 0.26.0 / 0.28.0 · 「编辑并回撤重发」的编排层 -----------------------------
     //
-    // 语义（用户原话：干净的定制编辑框，就在那条消息旁边弹出，然后发送）：
+    // 语义（用户原话：干净的定制编辑框，就在那条消息旁边展开，然后发送）：
     //
-    //   点铅笔 → **纯读**：GET /text 取全文，在贴着该消息的浮层里改文字。零写操作。
-    //   取消 / Esc / 点外面 → 只清本地 state。零 fetch、零写盘、零 openSession。
+    //   点铅笔 → 纯读：预填 `/messages` 的 row.fullText，在**这条消息自己的行内**
+    //            （气泡下、动作行上）展开编辑区。零写操作。
+    //   取消 / Esc → 关闭编辑区并把焦点还给铅笔。零 fetch、零写盘、零 openSession。
+    //   （0.28.0 起没有贴边浮层、也没有 click-outside：编辑区是行内元素。）
     //   点「撤销并发送」这一刻才写，顺序严格如下：
     //     ① POST /api/message-ops/revert { sessionId, seq }
     //          失败（含 409 运行中）→ 保留浮层与用户已改的文本，报错，**零副作用**
@@ -2264,10 +2265,10 @@ window.__ModuleLoader__.load({
         const tag = document.createElement('style')
         tag.id = IE_STYLE_ID
         tag.textContent = [
-          '.mopsIeWrap{display:flex;flex-direction:column;gap:8px;width:100%;margin-top:2px;text-align:left}',
+          '.mopsIeWrap{display:flex;flex-direction:column;gap:8px;align-self:flex-end;width:min(calc(var(--dsh-chat-content-width,748px)*.702),82%);margin-top:2px;text-align:left}',
           '.mopsIeWrap *{box-sizing:border-box}',
-          '.mopsIeText{width:100%;min-height:72px;max-height:32vh;resize:vertical;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:14px;line-height:1.6;outline:none}',
-          '.mopsIeText:focus{border-color:var(--dsw-alias-border-l1,#c8c8cc)}',
+          '.mopsIeText{width:100%;min-height:72px;max-height:32vh;resize:vertical;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:14px;line-height:1.6}',
+          '.mopsIeText:focus{border-color:var(--dsw-alias-state-business-primary,#4d6bfe);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary,#4d6bfe) 24%,transparent)}',
           '.mopsIeText:disabled{opacity:.7}',
           '.mopsIeHint{font-size:12px;line-height:1.5;color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
           '.mopsIeStatus{font-size:12px;line-height:1.5;color:var(--dsw-alias-state-error-primary,#d33)}',
@@ -2302,6 +2303,14 @@ window.__ModuleLoader__.load({
         }
       }
       inlineEdit = null
+      if (prev && prev.btn && prev.btn.isConnected) {
+        try {
+          prev.btn.setAttribute('aria-expanded', 'false')
+          prev.btn.removeAttribute('aria-controls')
+        } catch (e) {
+          /* aria 复位失败不影响编辑 */
+        }
+      }
       if ((reason || 'close') === 'close' && prev && prev.btn && prev.btn.isConnected) {
         try {
           prev.btn.focus()
@@ -2329,8 +2338,8 @@ window.__ModuleLoader__.load({
     }
 
     /** 行内挂载点：气泡栈之后、宿主动作行之前（动作行始终在最下面）。 */
-    function mountInlineEdit(block, el) {
-      const rowEl = block.querySelector('[class*="userRow"]') || block
+    function mountInlineEdit(block, el, rowHint) {
+      const rowEl = rowHint || block.querySelector('[class*="userRow"]') || block
       const acts = rowEl.querySelector('[class*="' + HOST_CLS.actions + '"]')
       if (acts && acts.parentElement === rowEl) rowEl.insertBefore(el, acts)
       else rowEl.appendChild(el)
@@ -2359,10 +2368,18 @@ window.__ModuleLoader__.load({
       }
       closeInlineEdit()
       ensureIeStyle()
+      // 批量 steering 的一个 flow 块里可能有多个 userRow（pending/echo 各一条），
+      // 从 block 里 querySelector 会挂到上一条消息下面 —— 用铅笔自己的祖先定位。
+      const rowHint = btn && typeof btn.closest === 'function' ? btn.closest('[class*="userRow"]') : null
 
       const wrap = document.createElement('div')
       wrap.className = IE_CLASS
+      wrap.id = 'mops-ie-' + seq
       wrap.setAttribute('data-mops-ie', '1')
+      if (btn && typeof btn.setAttribute === 'function') {
+        btn.setAttribute('aria-expanded', 'true')
+        btn.setAttribute('aria-controls', wrap.id)
+      }
 
       const ta = document.createElement('textarea')
       ta.className = 'mopsIeText'
@@ -2396,9 +2413,10 @@ window.__ModuleLoader__.load({
 
       wrap.appendChild(ta)
       wrap.appendChild(hint)
-      wrap.appendChild(actions)
+      // 错误贴着输入框与按钮，而不是被按钮行隔开（IE-12）
       wrap.appendChild(status)
-      mountInlineEdit(block, wrap)
+      wrap.appendChild(actions)
+      mountInlineEdit(block, wrap, rowHint)
 
       let saving = false
       const send = (deps && deps.send) || sendEditAndRevert
@@ -2413,7 +2431,7 @@ window.__ModuleLoader__.load({
             })()
       const paint = () => {
         const running = runningNow()
-        ta.disabled = saving
+        ta.readOnly = saving
         cancelBtn.disabled = saving
         sendBtn.disabled = saving || running || ta.value.trim() === ''
         sendBtn.textContent = saving ? __t('edit.sending') : __t('edit.send')
@@ -2456,7 +2474,8 @@ window.__ModuleLoader__.load({
           // 不赌「浮层活过重建」：文本直接放回输入框，用户按回车即可重发。
           stash(rawSid, text)
           notify(__t('edit.sendFailed') + (result.reason || ''), 'warn')
-          closeInlineEdit()
+          closeInlineEdit('sent')
+          focusComposer()
           return
         }
         // 回撤失败（或参数非法）：编辑区与文本都必须保留
@@ -2489,10 +2508,24 @@ window.__ModuleLoader__.load({
         submit()
       })
 
-      inlineEdit = { seq: seq, rawSid: rawSid, el: wrap, block: block, ta: ta, btn: btn || null }
+      inlineEdit = { seq: seq, rawSid: rawSid, el: wrap, block: block, ta: ta, btn: btn || null, focused: false, sel: null }
+      ta.addEventListener('focus', () => {
+        if (inlineEdit && inlineEdit.ta === ta) inlineEdit.focused = true
+      })
+      ta.addEventListener('blur', () => {
+        if (inlineEdit && inlineEdit.ta === ta) {
+          inlineEdit.focused = false
+          inlineEdit.sel = [ta.selectionStart, ta.selectionEnd]
+        }
+      })
+      ta.addEventListener('input', () => {
+        if (inlineEdit && inlineEdit.ta === ta) inlineEdit.sel = [ta.selectionStart, ta.selectionEnd]
+      })
       paint()
       try {
-        ta.focus()
+        // 编辑区比气泡高约 150px：靠近底部时要保证按钮与说明也在视口内
+        if (typeof wrap.scrollIntoView === 'function') wrap.scrollIntoView({ block: 'nearest' })
+        ta.focus({ preventScroll: true })
         ta.setSelectionRange(ta.value.length, ta.value.length)
       } catch (e) {
         /* 聚焦失败不影响编辑 */
@@ -2518,6 +2551,15 @@ window.__ModuleLoader__.load({
       if (!target) return
       mountInlineEdit(target, inlineEdit.el)
       inlineEdit.block = target
+      // 宿主重建块会摘掉元素 → 焦点掉到 body。用户正在打字时必须把焦点与光标还回去。
+      if (inlineEdit.focused && document.activeElement === document.body) {
+        try {
+          inlineEdit.ta.focus({ preventScroll: true })
+          if (inlineEdit.sel) inlineEdit.ta.setSelectionRange(inlineEdit.sel[0], inlineEdit.sel[1])
+        } catch (e) {
+          /* 恢复焦点失败不影响编辑 */
+        }
+      }
     }
 
     // --- 头部按钮 ---------------------------------------------------------------
@@ -2842,6 +2884,11 @@ window.__ModuleLoader__.load({
 
     /** dock 行标签：优先本轮 upTo（"恢复到哪"），整段行（无 upTo）才退回 marker seq。 */
     function dockRowLabel(row) {
+      // 区间行（无待恢复轮）：前缀用被遮蔽区间，而不是 marker 自己的 seq ——
+      // 后者会显示成「#3410 · seq 3400..3410」，用户会以为 #3410 是被回撤的消息。
+      if (row && row.rangeStart != null) {
+        return row.rangeEnd != null && row.rangeEnd !== row.rangeStart ? 'seq ' + row.rangeStart + '..' + row.rangeEnd : 'seq ' + row.rangeStart
+      }
       const at = row && row.upTo != null ? row.upTo : row && row.seq
       return '#' + at
     }
@@ -3122,7 +3169,8 @@ window.__ModuleLoader__.load({
                 s: String(data.skipped != null ? data.skipped : 0),
               }),
             )
-            setRestoring(null)
+            // 0.30.0：复位只留在 finally —— 重拉（约 30–150ms）窗口内按钮不能再次可点，
+            // 否则连点会重复重放同一批消息。
             // 0.5.0：恢复后重建会话视图（重放消息立即可见）
             // 0.26.0：统一走 safeOpenSession（失败 warn —— 审计 §2.3 指出的 6 处吞错之一）
             safeOpenSession(sessionId, 'dock-restore')
@@ -3156,18 +3204,19 @@ window.__ModuleLoader__.load({
         React.createElement(
           'div',
           { key: rowKey(row), className: 'mopsRdRow' },
-          React.createElement('span', { className: 'mopsRdRowText' }, dockRowText(row)),
+          React.createElement('span', { className: 'mopsRdRowText', title: dockRowText(row) }, dockRowText(row)),
           React.createElement(
             'button',
             {
               type: 'button',
               className: 'mopsRdRestore',
               disabled: restoring != null || running,
+              // 运行中禁用时 title 必须说「为什么不能点」，而不是继续讲恢复语义（RD-1）。
               // 0.10.2 专家组评估结论：唯一「严重度=高」的真实缺口是 restore 为**重放**语义 ——
               // 消息带新 seq 落到会话末尾，**不会回到原位**（引擎 SurfaceOp 只有 append/replace，
               // 不存在解除遮蔽的原语）。用户点下去看到消息"搬家到底部"会以为出 bug，
               // 所以把语义写在按钮上，别让人靠猜。
-              title: t('dock.restoreHint'),
+              title: running ? t('panel.running') : t('dock.restoreHint'),
               onClick: () => restoreRow(row),
             },
             restoring === rowKey(row) ? t('dock.restoring') : t('dock.restore'),
@@ -3197,10 +3246,13 @@ window.__ModuleLoader__.load({
             })
           }
         } else if (rng) {
-          dockRows.push({ seq: mk.seq, preview: rangeSnippet, snippet: rangeSnippet })
+          dockRows.push({ seq: mk.seq, preview: rangeSnippet, snippet: rangeSnippet, rangeStart: rng.startSeq, rangeEnd: rng.endSeq })
         }
       }
 
+      // 没有任何可恢复行（老版本/外部写入的、没有 range 的 marker）→ 整个贴条不渲染，
+      // 否则用户点开的是一个空盒子。
+      if (dockRows.length === 0) return null
       // 折叠态预览 = 第一条待恢复轮的内容（不是 marker 自己的「[消息回滚] …seq N」notice）。
       const preview = dockPreviewOf(dockRows)
 
@@ -3271,7 +3323,7 @@ window.__ModuleLoader__.load({
             ),
           ),
           React.createElement('span', { className: 'mopsRdLabel' + (open ? '' : ' mopsRdLabelCollapsed') }, label),
-          open ? null : React.createElement('span', { className: 'mopsRdPreview' }, preview),
+          open ? null : React.createElement('span', { className: 'mopsRdPreview', title: preview }, preview),
           React.createElement('span', { style: { marginLeft: 'auto', flex: 'none' } }, chevron),
         ),
         open ? React.createElement('div', { id: LIST_ID, className: 'mopsRdList' }, dockRows.map(rowEl)) : null,
@@ -3756,6 +3808,12 @@ window.__ModuleLoader__.load({
       var runUserEdit = (btn, block) => {
         const sid = __currentSessionId
         if (!sid) return
+        // 同一条再点铅笔 = 立即收起（0.28.1：同步判断，不等 /messages 往返；
+        // 等待期也不再把按钮 disabled —— disabled 会丢键盘焦点）。
+        if (inlineEdit && inlineEdit.block === block) {
+          closeInlineEdit()
+          return
+        }
         btn.disabled = true
         Promise.resolve()
           .then(() => ensureAssign(sid))

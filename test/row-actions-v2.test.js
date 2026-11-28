@@ -198,18 +198,11 @@ test('0.23：隐私告知并入确认正文，且三条信息都在', () => {
   assert.match(en[1], /can be restored/, '英文同样要说可恢复')
 })
 
-test('0.23：不再有独立的 revertPrivacyNote 常显块（已合并）', () => {
+test('0.30：独立的 revertPrivacyNote 常显块与样式都已删除（无人消费）', () => {
   assert.doesNotMatch(src, /'panel\.revertPrivacyNote'/, '独立隐私条应已删除')
   assert.doesNotMatch(src, /role: 'note'[\s\S]{0,80}revertPrivacyNote/, '不应再单独渲染')
-  // 样式类保留，供编辑框等复用
-  assert.match(src, /\.mopsPrivacyNote\{/, '样式类保留供复用')
-})
-
-test('0.23：隐私样式不引入裸 hex（深色模式跟随 token）', () => {
-  const at = src.indexOf("'.mopsPrivacyNote{")
-  const seg = src.slice(at, at + 400)
-  const bare = seg.split('\n').filter(l => /:\s*#[0-9a-fA-F]{3,8}/.test(l) && !l.includes('var(--dsw'))
-  assert.deepEqual(bare, [], '样式必须走 --dsw-alias-* token')
+  // 0.30.0：样式类也已经没有任何消费者，随死代码一起删（不再「保留供复用」）。
+  assert.doesNotMatch(src, /\.mopsPrivacyNote\{/, '无消费者的样式类不该留在 CSS 字符串里')
 })
 
 test('0.23：行内回滚按钮（不经过面板确认框）仍在 title 里带隐私提示', () => {

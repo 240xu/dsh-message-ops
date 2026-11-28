@@ -476,6 +476,12 @@
       var runUserEdit = (btn, block) => {
         const sid = __currentSessionId
         if (!sid) return
+        // 同一条再点铅笔 = 立即收起（0.28.1：同步判断，不等 /messages 往返；
+        // 等待期也不再把按钮 disabled —— disabled 会丢键盘焦点）。
+        if (inlineEdit && inlineEdit.block === block) {
+          closeInlineEdit()
+          return
+        }
         btn.disabled = true
         Promise.resolve()
           .then(() => ensureAssign(sid))

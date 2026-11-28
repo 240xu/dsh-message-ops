@@ -222,7 +222,8 @@ test('F6: dock.restoreHint 双字典存在 + 使用点存在（P0-4 的 must 列
   const keys = [...clientSrc.matchAll(/'dock\.restoreHint':\s*'([^']*)'/g)].map((x) => x[1])
   assert.equal(keys.length, 2, `zh/en 两本字典都须有 dock.restoreHint，实际 ${keys.length} 处`)
   assert.ok(keys[0].length > 0 && keys[1].length > 0, '文案不得为空')
-  assert.match(clientSrc, /title:\s*t\('dock\.restoreHint'\)/, 'restore 按钮缺少 title 使用点')
+  // 0.30.0：运行中标题要说明「为什么不能点」，其余时候才讲恢复语义
+  assert.match(clientSrc, /title:\s*running\s*\?\s*t\('panel\.running'\)\s*:\s*t\('dock\.restoreHint'\)/, 'restore 按钮 title 缺少使用点（运行中/平时两种）')
 })
 
 test('F6: 0.10.2 两处核心改动确实存在于源码（防止被整体回退仍绿）', () => {

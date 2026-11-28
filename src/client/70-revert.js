@@ -60,6 +60,11 @@
 
     /** dock 行标签：优先本轮 upTo（"恢复到哪"），整段行（无 upTo）才退回 marker seq。 */
     function dockRowLabel(row) {
+      // 区间行（无待恢复轮）：前缀用被遮蔽区间，而不是 marker 自己的 seq ——
+      // 后者会显示成「#3410 · seq 3400..3410」，用户会以为 #3410 是被回撤的消息。
+      if (row && row.rangeStart != null) {
+        return row.rangeEnd != null && row.rangeEnd !== row.rangeStart ? 'seq ' + row.rangeStart + '..' + row.rangeEnd : 'seq ' + row.rangeStart
+      }
       const at = row && row.upTo != null ? row.upTo : row && row.seq
       return '#' + at
     }
@@ -340,7 +345,8 @@
                 s: String(data.skipped != null ? data.skipped : 0),
               }),
             )
-            setRestoring(null)
+            // 0.30.0：复位只留在 finally —— 重拉（约 30–150ms）窗口内按钮不能再次可点，
+            // 否则连点会重复重放同一批消息。
             // 0.5.0：恢复后重建会话视图（重放消息立即可见）
             // 0.26.0：统一走 safeOpenSession（失败 warn —— 审计 §2.3 指出的 6 处吞错之一）
             safeOpenSession(sessionId, 'dock-restore')
@@ -374,18 +380,19 @@
         React.createElement(
           'div',
           { key: rowKey(row), className: 'mopsRdRow' },
-          React.createElement('span', { className: 'mopsRdRowText' }, dockRowText(row)),
+          React.createElement('span', { className: 'mopsRdRowText', title: dockRowText(row) }, dockRowText(row)),
           React.createElement(
             'button',
             {
               type: 'button',
               className: 'mopsRdRestore',
               disabled: restoring != null || running,
+              // 运行中禁用时 title 必须说「为什么不能点」，而不是继续讲恢复语义（RD-1）。
               // 0.10.2 专家组评估结论：唯一「严重度=高」的真实缺口是 restore 为**重放**语义 ——
               // 消息带新 seq 落到会话末尾，**不会回到原位**（引擎 SurfaceOp 只有 append/replace，
               // 不存在解除遮蔽的原语）。用户点下去看到消息"搬家到底部"会以为出 bug，
               // 所以把语义写在按钮上，别让人靠猜。
-              title: t('dock.restoreHint'),
+              title: running ? t('panel.running') : t('dock.restoreHint'),
               onClick: () => restoreRow(row),
             },
             restoring === rowKey(row) ? t('dock.restoring') : t('dock.restore'),
@@ -415,10 +422,13 @@
             })
           }
         } else if (rng) {
-          dockRows.push({ seq: mk.seq, preview: rangeSnippet, snippet: rangeSnippet })
+          dockRows.push({ seq: mk.seq, preview: rangeSnippet, snippet: rangeSnippet, rangeStart: rng.startSeq, rangeEnd: rng.endSeq })
         }
       }
 
+      // 没有任何可恢复行（老版本/外部写入的、没有 range 的 marker）→ 整个贴条不渲染，
+      // 否则用户点开的是一个空盒子。
+      if (dockRows.length === 0) return null
       // 折叠态预览 = 第一条待恢复轮的内容（不是 marker 自己的「[消息回滚] …seq N」notice）。
       const preview = dockPreviewOf(dockRows)
 
@@ -489,7 +499,7 @@
             ),
           ),
           React.createElement('span', { className: 'mopsRdLabel' + (open ? '' : ' mopsRdLabelCollapsed') }, label),
-          open ? null : React.createElement('span', { className: 'mopsRdPreview' }, preview),
+          open ? null : React.createElement('span', { className: 'mopsRdPreview', title: preview }, preview),
           React.createElement('span', { style: { marginLeft: 'auto', flex: 'none' } }, chevron),
         ),
         open ? React.createElement('div', { id: LIST_ID, className: 'mopsRdList' }, dockRows.map(rowEl)) : null,
