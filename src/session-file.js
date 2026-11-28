@@ -18,6 +18,29 @@ import { constants, zstdCompressSync, zstdDecompressSync } from 'node:zlib'
 
 const ZSTD_MAGIC = 0xfd2fb528
 
+/** 自有回撤/删除标记的正文前缀（legacy 身份；新事件另有 data.opsMarker）。 */
+export const MARKER_TEXT_PREFIXES = ['[消息回滚]', '[消息删除]']
+
+/**
+ * 事件是否**看起来像**本插件的回撤/删除标记（身份判定的共享单点）。
+ *
+ * 0.33.0（宿主契约）：
+ *  - 新事件带 `data.opsMarker === 'message-ops/v1'`（宿主透传额外 data 字段）；
+ *  - 旧事件靠正文前缀（legacy marker 的正文写在 message.content 里）；
+ *  - 宿主系统提示改写 / user rewind / compaction checkpoint 都没有这两个标记，
+ *    不得再被 `marker:true` 误分类（旧实现只看「有没有 replace」）。
+ *
+ * @param {object} e 单条事件
+ * @returns {boolean} 是否自有标记
+ */
+export function looksLikeOwnMarker(e) {
+  if (!e || e.type !== 'system/message') return false
+  const d = e.data || {}
+  if (d.opsMarker === 'message-ops/v1') return true
+  const text = messageText(e) || (typeof d.text === 'string' ? d.text : '')
+  return MARKER_TEXT_PREFIXES.some(prefix => String(text).trimStart().startsWith(prefix))
+}
+
 /** 带语义状态码的操作错误（单点：HTTP 直接映射 status，工具端转失败文本）。 */
 export class OpsError extends Error {
   constructor(message, status = 400) {
@@ -46,7 +69,11 @@ function textSegments(e) {
 /** 从 message 事件提取首个非空 text 块（listMessages / ops-core 共用单点）。 */
 export function messageText(e) {
   const segs = textSegments(e)
-  return segs.length ? segs[0] : ''
+  if (segs.length) return segs[0]
+  // 0.33.0：插件把说明正文迁到 data.text（宿主把所有非空 system/message 当系统
+  // 提示更新，正文会进模型上下文并诱发重复 prompt）。读侧必须仍然能取到它。
+  if (e && e.type === 'system/message' && e.data && typeof e.data.text === 'string') return e.data.text
+  return ''
 }
 
 /**
@@ -60,7 +87,9 @@ export function messageText(e) {
  */
 export function messageTextFull(e) {
   const segs = textSegments(e)
-  return segs.join('\n\n')
+  if (segs.length) return segs.join('\n\n')
+  if (e && e.type === 'system/message' && e.data && typeof e.data.text === 'string') return e.data.text
+  return ''
 }
 
 /** 与 DSH 宿主一致：帧带 checksum（ZSTD_c_checksumFlag=1）。 */
@@ -347,7 +376,14 @@ export function listMessages(events) {
       // id：宿主持久化的消息身份（user 在 data.id、assistant 在 data.message.id），
       // 供 0.2.0 assistant-actions 槽（ownerProps={messageId}）反查 seq。
       // marker：本事件是 revert/delete 落定的 replace 标记 → 对话框据此提供「恢复」模式。
-      const isReplaceMarker = !!(e.surfaceOp && typeof e.surfaceOp === 'object' && e.surfaceOp.op === 'replace')
+      // 0.33.0：marker 只认**自有**回撤/删除标记。旧实现「任何 replace 都算 marker」，
+      // 把宿主系统提示改写（234 条/语料）、compaction checkpoint、甚至一条 user rewind
+      // 也算成活跃 marker；非自有 marker 的 restoreProgress 恒 null → 客户端渲染出
+      // 「点恢复必 409」的死行，并且会命中 /undo 的目标选择。
+      const isReplaceMarker =
+        e.type === 'system/message' &&
+        !!(e.surfaceOp && typeof e.surfaceOp === 'object' && e.surfaceOp.op === 'replace') &&
+        looksLikeOwnMarker(e)
       const source = e.data && e.data.source
       // 0.27.0：restore 重放写出的 user/message 带 `source.replayedFrom`（原消息 seq）。
       // 它必须仍然渲染成用户消息（kind 仍是 'user'），但不能被当成「用户又说了话」

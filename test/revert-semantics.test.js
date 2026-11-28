@@ -260,12 +260,14 @@ test('② dock 行标签用本轮 upTo，不用 marker 自身 seq（否则每行
 test('③ /undo 只选「当前可见的真实用户输入」，不得选 marker / 助手 / 注入行', () => {
   const pick = extractClientFn('pickRevertTarget', ['isRevertTarget'])
   const rows = [
-    { seq: 3, role: 'user', sourceKind: 'user', visible: true },
+    { seq: 3, role: 'user', sourceKind: 'user', visible: true, fullText: '三' },
     { seq: 4, role: 'assistant', sourceKind: 'model', visible: true },
-    { seq: 9, role: 'user', sourceKind: 'user', visible: true },
+    { seq: 9, role: 'user', sourceKind: 'user', visible: true, fullText: '九' },
     { seq: 10, role: 'assistant', sourceKind: 'model', visible: true },
-    { seq: 20, role: 'user', sourceKind: 'tool-jobs', visible: true }, // 注入行
-    { seq: 44, role: 'system', sourceKind: null, visible: true, marker: true }, // marker 自己
+    { seq: 20, role: 'user', sourceKind: 'tool-jobs', visible: true, fullText: '注入' }, // 注入行
+    { seq: 44, role: 'system', sourceKind: null, visible: true, marker: true, fullText: 'm' }, // marker 自己
+    // 宿主自己的 user rewind：user/message + replace + 空 content —— 不是可回撤目标
+    { seq: 50, role: 'user', sourceKind: 'user', visible: true, marker: true, fullText: '' },
   ]
   assert.equal(pick(rows).seq, 9, '最后一条真实用户输入是 9（20 是注入、44 是 marker）')
   assert.equal(pick([{ seq: 44, role: 'system', visible: true, marker: true }]), null, '只有 marker 时没有可回撤目标')

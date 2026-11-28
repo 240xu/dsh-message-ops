@@ -128,3 +128,35 @@ surface 节点，会出现在模型请求里。**有意保留**：
 - 改成结构化字段要把宿主读取面一起改，收益不抵风险。
 
 代价：模型会看到内部 seq 编号。只在确实需要压缩上下文时才考虑换文案。
+
+---
+
+## D-8 修订（2026-11-28）：说明正文不再进模型上下文，改放 `data.text`
+
+**新证据（宿主 0.2.2-rc.5 源码 + 真实 projection 实测）**
+
+`dsh-agent-loop` 的 `SystemPromptProjection` 把**每一条** `system/message` 都当系统
+提示节点（`runtime-context.ts:78-89`，不看 `source.kind`）。插件原先把
+`[消息回滚] …` / `[消息恢复] …` 写进 `message.content`：
+
+- notice 是 **append**，不递增 `surface.contentGeneration` → 下一 step
+  `startsSeries=false`，宿主发现 `latest.text !== rendered` → **再 append 一条完整
+  系统提示**，notice 正文同时留在模型历史里（重复 prompt + 内部 seq 泄露）；
+- marker 是 **replace** → `startsSeries=true`，宿主把该节点**改写成空**；
+  未触发 series 时同样会追加重复 prompt。
+
+实测：带正文 notice 的 derived 消息数 = 10，`content: []` = 9（正文确实进了模型历史）；
+宿主对 `content: []` 的 marker / notice / discard 全部 PASS 格式闸与运行时闸。
+
+**决策修订**
+
+说明正文改为 `data.text`（宿主透传额外 data 字段，实测 PASS），`message.content`
+恒为 `[]`；新 marker/notice 另带 `data.opsMarker: 'message-ops/v1'` 作正向身份。
+`/text`、`/messages`、dock 预览、日志排障仍能读到正文 —— 只是**模型不再看到**。
+
+保留 D-8 的原意（日志与用户可解释「为什么上下文缺了一段」），放弃「强塞进模型上下文」
+这一手段：宿主并不允许第三方占用 system 提示通道，继续写正文等于让宿主反复重写
+系统提示。旧日志里的 marker 正文继续可读（读侧回退 `data.text` → `message.content`）。
+
+**影响**：0.33.0 起模型不再收到回撤/恢复说明；如需让模型知情，应另走
+developer/system 之外的官方 seam（当前没有稳定 seam，故不做）。

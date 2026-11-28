@@ -67,7 +67,7 @@ test('A1 · 提取器自证：抽出来的东西必须真能跑（不是又一�
       type: 'system/message',
       surfaceOp: { op: 'replace', startSeq: 0, endSeq: 0 },
       sourceEventSeqs: [0],
-      data: { message: { content: [{ type: 'text', text: 'm' }] } },
+      data: { opsMarker: 'message-ops/v1', message: { content: [{ type: 'text', text: 'm' }] } },
     },
   ]
   const plan = oc.planRestore(events, 1)

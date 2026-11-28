@@ -3050,7 +3050,11 @@ window.__ModuleLoader__.load({
         row.visible === true &&
         row.shadowed !== true &&
         row.role === 'user' &&
-        row.sourceKind === 'user'
+        row.sourceKind === 'user' &&
+        // 0.33.0：宿主自己做 user 消息 rewind 时会写 user/message + replace 且
+        // content 为空；它不是可回撤的“我发的消息”（原先会被 /undo 选中并回撤）。
+        row.marker !== true &&
+        String(row.fullText ?? '').trim() !== ''
       )
     }
 

@@ -35,7 +35,7 @@ function setup(t) {
     {
       type: 'system/message', seq: 4, time: 4,
       surfaceOp: { op: 'replace', startSeq: 2, endSeq: 3 },
-      data: { id: 'm1', message: { role: 'system', content: [] } },
+      data: { id: 'm1', opsMarker: 'message-ops/v1', message: { role: 'system', content: [] } },
     },
   ]
   fs.writeFileSync(path.join(dir, 'session.v4.jsonl.zstd'), encodeSessionFile(header, events))

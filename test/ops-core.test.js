@@ -68,7 +68,7 @@ test('planRestore：从 revert 标记事件规划重放（含 user/assistant，�
 test('planRestore：兼容 start/end 拼写（dsh-src 较新引擎形状）', () => {
   const events = [
     msg('user/message', 0, 'a'),
-    { type: 'system/message', seq: 1, surfaceOp: { op: 'replace', start: 0, end: 0 }, sourceEventSeqs: [0] },
+    { type: 'system/message', seq: 1, data: { opsMarker: 'message-ops/v1' }, surfaceOp: { op: 'replace', start: 0, end: 0 }, sourceEventSeqs: [0] },
   ]
   const plan = planRestore(events, 1)
   assert.equal(plan.startSeq, 0)
@@ -83,7 +83,7 @@ test('planRestore：非标记事件 / 越界 seq 拒绝；空可重放区间改�
   // 0.5.6：区间内只有 tool 事件 → 不再 409，返回空可重放计划（停用语义）
   const onlyTool = [
     { type: 'tool/call', seq: 0, data: { name: 'bash' } },
-    { type: 'system/message', seq: 1, surfaceOp: { op: 'replace', startSeq: 0, endSeq: 0 }, sourceEventSeqs: [0] },
+    { type: 'system/message', seq: 1, data: { opsMarker: 'message-ops/v1' }, surfaceOp: { op: 'replace', startSeq: 0, endSeq: 0 }, sourceEventSeqs: [0] },
   ]
   const plan = planRestore(onlyTool, 1)
   assert.equal(plan.replayable.length, 0, '空可重放 = 接受为停用计划')
@@ -127,7 +127,9 @@ test('applyRestore：重放 append 干净文本（0.6.0 无前缀）+ system 说
   assert.equal(result.skipped, 0)
   assert.equal(appended.length, 3)
   assert.equal(appended[0].type, 'system/message')
-  assert.match(appended[0].data.message.content[0].text, /\[消息恢复\] 重放 seq 3\.\.4 的 2 条消息/)
+  // 0.33.0：说明正文迁到 data.text（content 必须为空，否则会进模型系统提示）
+  assert.deepEqual(appended[0].data.message.content, [], '说明正文不得写进 content')
+  assert.match(appended[0].data.text, /\[消息恢复\] 重放 seq 3\.\.4 的 2 条消息/)
   assert.equal(appended[1].type, 'user/message')
   // v4 契约：user/message 的消息本体字段直接摊在 data 上（0.8.1 P0 修正）
   assert.equal(appended[1].data.content[0].text, '第二问', '0.6.0 对齐 opencode：无前缀')
@@ -306,7 +308,7 @@ test('planRestore 空可重放区间返回空计划；applyRestore 发停用 not
   const events = [
     { seq: 1, type: 'system/message', data: { turn: 1, step: 1, message: {} } },
     { seq: 8, type: 'tool/result', data: { message: {} } },
-    { seq: 9, type: 'system/message', data: { turn: 1, step: 2, message: {} },
+    { seq: 9, type: 'system/message', data: { turn: 1, step: 2, opsMarker: 'message-ops/v1', message: {} },
       surfaceOp: { op: 'replace', startSeq: 8, endSeq: 8 } },
   ];
   const plan = planRestore(events, 9);
@@ -319,7 +321,8 @@ test('planRestore 空可重放区间返回空计划；applyRestore 发停用 not
   // notice 停用 + restoresSeq 指向标记（dock 由此移除该行）
   assert.equal(appended.length, 1, '只发 notice');
   assert.equal(appended[0].data.restoresSeq, 9);
-  assert.match(appended[0].data.message.content[0].text, /无可重放/);
+  assert.deepEqual(appended[0].data.message.content, [], '正文在 data.text，content 必须为空');
+  assert.match(appended[0].data.text, /无可重放/);
   assert.ok(appended[0].data.turn > 0 && appended[0].data.message.id, 'v4 准入字段齐');
 });
 
@@ -360,7 +363,10 @@ test('磁盘计划/构建器：可见节点剔除遮蔽、marker 字段逐项镜
   assert.equal(ev.data.step, 6);
   assert.ok(ev.data.message.id.length > 0);
   assert.equal(ev.data.message.role, 'system');
-  assert.deepEqual(ev.data.message.content[0], { type: 'text', text: 'x' });
+  // 0.33.0（宿主 P0）：正文不得进 content（宿主会当系统提示更新），改放 data.text。
+  assert.deepEqual(ev.data.message.content, []);
+  assert.equal(ev.data.text, 'x');
+  assert.equal(ev.data.opsMarker, 'message-ops/v1');
   assert.deepEqual(ev.sourceEventSeqs, [14]);
   assert.deepEqual(ev.surfaceOp, { op: 'replace', startSeq: 14, endSeq: 14 });
   assert.equal(Object.keys(ev.surfaceOp).length, 3, 'replace op 恰好 3 键（引擎 isReplaceOp）');

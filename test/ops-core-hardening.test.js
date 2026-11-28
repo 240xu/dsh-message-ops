@@ -105,6 +105,7 @@ const marker = (seq, startSeq, endSeq, shadowedSeqs, text) => ({
   data: {
     turn: 2,
     step: 1,
+    opsMarker: 'message-ops/v1',
     message: {
       id: 'mk' + seq,
       role: 'system',
@@ -533,6 +534,7 @@ test('⑦ 反向区间且无 provenance：无法等价推导 → 不误重放、
       data: {
         turn: 2,
         step: 1,
+        opsMarker: 'message-ops/v1',
         message: { id: 'x', role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: 'm' }] },
       },
       surfaceOp: { op: 'replace', startSeq: 9, endSeq: 8 },

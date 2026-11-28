@@ -34,7 +34,7 @@ test('S-1：planRestore 对多段消息产出完整全文，不是首段', () =>
       type: 'system/message',
       surfaceOp: { op: 'replace', startSeq: 2, endSeq: 2 },
       sourceEventSeqs: [2],
-      data: { turn: 2, step: 1, message: { role: 'system', content: [{ type: 'text', text: '[marker]' }] } },
+      data: { turn: 2, step: 1, opsMarker: 'message-ops/v1', message: { role: 'system', content: [{ type: 'text', text: '[marker]' }] } },
     },
   ]
   const plan = planRestore(events, 3)

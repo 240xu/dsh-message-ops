@@ -21,7 +21,7 @@ import { OpsError } from './session-file.js'
  * @module dsh-message-ops/ops-core
  */
 
-import { readReplaceOp, messageText, messageTextFull, computeShadowed } from './session-file.js'
+import { readReplaceOp, messageText, messageTextFull, computeShadowed, looksLikeOwnMarker, MARKER_TEXT_PREFIXES } from './session-file.js'
 
 // messageText 的单点实现在 session-file.js（listMessages 同用）；此处转出保持
 // 既有导入面兼容（ops-core 的 messageText 调用方不受影响）。
@@ -38,7 +38,7 @@ export { messageText }
  * 界面上表现为「恢复之后又多出一条『回滚后的节点』」。实测语料里已经出现过
  * 5 次（seq 3424/3658/3689/3721/3746），全部由 dock 用 `mk.seq` 当目标造成。
  */
-export const MARKER_TEXT_PREFIXES = ['[消息回滚]', '[消息删除]']
+export { MARKER_TEXT_PREFIXES }
 
 /** 任何带 well-formed replace surfaceOp 的 system/message（含宿主的系统提示改写）。 */
 export function isMarkerEvent(e) {
@@ -57,19 +57,11 @@ export function isOwnMarkerEvent(e) {
   if (e.type !== 'system/message') return false
   const src = e.data && e.data.message && e.data.message.source
   // 只认 system 消息（compaction checkpoint 是 user/message，tool 改写是 tool/result）。
-  // 无 source 的 system/message 只可能来自旧日志/夹具（宿主格式闸要求 source），放行。
   if (src && (typeof src.kind !== 'string' || !src.kind.startsWith('system'))) return false
-  // 宿主的系统提示改写覆盖 surface 头节点（节点 0），正文是系统提示而不是我们的文案；
-  // 我们的回撤标记即使回撤到第一条（包含节点 0）也一定带 [消息回滚]/[消息删除] 前缀。
-  const sources = Array.isArray(e.sourceEventSeqs) ? e.sourceEventSeqs : []
-  if (sources.includes(0) && sources.length > 1 && src && src.kind === 'system-prompt') {
-    const msg = e.data && e.data.message
-    const content = msg && msg.content
-    const text =
-      Array.isArray(content) && content[0] && typeof content[0].text === 'string' ? content[0].text.trimStart() : ''
-    if (!MARKER_TEXT_PREFIXES.some(prefix => text.startsWith(prefix))) return false
-  }
-  return true
+  // 0.33.0（宿主契约）：身份判据改为**正向**证据 —— data.opsMarker 或正文前缀。
+  // 旧的「sources 含字面量 0」守卫在真实日志里恒不命中（surface 头节点是 seq 5/6），
+  // 于是宿主的单节点系统提示改写也被当成自有 marker（语料 227/234 条）。
+  return looksLikeOwnMarker(e)
 }
 
 export function planRevert(surface, targetSeq) {
@@ -530,7 +522,13 @@ export function applySurfaceReplace(session, startSeq, endSeq, sourceEventSeqs, 
   const data = {
     turn: ts.turn,
     step: ts.step,
-    message: { id: randomUUID(), role: 'system', source: messageSource('system', 4), content: [{ type: 'text', text: noticeText }] },
+    // 0.33.0（宿主 P0）：正文**不写进 content**。宿主 SystemPromptProjection 把
+    // 每个非空 system/message 当系统提示节点：append 型会追加重复 prompt 并让正文
+    // 进模型上下文，replace 型会在下一 series 被改写成空。记账文案放 data.text，
+    // 宿主格式闸与运行时闸均 PASS（实测），模型不再可见。
+    message: { id: randomUUID(), role: 'system', source: messageSource('system', 4), content: [] },
+    text: noticeText,
+    opsMarker: 'message-ops/v1',
   }
   if (replaceShape) {
     return session.append('system/message', data, { surfaceOp: replaceOpFor(replaceShape, startSeq, endSeq), sourceEventSeqs: sources })
@@ -697,7 +695,10 @@ export function applyRestore(session, plan, { flush } = {}) {
     {
       turn: ts.turn,
       step: ts.step,
-      message: { id: randomUUID(), role: 'system', source: messageSource('system', 4), content: [{ type: 'text', text: notice }] },
+      // 同 applySurfaceReplace：正文放 data.text（模型不可见），content 必须为空。
+      message: { id: randomUUID(), role: 'system', source: messageSource('system', 4), content: [] },
+      text: notice,
+      opsMarker: 'message-ops/v1',
       restoresSeq: plan.restoreSeq,
       restoredSourceSeqs: plan.discard ? [] : plan.replayable.map(i => i.seq),
       ...(plan.discard ? { discarded: true } : {}),
@@ -1309,7 +1310,13 @@ export function buildMarkerEvent({ seq, time, turnStep, text, startSeq, endSeq, 
     data: {
       turn: turnStep.turn,
       step: turnStep.step,
-      message: { id: randomUUID(), role: 'system', source: messageSource('system', version), content: [{ type: 'text', text }] },
+      message:
+        version === 4
+          ? { id: randomUUID(), role: 'system', source: messageSource('system', version), content: [] }
+          : { id: randomUUID(), role: 'system', source: messageSource('system', version), content: [{ type: 'text', text }] },
+      // v4：正文放 data（宿主透传额外字段），模型不可见；v3 的精确键校验会拒绝额外
+      // 字段，而 v3 写入已由磁盘路径整体拒绝（见 index.js），这里只为历史夹具保留。
+      ...(version === 4 ? { text, opsMarker: 'message-ops/v1' } : {}),
     },
     sourceEventSeqs: sources,
     surfaceOp: { op: 'replace', startSeq, endSeq },
@@ -1333,7 +1340,11 @@ export function buildRestoreNoticeEvent({ seq, time, turnStep, text, restoreSeq,
     data: {
       turn: turnStep.turn,
       step: turnStep.step,
-      message: { id: randomUUID(), role: 'system', source: messageSource('system', version), content: [{ type: 'text', text }] },
+      message:
+        version === 4
+          ? { id: randomUUID(), role: 'system', source: messageSource('system', version), content: [] }
+          : { id: randomUUID(), role: 'system', source: messageSource('system', version), content: [{ type: 'text', text }] },
+      ...(version === 4 ? { text, opsMarker: 'message-ops/v1' } : {}),
       restoresSeq: restoreSeq,
       ...(restored.length > 0 ? { restoredSourceSeqs: restored } : {}),
       ...(discard ? { discarded: true } : {}),

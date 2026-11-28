@@ -185,7 +185,10 @@ test('② live 路径 delete 普通消息 → 成功（证明闸只咬 marker，
   const replaceEvent = appended.find(e => e.data && e.data.message)
   assert.ok(replaceEvent, '应有一条 system/message 说明')
   assert.equal(replaceEvent.type, 'system/message', 'replace 事件的类型必须是 system/message（宿主 v4 准入）')
-  assert.deepEqual(replaceEvent.data.message.content[0].text, '[消息删除] 已遮蔽 seq 14', '说明文案必须如实指向被遮蔽的那一条')
+  // 0.33.0：正文放 data.text（content 必须为空，宿主会把它当系统提示更新）。
+  assert.deepEqual(replaceEvent.data.message.content, [], '说明不得写进 content')
+  assert.equal(replaceEvent.data.text, '[消息删除] 已遮蔽 seq 14', '说明文案必须如实指向被遮蔽的那一条')
+  assert.equal(replaceEvent.data.opsMarker, 'message-ops/v1', '新 marker 必须带正向身份')
 })
 
 test('② live 路径 revert 普通消息 → 成功（且未触 marker 闸）', async () => {

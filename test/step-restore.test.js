@@ -17,7 +17,7 @@ function fixtures() {
   events.push({ seq: 15, type: "tool/result", time: 1700000000015, data: { turn: 1, step: 1, message: { id: "m15", role: "tool", source: { kind: "tool" }, content: [{ type: "text", text: "T" }] } }, surfaceOp: "append" });
   events.push({
     seq: 20, type: "system/message", time: 1700000000020,
-    data: { turn: 1, step: 1, message: { id: "mk20", role: "system", source: { kind: "system-prompt" }, content: [{ type: "text", text: "marker" }] } },
+    data: { turn: 1, step: 1, opsMarker: "message-ops/v1", message: { id: "mk20", role: "system", source: { kind: "system-prompt" }, content: [{ type: "text", text: "marker" }] } },
     surfaceOp: { op: "replace", startSeq: 11, endSeq: 15 },
     sourceEventSeqs: [11, 12, 13, 14, 15],
   });
