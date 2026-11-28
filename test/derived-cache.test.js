@@ -118,7 +118,7 @@ test("running / runningSource 每请求重算，不进缓存", async () => {
   assert.equal((await opsList(ctxFor({ status: "idle" }), SID)).running, false)
 })
 
-test("缓存条目不含 raw events，且 LRU 上限 16", async () => {
+test("缓存条目不含 raw events，且 LRU 上限 48", async () => {
   derivedCache.clear()
   await opsList(ctxFor(), SID)
   assert.equal(derivedCache.size, 1)
@@ -130,9 +130,10 @@ test("缓存条目不含 raw events，且 LRU 上限 16", async () => {
   assert.deepEqual(Object.keys(derived).sort(), ["header", "messages", "shadowed", "turnEndSeq"])
   assert.equal(derived.messages.length, listMessages(EVENTS).length)
 
-  // 再灌 20 个真实会话日志 → 上限必须是 16，且最早插入的被淘汰
+  // 再灌 60 个真实会话日志 → 上限必须是 48（0.33.4：16 在顺序浏览 20 个会话时 0% 命中），
+  // 且最早插入的被淘汰
   const extra = [];
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 60; i++) {
     const id = `session-00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
     const dir = path.join(process.env.DSH_HOME, "sessions", "proj-lru", id);
     fs.mkdirSync(dir, { recursive: true });
@@ -140,7 +141,7 @@ test("缓存条目不含 raw events，且 LRU 上限 16", async () => {
     extra.push(path.join(dir, "session.v3.jsonl.zstd"));
   }
   for (const p of extra) await loadDerived(p);
-  assert.equal(derivedCache.size, 16, `LRU 未生效：size=${derivedCache.size}`)
+  assert.equal(derivedCache.size, 48, `LRU 未生效：size=${derivedCache.size}`)
   assert.equal(derivedCache.has(logPath), false, "最早插入的条目应被淘汰")
 })
 

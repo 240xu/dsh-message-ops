@@ -232,11 +232,33 @@ export function readSessionFile(file) {
 
 /** Read only the first zstd frame (header); a damaged body cannot block titles. */
 export function readSessionHeader(file) {
-  const buf = fs.readFileSync(file)
+  // 0.33.4（perf-audit #4）：只读前 64KB。标题解析每次 /messages 都会兜底调用，
+  // 旧实现 readFileSync 整份日志只为解压第 0 帧（15.8MB → 52.7ms，131MB 推算 430ms）。
+  // 头帧超过 64KB 或读不全时退回整份读（自愈，不改语义）。
+  const HEAD_BYTES = 64 * 1024
+  let buf
+  try {
+    const fd = fs.openSync(file, 'r')
+    try {
+      const size = fs.fstatSync(fd).size
+      const cap = Math.min(size, HEAD_BYTES)
+      buf = Buffer.allocUnsafe(cap)
+      const read = fs.readSync(fd, buf, 0, cap, 0)
+      buf = buf.subarray(0, read)
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    buf = fs.readFileSync(file)
+  }
   if (buf.length < 4 || buf.readUInt32LE(0) !== ZSTD_MAGIC) {
     throw new Error(`session log ${file}: no zstd header frame`)
   }
-  const parsed = zstdFrameEnd(buf, 0)
+  let parsed = zstdFrameEnd(buf, 0)
+  if (parsed.error === 'truncated' && buf.length < fs.statSync(file).size) {
+    buf = fs.readFileSync(file)
+    parsed = zstdFrameEnd(buf, 0)
+  }
   if (parsed.error) throw new Error(`session log ${file}: ${parsed.error} header frame`)
   const text = zstdDecompressSync(buf.subarray(0, parsed.end)).toString('utf8')
   for (const line of text.split('\n')) {

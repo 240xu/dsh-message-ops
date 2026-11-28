@@ -625,7 +625,9 @@ function withResolveDiag(err, diag) {
 //  - m.shadowed            ← 判据恒为 computeShadowed（纯文件派生，与 live 无关，
 //    0.9.6 起藏行判据就是它而不是 visible）；但**写在每请求的浅拷贝上**，
 //    缓存对象本身永不被改写 —— 跨请求零串扰。
-const DERIVED_CACHE_MAX = 16
+// 0.33.4（perf-audit #6）：16 → 48。顺序浏览 20 个会话时 16 会 0% 命中
+// （每次 miss 都把自己下次要用的条目挤出去），48 覆盖一次翻页。
+const DERIVED_CACHE_MAX = 48
 const derivedCache = new Map() // logPath -> { mtimeMs, size, promise }
 
 /**
@@ -707,7 +709,10 @@ async function buildDerived(logPath) {
     // 3721/3746 全是这么来的）。
     //
     // 正向修法：range 是 marker 的语义本体（"我遮蔽了谁"），dock 只该用它。
-    const range = readReplaceOp(events.find(x => x && x.seq === m.seq) || null)
+    // 0.33.4（perf-audit #3）：用已建好的 restoreIndex.bySeq 查事件本体。
+    // 旧实现每个 marker 都对全部事件做一次 find → O(markers × events) 二次方，
+    // 实测 10 marker × 22k 事件 62ms、100 marker × 165k 事件 4–5s。
+    const range = readReplaceOp((restoreIndex && restoreIndex.bySeq.get(m.seq)) || null)
     if (range) m.range = range
     m.pendingTurns = pendingRestoreTurnsFromIndex(restoreIndex, m.seq, prog).map(t => ({
       upTo: t.seqs[t.seqs.length - 1],

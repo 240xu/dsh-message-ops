@@ -846,6 +846,7 @@ window.__ModuleLoader__.load({
       const [scrollTop, setScrollTop] = useState(0)
       const [viewport, setViewport] = useState(480)
       const listRef = useRef(null)
+      const scrollRaf = useRef(null)
       const searchRef = useRef(null)
       const panelRef = useRef(null)
       const scrimRef = useRef(null)
@@ -1246,9 +1247,15 @@ window.__ModuleLoader__.load({
       }, [open, confirmDelete, confirmAction])
 
       const baseRows = query.trim() ? hits || [] : messages
-      const rows = baseRows
-        .filter(m => m && m.role !== 'system' && (role === 'all' || m.role === role) && (includeShadowed || !m.shadowed))
-        .sort((a, b) => b.seq - a.seq)
+      // 0.33.4（perf-audit #2）：派生值进 useMemo。旧实现每次滚动 setScrollTop
+      // 都触发一次渲染 → 全量 filter+sort（实测 50k 行 10–19ms/帧，超 16.7ms 预算）。
+      const rows = useMemo(
+        () =>
+          baseRows
+            .filter(m => m && m.role !== 'system' && (role === 'all' || m.role === role) && (includeShadowed || !m.shadowed))
+            .sort((a, b) => b.seq - a.seq),
+        [baseRows, role, includeShadowed],
+      )
       const activeIndex = picked ? rows.findIndex(m => m.seq === picked.seq) : -1
 
       const clearPick = () => {
@@ -1556,9 +1563,19 @@ window.__ModuleLoader__.load({
       // 「能回滚 AI 消息却静默不回填」的旁路，故回滚按钮同样限定为用户消息。
       // 删除按钮仍用 canAct —— 删单条 AI 消息是合理能力，不受此限。
       const canRevert = canAct && pickedLive && pickedLive.role === 'user'
-      const visibleCount = messages.filter(m => m.role !== 'system' && m.visible && !m.shadowed).length
-      const shadowedCount = messages.filter(m => m.role !== 'system' && m.shadowed).length
-      const totalCount = messages.filter(m => m.role !== 'system').length
+      // 单趟计数（原先 3 次 filter + 每帧重算）。
+      const [visibleCount, shadowedCount, totalCount] = useMemo(() => {
+        let visible = 0
+        let shadowed = 0
+        let total = 0
+        for (const m of messages) {
+          if (!m || m.role === 'system') continue
+          total += 1
+          if (m.shadowed) shadowed += 1
+          else if (m.visible) visible += 1
+        }
+        return [visible, shadowed, total]
+      }, [messages])
       const revertImpact = pickedLive ? messages.filter(m => m.role !== 'system' && !m.shadowed && m.seq >= pickedLive.seq) : []
       const revertCount = revertImpact.length
       const revertVisibleCount = revertImpact.filter(m => m.visible).length
@@ -1807,7 +1824,17 @@ window.__ModuleLoader__.load({
                     'aria-busy': state === 'loading' || showSearchLoading ? 'true' : undefined,
                     'aria-activedescendant': state === 'ready' && activeRendered ? 'mops-opt-' + picked.seq : undefined,
                     onKeyDown: handleListKeyDown,
-                    onScroll: e => setScrollTop(e.currentTarget.scrollTop),
+                    onScroll: e => {
+                      // 0.33.4：滚动按帧合批，避免每个 scroll 事件都重渲染。
+                      const top = e.currentTarget.scrollTop
+                      if (scrollRaf.current != null) return
+                      const raf =
+                        typeof requestAnimationFrame === 'function' ? requestAnimationFrame : cb => setTimeout(cb, 16)
+                      scrollRaf.current = raf(() => {
+                        scrollRaf.current = null
+                        setScrollTop(top)
+                      })
+                    },
                   },
                   state === 'loading' || state === 'idle'
                     ? React.createElement('div', { className: 'mopsEmpty', role: 'status', 'aria-live': 'polite' }, t('panel.loading'))
