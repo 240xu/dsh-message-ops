@@ -368,9 +368,12 @@ export function assertUnarchiveAllowed(sessionId) {
   // 会被自己的闸 409，随后 unarchive 被吞掉 → 侧栏永远不回来（真机 P1）。
   if (isSessionId(sessionId) && sessionIdVariants(sessionId).some(v => allowedUnarchive.has(v))) return
   const hit = isSessionId(sessionId) ? findTrashBySession(sessionId) : null
-  if (hit) {
-    throw new OpsError('session is in message-ops trash; use its Restore action instead of unarchive', 409)
-  }
+  if (!hit) return
+  // 0.35.5：pending-move 表示**文件从未搬走**（live 删除只 archive）。此时官方
+  // Unarchive 是安全的：会话还在原路径、能正常打开。只有已搬进 trash 的条目
+  // 才必须拦（否则侧栏出现一条打不开的会话）。
+  if (hit.state === 'pending-move') return
+  throw new OpsError('session is in message-ops trash; use its Restore action instead of unarchive', 409)
 }
 
 /** 插件 restore 期间放行官方 unarchiving 事件（按全变体登记）。 */
@@ -482,19 +485,57 @@ async function archiveByVariant(registry, sessionId) {
   throw lastError || new OpsError('archive failed', 500)
 }
 
+/**
+ * 宿主是否仍把会话记为 archived（按任一 id 变体）。
+ * @param {object} registry workspace registry
+ * @param {string[]} variants 会话 id 的两种拼写
+ * @returns {boolean|null} true/false；registry 不暴露该集合时 null
+ */
+function isArchivedByVariant(registry, variants) {
+  let archived
+  try {
+    archived = registry && registry.archivedSessionIds
+  } catch {
+    return null
+  }
+  if (!Array.isArray(archived)) return null
+  return variants.some(v => archived.includes(v))
+}
+
+/**
+ * 取消归档：按 archived 集合挑**宿主认识的那种拼写**，并校验结果。
+ *
+ * 0.35.5（真机 P1）：宿主的 `unarchiveSession(id)` 对不在 archived 集合里的 id 是
+ * **静默 no-op**（不抛错、也不清集合）。旧实现从裸 uuid 开始试、第一次不抛就返回，
+ * 于是 restore 返回 200 但侧栏行永远是 archived。
+ * @param {object} registry workspace registry
+ * @param {string} sessionId 会话 id（任一拼写）
+ * @returns {Promise<string>} 实际生效的拼写
+ */
 async function unarchiveByVariant(registry, sessionId) {
+  const variants = sessionIdVariants(sessionId)
+  const archived = (() => {
+    try {
+      return Array.isArray(registry.archivedSessionIds) ? registry.archivedSessionIds : null
+    } catch {
+      return null
+    }
+  })()
+  // 先试当前 archived 集合里的拼写；其余拼写只在 no-op/失败后兜底。
+  const ordered = archived ? [...variants.filter(v => archived.includes(v)), ...variants.filter(v => !archived.includes(v))] : variants
   let lastError = null
-  for (const variant of sessionIdVariants(sessionId)) {
+  for (const variant of ordered) {
     try {
       await registry.unarchiveSession(variant)
-      return variant
     } catch (err) {
       lastError = err
+      continue
     }
+    const stillArchived = isArchivedByVariant(registry, variants)
+    if (stillArchived === false || stillArchived === null) return variant
+    // stillArchived === true → 这次调用是 no-op，换下一种拼写。
   }
-  // 0.35.4：静默吞掉会让 restore 返回 200 但侧栏行永远不回来（真机 P1）。
-  // 两种拼写都失败 → 明确报错，让用户/日志看到未归档状态。
-  throw new OpsError(`unarchive failed: ${lastError && lastError.message ? lastError.message : 'registry rejected both id variants'}`, 500)
+  throw new OpsError(`unarchive failed: ${lastError && lastError.message ? lastError.message : 'session is still archived after trying both id variants'}`, 500)
 }
 
 /**
