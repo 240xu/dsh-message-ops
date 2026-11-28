@@ -9,24 +9,6 @@ window.__ModuleLoader__.load({
   factory: require => {
     const React = require('react')
     const { useCallback, useEffect, useRef, useState } = React
-    // 0.26.0：官方 primitives 回到本文件的依赖面（编辑框改用官方定位 / 点外关闭）。
-    //
-    // 为什么能直接 require：client-modules 的 require 第一分支就是 **platform seed 表**
-    // 命中（host shell bundle 的 seed 表显式列了 '@deepseek-ai/dsh-client-ui-primitives'），
-    // 与是否在 package.json 的 dsh.client.external 里声明无关。0.20.0 的 IconQuote
-    // 已经用同一条路径拿过组件，有实证。
-    //
-    // 拿不到时不能炸（老宿主 / 测试桩）：两个 hook 退化成**同签名 no-op**，
-    // 保证 hooks 调用顺序在所有环境里恒定（条件调用 hook 是 React 的硬违规）。
-    let __primitives = null
-    try {
-      __primitives = require('@deepseek-ai/dsh-client-ui-primitives')
-    } catch {
-      /* 老宿主：走下面的降级定位；编辑本身不受影响 */
-    }
-    const useAnchoredPosition = (__primitives && __primitives.useAnchoredPosition) || (() => null)
-    const useDismissOnOutsidePointer = (__primitives && __primitives.useDismissOnOutsidePointer) || (() => {})
-
     const SLOT = 'conversation.session.header.actions'
     const ROW_ID = 'message-ops'
     const OVERLAY_SLOT = 'shell.overlay'
@@ -2060,17 +2042,6 @@ window.__ModuleLoader__.load({
     //
     // 为什么不用 fork：「分叉」的语义是源会话一字不动；同一个「编辑」动作若在铅笔里
     // 改写源会话、在分叉里保留源会话，就是两套相反语义 —— 用户无法预期。
-    const EDIT_EVENT = 'dsh-message-ops:edit'
-    const EDIT_ID = 'message-ops-edit-resend'
-    const EDIT_STYLE_ID = 'dsh-message-ops-edit-style'
-    /** 视口边距 / 与锚点的间距：与官方 Menu 的 PANEL_MARGIN / PANEL_GAP 对齐。 */
-    const EDIT_PANEL_MARGIN = 12
-    const EDIT_PANEL_GAP = 8
-    /** 浮层宽度跟随目标消息块，落在 280~560 之间（不再是固定 560 居中模态）。 */
-    const EDIT_PANEL_MIN_WIDTH = 280
-    const EDIT_PANEL_MAX_WIDTH = 560
-    /** 锚点下方空间不足这个预算就上翻（官方 useAnchoredPosition 只 clamp、不翻转）。 */
-    const EDIT_FLIP_MIN_HEIGHT = 260
     /**
      * 官方 session 引用来源标签。
      *
@@ -2080,37 +2051,6 @@ window.__ModuleLoader__.load({
      * 运行时**不做白名单校验**（已读 dsh-api-session-controller 的 retainScope 源码）。
      */
     const EDIT_SOURCE = 'messageEdit'
-
-    /**
-     * 浮层落座决策（**纯函数**，可真执行断言）。
-     *
-     * 官方 `useAnchoredPosition` 只做视口 clamp，**不翻转**（已读 shell bundle 里的
-     * 实现：算完 top/bottom 后只有 Math.min/max，没有 side 切换）。所以「下方空间不够
-     * 就上翻」由本层决定，再把 side 交给官方 hook —— 定位本身仍由官方实现，
-     * 我们只补一个官方没有的输入。
-     *
-     * @param anchorRect - 目标消息块的 getBoundingClientRect 快照（只需 top/bottom/width）
-     * @param viewport - { width, height }
-     * @returns { side: 'bottom'|'top', width, gap, margin }
-     */
-    function editSeatOf(anchorRect, viewport) {
-      const rect = anchorRect || {}
-      const vw = Math.max(0, Number(viewport && viewport.width) || 0)
-      const vh = Math.max(0, Number(viewport && viewport.height) || 0)
-      const anchorBottom = Number(rect.bottom) || 0
-      const anchorWidth = Number(rect.width) || 0
-      // 锚点完全滚出视口（长会话里很常见）→ 判定为「不可锚定」，由调用方退回屏幕中央。
-      // 不看这条的话，官方 clamp 会把面板贴到视口顶/底，用户会以为它「飘」到别处。
-      const inView = Number(rect.top) < vh && anchorBottom > 0
-      // 下方剩余空间 = 视口底 - 消息块底。够 260px 就往下挂（用户最常改的是最后一条）；
-      // 往下挂会盖住 composer 时翻到上方。
-      const side = vh - anchorBottom >= EDIT_FLIP_MIN_HEIGHT ? 'bottom' : 'top'
-      // 宽度**跟随消息块**（用户要的「贴着那条消息」），但不无限拉宽、也不窄到没法编辑。
-      const wanted = Math.max(EDIT_PANEL_MIN_WIDTH, Math.min(EDIT_PANEL_MAX_WIDTH, anchorWidth))
-      const room = vw - EDIT_PANEL_MARGIN * 2
-      const width = Math.max(EDIT_PANEL_MIN_WIDTH, Math.min(wanted, Math.max(EDIT_PANEL_MIN_WIDTH, room)))
-      return { side: side, width: width, gap: EDIT_PANEL_GAP, margin: EDIT_PANEL_MARGIN, inView: inView }
-    }
 
     /**
      * 官方发送面：`sessions.using(target, { source }, ref => ref.binding.session.prompt(...))`。
@@ -2288,393 +2228,266 @@ window.__ModuleLoader__.load({
       return { ok: false, stage: 'send', submitted: false, mode: 'official', reason: reason }
     }
 
-    /**
-     * 编辑框样式：颜色全走 `--dsw-alias-*`，圆角全走 `--dsw-radius-*`，无裸 hex。
-     *
-     * 0.26.0 形态变化：从「全屏遮罩 + 居中 560px 模态」改成「贴着目标消息的浮层」——
-     * 所以不再有 .mopsErScrim（不再遮住整个会话），面板宽度由 JS 按锚点消息块算好后
-     * 内联给出（不写死 560px）。定位坐标同样由官方 useAnchoredPosition 以 fixed 内联
-     * 给出，样式表只负责观感。
-     *
-     * ⚠️ 只用**已确认存在**的 token：`--dsw-alias-label-error` 在宿主 theme 包里并不存在
-     * （别处有误用），错误色一律 `--dsw-alias-state-error-primary`。
-     */
-    function ensureEditStyle() {
+    // --- 0.28.0 就地编辑（替代 0.26 的浮动编辑层）-------------------------------
+    //
+    // 为什么重写：官方 `useAnchoredPosition` 在当前宿主（0.2.2-rc.5 构建产物）里
+    // **已不存在**（只剩 `useAnchoredMaxHeight`），旧实现的
+    // `useAnchoredPosition = primitives.useAnchoredPosition || (() => null)` 静默降级
+    // → 面板永远停在 `visibility:hidden` 的测量态、坐标 (0,0)（真机复现）。
+    //
+    // 就地编辑不依赖任何定位 API：编辑器直接挂进这条消息自己的行里（气泡下方、
+    // 动作行上方），宿主滚动/重排都带着它走。保存 = 回撤 + 官方 prompt
+    // （仍由 `sendEditAndRevert` 单一编排，时序契约不变）。
+
+    const IE_STYLE_ID = 'dsh-message-ops-inline-edit-style'
+    const IE_CLASS = 'mopsIeWrap'
+    /** 当前打开的编辑器。宿主重建块时会换掉 DOM，靠它按 seq 重挂（文本不丢）。 */
+    let inlineEdit = null
+
+    /** 就地编辑样式：只用已确认存在的 token；不做 absolute/fixed 定位。 */
+    function ensureIeStyle() {
       try {
         if (typeof document === 'undefined' || !document.head) return
-        if (document.getElementById(EDIT_STYLE_ID)) return
+        if (document.getElementById(IE_STYLE_ID)) return
         const tag = document.createElement('style')
-        tag.id = EDIT_STYLE_ID
+        tag.id = IE_STYLE_ID
         tag.textContent = [
-          '.mopsErPanel{position:fixed;z-index:60;display:flex;flex-direction:column;gap:8px;padding:12px;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);border:1px solid var(--dsw-alias-border-l2,#e6e6e6);border-radius:var(--dsw-radius-md,12px);box-shadow:0 12px 32px rgba(15,17,21,.18);font-family:inherit;font-size:13px;line-height:1.45}',
-          '.mopsErPanel *{box-sizing:border-box}',
-          // 测量 pass：useAnchoredPosition 需要面板真实尺寸才能 clamp。首帧没有坐标时
-          // 面板必须**已挂载但不可见且不可点**（visibility:hidden 仍会吃掉点击，所以
-          // 必须同时 pointer-events:none —— 否则透明面板会挡住消息本身）。
-          '.mopsErPanel[data-mops-measure="1"]{visibility:hidden;pointer-events:none}',
-          // 锚点块已不在 DOM（宿主重建/切会话）：退化为屏幕中央，不再追求贴附。
-          '.mopsErPanel[data-mops-fallback="1"]{left:50%;top:50%;transform:translate(-50%,-50%)}',
-          '.mopsErHead{display:flex;align-items:baseline;gap:6px;flex:none;min-width:0}',
-          '.mopsErTitle{font-size:13px;font-weight:600;line-height:18px;white-space:nowrap}',
-          '.mopsErSub{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#8a8a8e);font-variant-numeric:tabular-nums;white-space:nowrap}',
-          '.mopsErText{width:100%;min-height:74px;max-height:32vh;resize:vertical;padding:8px 9px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-2,#f7f7f8);color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:13px;line-height:1.55;outline:none}',
-          '.mopsErText::placeholder{color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
-          '.mopsErText:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-bg-layer-1,#fff),0 0 0 4px var(--dsw-alias-brand-primary,#4d6bfe)}',
-          '.mopsErText:disabled{opacity:.6;cursor:progress}',
-          '.mopsErText[aria-invalid="true"]{border-color:var(--dsw-alias-state-error-primary,#c63b32)}',
-          '.mopsErHint{font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary,#8a8a8e);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}',
-          '.mopsErError{font-size:12px;line-height:17px;color:var(--dsw-alias-state-error-primary,#c63b32);overflow-wrap:anywhere}',
-          '.mopsErOk{font-size:12px;line-height:17px;color:var(--dsw-alias-state-success-primary,#2f7d4a)}',
-          // 一条极简行：提示在左，[取消] 与 [撤销并发送] 在右 —— 不再有独立的
-          // actions 区、快捷键行、关闭 ×，也不复现 composer 的布局。
-          '.mopsErActions{flex:none;display:flex;align-items:center;gap:8px;min-width:0}',
-          '.mopsErActions .mopsErHint{flex:1;min-width:0}',
-          '.mopsErBtn{min-height:26px;padding:3px 9px;border-radius:var(--dsw-radius-xs,4px);font:inherit;font-size:12px;line-height:18px;cursor:pointer;border:1px solid transparent;flex:none}',
-          '.mopsErGhost{color:var(--dsw-alias-label-secondary,#6b6b70);background:transparent}',
-          '.mopsErGhost:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12));color:var(--dsw-alias-label-primary,#0f1115)}',
-          '.mopsErPrimary{background:var(--dsw-alias-button-primary-fill,#2b2b2e);color:var(--dsw-alias-label-primary-foreground,#fff)}',
-          '.mopsErPrimary:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover,#3a3a3e)}',
-          '.mopsErBtn:disabled{opacity:.5;cursor:not-allowed}',
-          '.mopsErBtn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:1px}',
-          '@media(prefers-reduced-motion:no-preference){.mopsErPanel{animation:mopsErRise .12s cubic-bezier(.2,.8,.3,1)}}',
-          '@keyframes mopsErRise{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}',
-          // 窄屏：贴边铺满，但仍不遮整屏（无 scrim，会话内容依旧可读）。
-          '@media(max-width:760px){.mopsErPanel{width:auto!important;left:8px!important;right:8px;transform:none}}',
+          '.mopsIeWrap{display:flex;flex-direction:column;gap:8px;width:100%;margin-top:2px;text-align:left}',
+          '.mopsIeWrap *{box-sizing:border-box}',
+          '.mopsIeText{width:100%;min-height:72px;max-height:32vh;resize:vertical;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:14px;line-height:1.6;outline:none}',
+          '.mopsIeText:focus{border-color:var(--dsw-alias-border-l1,#c8c8cc)}',
+          '.mopsIeText:disabled{opacity:.7}',
+          '.mopsIeHint{font-size:12px;line-height:1.5;color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
+          '.mopsIeStatus{font-size:12px;line-height:1.5;color:var(--dsw-alias-state-error-primary,#d33)}',
+          '.mopsIeActions{display:flex;align-items:center;justify-content:flex-end;gap:8px}',
+          '.mopsIeBtn{height:28px;padding:0 12px;border-radius:var(--dsw-radius-sm,8px);border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:13px;cursor:pointer}',
+          '.mopsIeBtn:disabled{opacity:.55;cursor:default}',
+          '.mopsIePrimary{background:var(--dsw-alias-label-primary,#0f1115);color:var(--dsw-alias-bg-layer-1,#fff);border-color:transparent}',
+          '.mopsIeGhost{background:transparent}',
         ].join('')
         document.head.appendChild(tag)
       } catch (e) {
-        /* 样式注入失败不影响功能 */
+        /* 样式注入失败不阻断编辑（宿主禁用 style 时会退化） */
       }
     }
 
-    /** 按 node-key 精确定位目标消息块（宿主重渲染后 node-key 保持不变）。 */
-    function findChatNode(nodeKey) {
-      const key = String(nodeKey || '')
-      if (!key || typeof document === 'undefined') return null
-      const nodes = document.querySelectorAll('[data-chat-node-key]')
-      for (let i = 0; i < nodes.length; i++) if (nodes[i].getAttribute('data-chat-node-key') === key) return nodes[i]
-      return null
+    function closeInlineEdit() {
+      if (inlineEdit && inlineEdit.el && inlineEdit.el.isConnected) {
+        try {
+          inlineEdit.el.remove()
+        } catch (e) {
+          console.warn('[message-ops] inline editor remove failed:', e)
+        }
+      }
+      inlineEdit = null
+    }
+
+    /** 回撤已成功但发送被拒：文本放回该会话草稿（并更新活着的编辑器）。 */
+    function stageDraft(rawSid, text) {
+      try {
+        writeSessionDraft(rawSid, text)
+      } catch (e) {
+        console.warn('[message-ops] writeSessionDraft failed:', e)
+      }
+      const live = inputActionsFor(rawSid)
+      if (live && typeof live.setDraft === 'function') {
+        try {
+          live.setDraft(text)
+        } catch (e) {
+          console.warn('[message-ops] setDraft failed:', e)
+        }
+      }
+    }
+
+    /** 行内挂载点：气泡栈之后、宿主动作行之前（动作行始终在最下面）。 */
+    function mountInlineEdit(block, el) {
+      const rowEl = block.querySelector('[class*="userRow"]') || block
+      const acts = rowEl.querySelector('[class*="' + HOST_CLS.actions + '"]')
+      if (acts && acts.parentElement === rowEl) rowEl.insertBefore(el, acts)
+      else rowEl.appendChild(el)
+      return rowEl
     }
 
     /**
-     * 「撤销并发送」浮层 —— 贴着那条消息弹出，**不是**居中模态。
+     * 就地编辑入口（铅笔点击后调用）。
      *
-     * 为什么仍走 shell.overlay 槽：`ctx.slots.register` 的组件在 overlay 层里常驻挂载，
-     * 内部 state 控制显隐（与 OpsPanel 同款）。改成「就地渲染进消息块旁边」需要把
-     * React 子树塞进宿主 DOM（portal），宿主没提供这种跨树能力；而 overlay 槽 +
-     * 官方 useAnchoredPosition 计算的 fixed 坐标，视觉上等价于「贴着消息」，
-     * 且不依赖宿主内部结构 —— 这是约束下最干净的一种。
+     * @param btn - 铅笔按钮（读失败时据此复位 disabled）
+     * @param block - 该条用户消息的流块（`data-chat-node-key` / `data-mops-seq`）
+     * @param row - `/messages` 里的该行（`fullText` 是全文，**不是** snippet）
+     * @param rawSidArg - 带 `session-` 前缀的会话 id（缺省取 `__currentSessionId`）
+     * @param deps - 可注入副作用（测试用：send / notify / running / stageDraft）
      */
-    function EditResendOverlay(props) {
-      const { sessionId, useSessions } = props
-      const t = (props && props.t) || __t
-      useLocaleRevision()
-      if (sessionId) __currentSessionId = sessionId
-      const sessions = useSessions ? useSessions(s => s) : undefined
-      // target: { sessionId, rawSessionId, seq, nodeKey }
-      const [target, setTarget] = useState(null)
-      const [draft, setDraft] = useState('')
-      const [textState, setTextState] = useState('idle') // idle|loading|ready|error
-      const [loadError, setLoadError] = useState(null)
-      const [saving, setSaving] = useState(false)
-      const [error, setError] = useState(null)
-      const [done, setDone] = useState('')
-      // 「回撤已成功、发送被拒」时只允许重发（同 seq 再回撤必然 409）
-      const [sendOnly, setSendOnly] = useState(false)
-      // 锚点：宿主重渲染会换掉块节点，ref 存**当前**节点，定位由官方 hook 在
-      // scroll/resize 时按 ref.current 重算。
-      const [anchorRect, setAnchorRect] = useState(null)
-      const [anchored, setAnchored] = useState(false)
-      const textRef = useRef(null)
-      const panelRef = useRef(null)
-      const anchorRef = useRef(null)
-      const dismissRef = useRef(null)
-      const reqRef = useRef(0)
+    function openInlineEdit(btn, block, row, rawSidArg, deps) {
+      const rawSid = rawSidArg || __currentSessionId
+      if (!rawSid || !row) return
+      const sid = bareSessionId(rawSid)
+      const seq = row.seq
+      if (!Number.isSafeInteger(seq)) return
+      // 同一条再点铅笔 = 收起（幂等；不会叠出两个编辑区）
+      if (inlineEdit && inlineEdit.seq === seq && inlineEdit.block === block) {
+        closeInlineEdit()
+        return
+      }
+      closeInlineEdit()
+      ensureIeStyle()
 
-      const open = !!target
-      // 落座决策（side / 宽度）是纯函数，官方 hook 只负责 clamp 与坐标。
-      const seat = editSeatOf(
-        anchorRect,
-        typeof window === 'undefined' ? { width: 0, height: 0 } : { width: window.innerWidth, height: window.innerHeight },
-      )
-      // ⚠️ 两个官方 hook 必须**无条件调用**（React hooks 顺序恒定）。
-      // 锚点缺失时 open 传 false：官方 hook 不做非锚点定位，由 CSS 的 fallback 兜底。
-      const pos = useAnchoredPosition({
-        open: open && anchored,
-        anchorRef: anchorRef,
-        panelRef: panelRef,
-        side: seat.side,
-        gap: seat.gap,
-        margin: seat.margin,
-      })
-      // 点面板外关闭（官方实现：pointerdown 落在 panel 与 anchor 之外才触发）。
-      useDismissOnOutsidePointer(
-        anchorRef,
-        open,
-        () => {
-          if (dismissRef.current) dismissRef.current(false)
-        },
-        panelRef,
-      )
+      const wrap = document.createElement('div')
+      wrap.className = IE_CLASS
+      wrap.setAttribute('data-mops-ie', '1')
 
-      const resetState = () => {
-        reqRef.current += 1
-        setTarget(null)
-        setDraft('')
-        setTextState('idle')
-        setLoadError(null)
-        setError(null)
-        setDone('')
-        setSendOnly(false)
-        setAnchorRect(null)
-        setAnchored(false)
-        anchorRef.current = null
+      const ta = document.createElement('textarea')
+      ta.className = 'mopsIeText'
+      ta.rows = 3
+      ta.value = typeof row.fullText === 'string' ? row.fullText : ''
+      ta.placeholder = __t('edit.placeholder')
+      ta.setAttribute('aria-label', __t('edit.title'))
+
+      const hint = document.createElement('div')
+      hint.className = 'mopsIeHint'
+      // D-3：回撤不是删除，原文仍在本地会话文件里。这句不能删。
+      hint.textContent = __t('edit.replaceHint')
+
+      const status = document.createElement('div')
+      status.className = 'mopsIeStatus'
+      status.setAttribute('role', 'alert')
+      status.hidden = true
+
+      const actions = document.createElement('div')
+      actions.className = 'mopsIeActions'
+      const cancelBtn = document.createElement('button')
+      cancelBtn.type = 'button'
+      cancelBtn.className = 'mopsIeBtn mopsIeGhost'
+      cancelBtn.textContent = __t('edit.cancel')
+      const sendBtn = document.createElement('button')
+      sendBtn.type = 'button'
+      sendBtn.className = 'mopsIeBtn mopsIePrimary'
+      sendBtn.textContent = __t('edit.send')
+      actions.appendChild(cancelBtn)
+      actions.appendChild(sendBtn)
+
+      wrap.appendChild(ta)
+      wrap.appendChild(hint)
+      wrap.appendChild(actions)
+      wrap.appendChild(status)
+      mountInlineEdit(block, wrap)
+
+      let saving = false
+      const send = (deps && deps.send) || sendEditAndRevert
+      const notify = (deps && deps.notify) || notifyDone
+      const stash = (deps && deps.stageDraft) || stageDraft
+      const runningNow = () =>
+        deps && typeof deps.running === 'function'
+          ? deps.running() === true
+          : (() => {
+              const cache = __peekRowsCache ? __peekRowsCache() : null
+              return !!(cache && cache.running === true)
+            })()
+      const paint = () => {
+        const running = runningNow()
+        ta.disabled = saving
+        cancelBtn.disabled = saving
+        sendBtn.disabled = saving || running || ta.value.trim() === ''
+        sendBtn.textContent = saving ? __t('edit.sending') : __t('edit.send')
+        sendBtn.title = running ? __t('edit.running') : __t('edit.shortcut')
+      }
+      const fail = msg => {
+        status.textContent = msg
+        status.hidden = false
+      }
+      const clearFail = () => {
+        status.textContent = ''
+        status.hidden = true
       }
 
-      useEffect(() => {
-        ensureEditStyle()
-        const handler = e => {
-          const d = e && e.detail ? e.detail : {}
-          if (!d.sessionId || !Number.isSafeInteger(d.seq)) return
-          // 锚点解析顺序：① 事件直接带的元素（最准，零查询）② node-key 精确查表
-          // ③ 都没有 → 退回屏幕中央（宿主已重建块时常见）。
-          const block = (d.block && d.block.nodeType === 1 ? d.block : null) || findChatNode(d.nodeKey)
-          // 只有块**还在视口里**才锚定；块已被滚走/被宿主卸载时退回屏幕中央，
-          // 否则官方 clamp 会把面板贴到视口边缘，看起来像「飘到别处」。
-          const viewport =
-            typeof window === 'undefined' ? { width: 0, height: 0 } : { width: window.innerWidth, height: window.innerHeight }
-          let rect = null
-          try {
-            rect = block ? block.getBoundingClientRect() : null
-          } catch (e) {
-            rect = null
-          }
-          const anchoredNow = !!block && !!rect && editSeatOf(rect, viewport).inView
-          anchorRef.current = anchoredNow ? block : null
-          setAnchored(anchoredNow)
-          setAnchorRect(rect)
-          reqRef.current += 1
-          setTarget({ sessionId: String(d.sessionId), rawSessionId: d.rawSessionId || d.sessionId, seq: d.seq, nodeKey: d.nodeKey || null })
-          setDraft('')
-          setTextState('loading')
-          setLoadError(null)
-          setError(null)
-          setDone('')
-          setSendOnly(false)
-        }
-        window.addEventListener(EDIT_EVENT, handler)
-        return () => window.removeEventListener(EDIT_EVENT, handler)
-      }, [])
-
-      const loadText = useCallback(() => {
-        if (!target) return
-        const req = ++reqRef.current
-        const sid = target.sessionId
-        setTextState('loading')
-        setLoadError(null)
-        fetch('/api/message-ops/text?sessionId=' + encodeURIComponent(sid) + '&seq=' + encodeURIComponent(target.seq))
-          .then(readOpsJson)
-          .then(r => {
-            if (req !== reqRef.current) return
-            if (!r.ok) throw opsError(r.status, r.data)
-            if (typeof r.data.text !== 'string' || r.data.text === '') throw new Error(t('slot.editNoText'))
-            // ⚠️ 只认 /text 的全文：绝不拿 160 字 snippet 冒充原文
-            setDraft(r.data.text)
-            setTextState('ready')
-          })
-          .catch(reason => {
-            if (req !== reqRef.current) return
-            setLoadError(errText(reason, t('edit.loadFail')))
-            setTextState('error')
-          })
-      }, [target, t])
-
-      useEffect(() => {
-        if (!target) return undefined
-        loadText()
-        return undefined
-      }, [target, loadText])
-
-      // 光标置末尾：长消息从第一行开始编辑很难受，用户多半是改尾部
-      useEffect(() => {
-        if (textState !== 'ready' || !textRef.current) return
-        const el = textRef.current
-        try {
-          el.focus()
-          const end = el.value.length
-          el.setSelectionRange(end, end)
-        } catch (e) {
-          /* 非浏览器 / 不支持的输入类型：忽略 */
-        }
-      }, [textState])
-
-      const cancel = useCallback(() => {
+      const submit = async () => {
         if (saving) return
-        // 零副作用：只清本地 state。不清宿主草稿、不碰会话、不发请求。
-        resetState()
-      }, [saving])
-      useEffect(() => {
-        dismissRef.current = cancel
-      }, [cancel])
-      // Esc 关闭（面板内 textarea 有焦点时靠冒泡；焦点跑到别处时靠 document）
-      useEffect(() => {
-        if (!open) return undefined
-        const onKeyDown = e => {
-          if (e.key !== 'Escape' || e.defaultPrevented) return
-          e.preventDefault()
-          if (!saving) cancel()
-        }
-        document.addEventListener('keydown', onKeyDown)
-        return () => document.removeEventListener('keydown', onKeyDown)
-      }, [open, saving, cancel])
-
-      // 运行中：发送会被服务端 409 拦住，所以只拦「发送」，**不拦打开**（打开是纯读）。
-      const running = (() => {
-        if (!target) return false
-        if (sessions && sessions.byId) {
-          const summary =
-            sessions.byId[target.rawSessionId] || sessions.byId['session-' + target.sessionId] || sessions.byId[target.sessionId]
-          if (summary) return summary.running === true
-        }
-        const cache = __peekRowsCache ? __peekRowsCache() : null
-        return !!(cache && cache.running === true)
-      })()
-
-      const canSubmit = textState === 'ready' && !saving && draft.trim() !== '' && !running
-
-      const send = useCallback(async () => {
-        if (!target || !canSubmit) return
-        setSaving(true)
-        setError(null)
-        setDone('')
-        const result = await sendEditAndRevert({
-          sessionId: target.sessionId,
-          rawSessionId: target.rawSessionId,
-          seq: target.seq,
-          text: draft,
-          reverted: sendOnly,
-        })
-        setSaving(false)
-        if (!result.ok) {
-          // ⚠️ 失败必须保留浮层 + 用户已输入的文本（不清 draft、不 close）
-          if (result.stage === 'send') {
-            // 回撤已成功、发送被拒：不能再回撤（同 seq 必然 409），只允许重发
-            setSendOnly(true)
-            setError(t('edit.sendFailed') + (result.reason || ''))
-            return
-          }
-          setError(
-            result.stage === 'revert'
-              ? t('edit.failed') + (result.reason || 'HTTP ' + result.status)
-              : result.reason === 'empty'
-                ? t('edit.empty')
-                : String(result.reason || ''),
-          )
+        const text = ta.value
+        if (text.trim() === '') {
+          fail(__t('edit.empty'))
           return
         }
-        setSendOnly(true)
-        if (result.submitted) {
-          notifyDone(t('edit.doneSubmitted'))
-          cancel()
+        if (runningNow()) {
+          fail(__t('edit.running'))
+          paint()
           return
         }
-        // 官方发送面缺席（老宿主）：文本已写进草稿，明确让用户按回车，别让人以为没发生
-        notifyDone(t('edit.manual'), 'warn')
-        setDone(t('edit.manual'))
-      }, [target, canSubmit, draft, t, cancel, sendOnly])
-
-      const onKeyDown = e => {
-        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-          e.preventDefault()
-          if (canSubmit) send()
+        clearFail()
+        saving = true
+        paint()
+        const result = await send({ sessionId: sid, rawSessionId: rawSid, seq: seq, text: text })
+        saving = false
+        if (result.ok) {
+          notify(result.submitted ? __t('edit.doneSubmitted') : __t('edit.manual'))
+          closeInlineEdit()
+          return
         }
+        if (result.stage === 'send') {
+          // 回撤已生效、视图已重建 —— 编辑区所在的节点很可能已经没了。
+          // 不赌「浮层活过重建」：文本直接放回输入框，用户按回车即可重发。
+          stash(rawSid, text)
+          notify(__t('edit.sendFailed') + (result.reason || ''), 'warn')
+          closeInlineEdit()
+          return
+        }
+        // 回撤失败（或参数非法）：编辑区与文本都必须保留
+        fail((result.stage === 'revert' ? __t('edit.failed') : '') + (result.reason || ''))
+        paint()
       }
 
-      if (!target) return null
+      cancelBtn.addEventListener('click', e => {
+        e.preventDefault()
+        if (!saving) closeInlineEdit()
+      })
+      sendBtn.addEventListener('click', e => {
+        e.preventDefault()
+        submit()
+      })
+      ta.addEventListener('input', () => {
+        clearFail()
+        paint()
+      })
+      ta.addEventListener('keydown', e => {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          if (!saving) closeInlineEdit()
+          return
+        }
+        if (e.key !== 'Enter' || e.shiftKey) return
+        // IME 组词中的 Enter 是选词，不是提交（keyCode 229 是旧引擎的组词信号）
+        if (e.isComposing || e.keyCode === 229) return
+        e.preventDefault()
+        submit()
+      })
 
-      const measure = !pos && anchored
-      const style = {}
-      if (measure) {
-        style.visibility = 'hidden'
-        style.pointerEvents = 'none'
-        style.left = 0
-        style.top = 0
-      } else if (anchored && pos) {
-        style.left = pos.left
-        style.top = pos.top
+      inlineEdit = { seq: seq, rawSid: rawSid, el: wrap, block: block, ta: ta }
+      paint()
+      try {
+        ta.focus()
+        ta.setSelectionRange(ta.value.length, ta.value.length)
+      } catch (e) {
+        /* 聚焦失败不影响编辑 */
       }
-      style.width = seat.width
-      style.boxSizing = 'border-box'
-      if (!anchored) style.width = Math.min(EDIT_PANEL_MAX_WIDTH, Math.max(EDIT_PANEL_MIN_WIDTH, seat.width))
+      if (btn) btn.disabled = false
+    }
 
-      return React.createElement(
-        'section',
-        {
-          className: 'mopsErPanel',
-          role: 'dialog',
-          'aria-modal': 'false',
-          'aria-labelledby': 'mops-er-title',
-          'data-mops-panel': '1',
-          'data-mops-measure': measure ? '1' : undefined,
-          'data-mops-fallback': !anchored ? '1' : undefined,
-          ref: panelRef,
-          style: style,
-          onKeyDown: onKeyDown,
-        },
-        React.createElement(
-          'div',
-          { className: 'mopsErHead' },
-          React.createElement('div', { className: 'mopsErTitle', id: 'mops-er-title' }, t('edit.title')),
-          React.createElement('div', { className: 'mopsErSub' }, t('edit.subtitle', { seq: String(target.seq) })),
-        ),
-        React.createElement('textarea', {
-          className: 'mopsErText',
-          ref: textRef,
-          value: draft,
-          rows: 3,
-          readOnly: saving,
-          disabled: textState !== 'ready',
-          'aria-invalid': error || textState === 'error' ? 'true' : undefined,
-          placeholder: textState === 'loading' ? t('edit.loading') : t('edit.placeholder'),
-          onChange: e => setDraft(e.target.value),
-          'aria-label': t('edit.title'),
-        }),
-        textState === 'error'
-          ? React.createElement(
-              'div',
-              { className: 'mopsErError', role: 'alert' },
-              loadError,
-              ' ',
-              React.createElement('button', { type: 'button', className: 'mopsErBtn mopsErGhost', onClick: loadText }, t('edit.retry')),
-            )
-          : null,
-        running ? React.createElement('div', { className: 'mopsErError', role: 'alert' }, t('edit.running')) : null,
-        error ? React.createElement('div', { className: 'mopsErError', role: 'alert' }, error) : null,
-        done ? React.createElement('div', { className: 'mopsErOk', role: 'status' }, done) : null,
-        React.createElement(
-          'div',
-          { className: 'mopsErActions' },
-          // 一句提示（含 D-3 的「不是删除 / 原文仍在本地文件」告知，不可删）
-          React.createElement('div', { className: 'mopsErHint' }, t('edit.replaceHint')),
-          React.createElement(
-            'button',
-            { type: 'button', className: 'mopsErBtn mopsErGhost', onClick: cancel, disabled: saving },
-            t('edit.cancel'),
-          ),
-          React.createElement(
-            'button',
-            {
-              type: 'button',
-              className: 'mopsErBtn mopsErPrimary',
-              onClick: send,
-              disabled: !canSubmit,
-              // 快捷键提示并进主按钮的 title：不再单独占一行
-              title: t('edit.shortcut'),
-            },
-            saving ? t('edit.sending') : sendOnly ? t('edit.resend') : t('edit.send'),
-          ),
-        ),
+    /**
+     * 宿主重建消息块后把编辑区挂回去（同一 seq 的新块），文本随元素保留。
+     * 会话切换或该行已不存在 → 关闭。
+     */
+    function rehydrateInlineEdit() {
+      if (!inlineEdit) return
+      // 只有「确实切到了另一个会话」才关；当前会话未知（测试/宿主尚未挂载）时不猜。
+      if (__currentSessionId && inlineEdit.rawSid !== __currentSessionId) {
+        closeInlineEdit()
+        return
+      }
+      if (inlineEdit.el.isConnected) return
+      const target = Array.from(document.querySelectorAll('[data-chat-flow-kind="user"]')).find(
+        b => b.getAttribute('data-mops-seq') === String(inlineEdit.seq),
       )
+      if (!target) return
+      mountInlineEdit(target, inlineEdit.el)
+      inlineEdit.block = target
     }
 
     // --- 头部按钮 ---------------------------------------------------------------
@@ -3792,8 +3605,8 @@ window.__ModuleLoader__.load({
       /**
        * 0.20.0 铅笔编辑按钮：与回滚**同一动作行**，插在回滚与分叉之间。
        *
-       * 语义 = 打开「编辑并重发」浮层（`EditResendOverlay`），编辑框里改文字；
-       * **点「发送并回撤」那一刻**才回撤并重发。点按钮本身零写操作。
+       * 语义 = 在这条消息行里就地展开编辑区（0.28.0 起，不再是浮动层）；
+       * **点「撤销并发送」那一刻**才回撤并重发。点按钮本身零写操作。
        *
        * 与 0.19.0 删掉的行内编辑的区别：那版只是把原文**回填 composer**
        * （`refillComposer`），跟回滚回填是同一件事，所以被判为重复入口而删除。
@@ -3854,7 +3667,7 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * 0.20.0 行内编辑入口：解析 seq → 派发 `EDIT_EVENT` 打开编辑浮层。
+       * 0.20.0 行内编辑入口：解析 seq → 在消息行里就地展开编辑区（0.28.0 起不再用浮层）。
        *
        * 这一步**纯读**：`ensureAssign` / `fetchRows` 只读 `/api/message-ops/messages`，
        * 不发任何写请求、不改草稿。真正的写操作全在 `sendEditAndRevert` 里，
@@ -3879,21 +3692,10 @@ window.__ModuleLoader__.load({
               notifyDone(__t('slot.editUnmatched'), 'warn')
               return
             }
-            // 裸 uuid 给 HTTP，rawSessionId 给 sessions.using / 草稿键。
-            // node-key 与块元素一起带上：浮层要**贴着这条消息**弹出，而宿主会在
-            // 流式渲染里重建 DOM，所以两者都传 —— block 是最准的锚点（零查询），
-            // node-key 是存活到重渲染之后的重解析依据（块被换掉后仍能找回）。
-            window.dispatchEvent(
-              new CustomEvent(EDIT_EVENT, {
-                detail: {
-                  sessionId: bareSessionId(sid),
-                  rawSessionId: sid,
-                  seq: seq,
-                  nodeKey: block.getAttribute('data-chat-node-key') || null,
-                  block: block,
-                },
-              }),
-            )
+            // 0.28.0：就地编辑 —— 不再派发事件/浮层，直接在这条消息行里挂编辑器。
+            // row.fullText 是 /messages 给出的全文（user 行本就是 messageTextFull），
+            // 不用 snippet、也不用再打一次 /text。
+            openInlineEdit(btn, block, row, sid)
           })
           .catch(reason => {
             notifyDone(errText(reason, __t('errorPrefix')), 'error')
@@ -3994,6 +3796,8 @@ window.__ModuleLoader__.load({
             // 用缓存值，零额外请求。
             syncBlockButtons(b)
           }
+          // 0.28.0：宿主重建消息块后把就地编辑区挂回去（文本随元素保留）。
+          rehydrateInlineEdit()
           // 0.9.1：**始终**刷新（原先只在按钮未打标时刷）——
           // 打标后 transcript 再变化（openSession 重建 / 分页 / restore 重放）
           // 就再也不会重算隐藏，导致「界面停在旧状态，必须重载页面才对」。
@@ -4662,18 +4466,6 @@ window.__ModuleLoader__.load({
           OpsPanel,
         ),
       )
-      // 0.20.0：编辑并重发浮层（同族模态，order 102 排在 OpsPanel 之后 —— 两者互斥打开）
-      ctx.slots.inject(OVERLAY_SLOT, () =>
-        ctx.slots.register(
-          {
-            name: OVERLAY_SLOT,
-            id: EDIT_ID,
-            order: 102,
-            ...(__locale ? { locale: NS } : {}),
-          },
-          EditResendOverlay,
-        ),
-      )
       installSidebarOps()
       installUserRevertInjector()
     }
@@ -4688,13 +4480,12 @@ window.__ModuleLoader__.load({
         // 0.26.0：编辑并重发的编排层 + 官方发送面（可注入 deps 真执行断言时序）
         sendEditAndRevert,
         promptEditedText,
-        editSeatOf,
         EDIT_SOURCE,
-        EDIT_PANEL_GAP,
-        EDIT_PANEL_MARGIN,
-        EDIT_PANEL_MIN_WIDTH,
-        EDIT_PANEL_MAX_WIDTH,
-        EDIT_FLIP_MIN_HEIGHT,
+        // 0.28.0 就地编辑（替代浮层）：真执行测试面
+        IE_CLASS,
+        openInlineEdit,
+        closeInlineEdit,
+        rehydrateInlineEdit,
         // 0.24.0 P4：按会话隔离的 InputActions 访问面（真执行测试用）
         rememberInputActions,
         forgetInputActions,
@@ -4705,8 +4496,6 @@ window.__ModuleLoader__.load({
         loadPanelText,
         clearPanelTextCache,
         PANEL_TEXT_DEBOUNCE_MS,
-        EDIT_EVENT,
-        EDIT_ID,
         // 0.27.0 回撤语义回归面（真机复现后抽出，见 test/revert-semantics.test.js）
         isActiveMarker,
         isRevertTarget,

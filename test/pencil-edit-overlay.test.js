@@ -1,25 +1,17 @@
 /**
- * 0.20.0 · 铅笔编辑框（用户消息动作行 → 独立编辑框 → 发送并回撤）
+ * 0.28.0 · 铅笔就地编辑的契约锁（结构与编排）
  *
  * 来源：docs/superpowers/specs/2026-11-06-message-actions-ux-design.md §10
- * （覆盖 §9 的「删铅笔」。用户新指令：铅笔点开必须是**编辑框**，不是回填输入框。）
+ * + 2026-11-28 重写设计（docs/superpowers/specs/2026-11-28-revert-edit-rewrite-design.md）。
  *
- * 本文件锁**契约**，不锁排版：
- *   - 结构锁用 `_source.js` 的 `flat` / `blockAt`（格式无关，prettier 重排不会崩）；
- *   - 能在 `__test` 面上拿到的，做**真执行**（照抄 fork-dom-behavior.test.js 的手法）；
- *     拿不到则跳过真执行，但第 4 节的结构锁仍然生效。
- *
- * 契约（与实现方 conflict-audit 对齐，2026-11-07）：
+ * 契约：
  *   按钮   ensureEditBtn / .mopsUserEdit / slot.edit / slot.editHint / 官方 edit-outline 几何
- *   顺序   ensureUserActions: ensureBtn → ensureEditBtn → ensureForkBtn
- *   组件   EditResendOverlay，OVERLAY_SLOT，id `message-ops-edit-resend`，order 102
- *   事件   EDIT_EVENT = 'dsh-message-ops:edit'，
- *          detail = { sessionId(裸), rawSessionId(带 session-), seq }
- *   全文   GET /api/message-ops/text?sessionId=&seq= ，只用 data.text（不许 snippet 顶替）
- *   发送   先 POST /revert → 成功才 writeSessionDraft → setDraft/persistDraft →
- *          emitChanged → openSessionById → trySubmitEdited；失败则留在编辑框
- *   取消   零 fetch、零写盘、零 openSession
- *   样式   .mopsEr* 前缀 / 全 var(--dsw-alias-*) / 圆角 var(--dsw-radius-*) / 无裸 hex
+ *   入口   runUserEdit → openInlineEdit（就地展开，不再派发事件/浮层）
+ *   行为   Enter 保存、Shift+Enter 换行、Esc 取消（详见 test/edit-inplace.test.js 真 DOM 测试）
+ *   发送   先 POST /revert → 标遮蔽 → emitChanged → openSession → 官方 prompt（queue）
+ *   全文   row.fullText（`/messages` 的 messageTextFull），绝不拿 snippet 顶替
+ *
+ * 本文件锁**契约与编排**，不锁排版；DOM 行为在 edit-inplace.test.js。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -58,25 +50,12 @@ function blockAfter(text, needle) {
 }
 
 /**
- * 定位「发送并回撤」的**实现体**。
- *
- * 实现方可能把编排内联在 EditResendOverlay 里，也可能抽成独立的
- * `sendEditAndRevert(...)`（更利于真执行测试）。两种都接受：
- * 先按候选名找独立函数，再退回组件内的 send/submit 回调。
+ * 定位「发送并回撤」的**实现体**：0.28.0 起只有 `sendEditAndRevert` 一处编排。
  */
 function sendLogic() {
   for (const needle of ['function sendEditAndRevert', 'var sendEditAndRevert =', 'const sendEditAndRevert =']) {
     const b = blockAfter(src, needle)
     if (b && b.includes('/api/message-ops/revert')) return b
-  }
-  const overlay = fn(['EditResendOverlay'])
-  if (overlay) {
-    for (const needle of ['const send', 'const submit', 'sendAndRevert', 'const sendAndRevert']) {
-      const b = blockAfter(overlay, needle)
-      if (b) return b
-    }
-    // 兜底：整段组件里含 revert 的那块（组件只有一个发送动作）
-    if (overlay.includes('/api/message-ops/revert')) return overlay
   }
   return null
 }
@@ -84,6 +63,14 @@ function sendLogic() {
 // ═══════════════════════════════════════════════════════════════════════════
 // 1 · 铅笔按钮：存在 / 图标是铅笔 / 与回撤同一动作行
 // ═══════════════════════════════════════════════════════════════════════════
+test('1.5 点击铅笔走 runUserEdit → openInlineEdit（就地编辑），不把原文回填 composer', () => {
+  const fn = blockAfter(src, 'var runUserEdit')
+  assert.match(fn, /openInlineEdit\(/, '铅笔必须打开就地编辑区')
+  assert.doesNotMatch(fn, /refillComposer\(/, '铅笔退化成回填输入框 = 0.18 的旧 bug')
+  assert.ok(/function openInlineEdit/.test(src), '必须有就地编辑器实现')
+  assert.ok(/function ensureIeStyle/.test(src), '就地编辑样式必须随实现存在')
+})
+
 test('1.1 ensureEditBtn 存在，注入 .mopsUserEdit，并挂进官方动作行（.xzv4MW_actions）', () => {
   const body = mustFn('ensureEditBtn')
   assert.match(body, /mopsUserEdit/, '按钮类名必须是 .mopsUserEdit（样式与测试都靠它识别）')
@@ -122,45 +109,6 @@ test('0.23 块级同步覆盖两个按钮；syncEnabled 对铅笔用 slot.editHi
   assert.match(enabled, /slot\.editHint/, '铅笔的 hint 是 slot.editHint（不能都写 revert）')
 })
 
-test('1.5 点击铅笔走 runUserEdit，而不是直接把原文回填进 composer', () => {
-  const body = mustFn('ensureEditBtn')
-  assert.match(body, /runUserEdit\(/, '点击必须进编辑链路')
-  const runner = mustFn('runUserEdit')
-  assert.match(runner, /EDIT_EVENT/, '应通过 EDIT_EVENT 让编辑框打开（组件与按钮解耦）')
-  assert.doesNotMatch(runner, /refillComposer\(/, '铅笔不得退化成「回填输入框」（那是 0.18 的旧行为）')
-})
-
-// ═══════════════════════════════════════════════════════════════════════════
-// 2 · 编辑框是独立组件（不是写草稿键的伪编辑）
-// ═══════════════════════════════════════════════════════════════════════════
-test('2.1 EditResendOverlay 是独立组件，且不复用 refillComposer', () => {
-  const body = mustFn(['EditResendOverlay'], 'EditResendOverlay 组件')
-  assert.match(body, /textarea/i, '编辑框必须有可多行编辑的 textarea')
-  assert.doesNotMatch(body, /refillComposer\(/, '编辑框不是回填：不许调 refillComposer')
-})
-
-test('2.2 编辑框注册在 shell.overlay，id / order 固定', () => {
-  assert.match(f, /EDIT_ID = 'message-ops-edit-resend'/, '缺编辑框的槽注册 id 常量')
-  assert.match(f, /EDIT_EVENT = 'dsh-message-ops:edit'/, '缺编辑框的事件名常量')
-
-  const apply = mustFn('apply')
-  assert.match(apply, /OVERLAY_SLOT/, '编辑框必须挂 shell.overlay')
-  assert.match(apply, /EDIT_ID/, 'overlay 注册必须用 EDIT_ID')
-  assert.match(apply, /order: 102/, 'order 必须是 102（与面板 101 错开）')
-  assert.match(apply, /EditResendOverlay/, 'overlay 注册的组件必须是 EditResendOverlay')
-})
-
-test('2.3 铅笔派发的事件 detail 三个字段齐全（裸 sid / 原始 sid / seq）', () => {
-  const runner = mustFn('runUserEdit')
-  for (const field of ['sessionId', 'rawSessionId', 'seq']) {
-    assert.match(runner, new RegExp(field), `EDIT_EVENT detail 缺 ${field}`)
-  }
-  // detail.sessionId 必须是**裸 uuid**（HTTP 用），因此派发点要经过 bareSessionId 归一；
-  // rawSessionId 保留宿主原始写法（openSession / 草稿键用）。
-  assert.match(runner, /bareSessionId\(/, 'detail.sessionId 必须归一成裸 uuid（API 只要裸 uuid）')
-  assert.match(runner, /rawSessionId:\s*sid/, 'rawSessionId 必须保留宿主原始 id')
-})
-
 test('2.3b sendEditAndRevert 自己兜底补 session- 前缀（rawSessionId 缺省时）', () => {
   const send = mustFn('sendEditAndRevert')
   assert.match(
@@ -173,42 +121,9 @@ test('2.3b sendEditAndRevert 自己兜底补 session- 前缀（rawSessionId 缺�
 // ═══════════════════════════════════════════════════════════════════════════
 // 3 · 「取消」零副作用
 // ═══════════════════════════════════════════════════════════════════════════
-test('3.1 取消分支只有本地状态重置：无 fetch / 无写盘 / 无 openSession', () => {
-  const overlay = mustFn(['EditResendOverlay'])
-  const cancel =
-    blockAfter(overlay, 'const cancel') || blockAfter(overlay, 'cancel = useCallback') || blockAfter(overlay, 'function cancel')
-  assert.ok(cancel, '找不到取消回调（契约名 cancel）')
-  const c = flat(cancel)
-  // 0.26.0：状态重置抽成 resetState（cancel 只调它 + in-flight 护栏）。
-  // 判据必须跟着走：既认「cancel 直接重置」也认「cancel 委托 resetState」。
-  const reset = blockAfter(overlay, 'const resetState =') || ''
-  const stateCode = c + '\n' + flat(reset)
-  assert.match(c, /resetState\(\)/, 'cancel 必须委托唯一的 resetState（避免两处状态重置漂移）')
-  assert.doesNotMatch(stateCode, /fetch\(/, '取消不得发任何请求')
-  assert.doesNotMatch(stateCode, /writeSessionDraft\(/, '取消不得写草稿键（零副作用）')
-  assert.doesNotMatch(stateCode, /localStorage/, '取消不得碰 localStorage')
-  assert.doesNotMatch(stateCode, /openSessionById\(|openSession\(/, '取消不得重建会话视图')
-  assert.doesNotMatch(stateCode, /prompt\(/, '取消不得发送（取消是纯读的结束）')
-  assert.match(stateCode, /setTarget\(\s*null\s*\)|setOpen\(\s*false\s*\)|setVisible\(\s*false\s*\)/, '取消至少要真的关闭界面')
-})
-
-test('3.2 发送中禁用取消与输入，避免半写状态', () => {
-  const overlay = mustFn(['EditResendOverlay'])
-  // 实现用 `saving` 作为 in-flight 状态（与面板的 `busy` 同义）。两者都认。
-  assert.match(overlay, /\b(saving|busy)\b/, '编辑框必须有 in-flight 状态（saving / busy）')
-  assert.match(overlay, /disabled:\s*(saving|busy|!canSubmit)/, 'in-flight 时按钮必须 disabled')
-  const cancel = blockAfter(overlay, 'const cancel')
-  assert.ok(cancel, '找不到 cancel 回调')
-  assert.match(flat(cancel), /if\s*\(\s*(saving|busy)\s*\)\s*return/, 'cancel 在 in-flight 时必须直接返回（不许中途取消）')
-  assert.match(overlay, /readOnly:\s*(saving|busy)/, 'in-flight 时 textarea 必须只读（避免改到半写的文本）')
-})
-
-// ═══════════════════════════════════════════════════════════════════════════
-// 4 · 「发送并回撤」顺序与失败语义
-// ═══════════════════════════════════════════════════════════════════════════
 test('4.1 先 POST /revert，成功之后才写草稿（顺序不可颠倒）', () => {
   const send = sendLogic()
-  assert.ok(send, '找不到「发送并回撤」的实现体（EditResendOverlay.send / sendEditAndRevert）')
+  assert.ok(send, '找不到「发送并回撤」的实现体（sendEditAndRevert）')
   const s = flat(send)
   const revertAt = s.indexOf('/api/message-ops/revert')
   // 写入用注入别名（doWrite / writeSessionDraft），两种写法都认
@@ -241,23 +156,6 @@ test('4.2 revert 失败：编排层在任何副作用之前早退', () => {
   }
 })
 
-test('4.2b 组件层：revert 失败不清空 textarea、不关闭、显示 edit.failed', () => {
-  const raw = fn(['EditResendOverlay'])
-  assert.ok(raw, '找不到 EditResendOverlay')
-  const at = raw.indexOf('if (!result.ok)')
-  assert.ok(at >= 0, '组件必须显式处理 sendEditAndRevert 的失败返回')
-  // 精确切出 `if (!result.ok) { … }` 分支（按大括号配平），避免把后面的成功分支
-  // 的 cancel() 误算进来。
-  const branch = flat(blockAt(raw.slice(at), 'if (!result.ok)') || '')
-  assert.ok(branch, '失败分支未闭合')
-  assert.match(branch, /edit\.failed/, '失败文案必须是 edit.failed（含原因）')
-  assert.match(branch, /setError\(/, '必须把错误显示出来')
-  assert.match(branch, /return/, '失败分支必须早退（不得继续走成功路径）')
-  assert.doesNotMatch(branch, /cancel\(\)/, 'revert 失败不得关闭编辑框')
-  assert.doesNotMatch(branch, /setTarget\(\s*null\s*\)/, 'revert 失败不得清空 target')
-  assert.doesNotMatch(branch, /setDraft\(\s*''\s*\)/, 'revert 失败不得清空用户已改的文本')
-})
-
 test('4.3 成功后依次：标遮蔽 → emitChanged → openSession → 官方 prompt（且不再写草稿）', () => {
   const send = sendLogic()
   assert.ok(send, '找不到「撤销并发送」的实现体')
@@ -281,79 +179,6 @@ test('4.3 成功后依次：标遮蔽 → emitChanged → openSession → 官方
   }
   // 负向锁：新路径**不得**再写草稿 / 驱动 composer（那是被删掉的旧编排）
   assert.doesNotMatch(s, /doSetDraft\(|doPersistDraft\(/, '成功路径不得再同步 composer 草稿（新契约走官方 prompt）')
-})
-
-test('4.4 官方 prompt 被拒必须显式报错（不许静默、不许谎报回撤失败）', () => {
-  const overlay = mustFn(['EditResendOverlay'])
-  // 成功反馈
-  assert.match(overlay, /edit\.doneSubmitted/, '发送成功要有 edit.doneSubmitted 反馈')
-  // 发送被拒的专门文案：回撤**已经成功**，不能再报 edit.failed（那会告诉用户回撤失败）
-  assert.match(overlay, /edit\.sendFailed/, 'prompt 被拒要有独立文案（不能与回撤失败混用）')
-  const raw = fn(['EditResendOverlay'])
-  assert.match(flat(raw), /stage === 'send'/, "必须按 stage === 'send' 分流：回撤成功但发送被拒")
-  // 重试语义：同一 seq 再回撤必然 409，所以发送被拒后只能「重新发送」
-  assert.ok(overlay.includes('reverted: sendOnly'), '重试必须以 reverted 跳过回撤（否则必然 409）')
-  assert.match(overlay, /edit\.resend/, '重试按钮文案是 edit.resend')
-
-  // 编排层：官方发送面（不是 inputActions.submit 轮询）
-  const send = mustFn('sendEditAndRevert')
-  assert.match(send, /deps\.prompt|promptEditedText/, '编排层必须走官方 prompt 通道')
-  assert.doesNotMatch(send, /submitEditedText|trySubmitEdited|ia\.submit\(/, '不得残留 inputActions.submit 轮询')
-})
-
-// ═══════════════════════════════════════════════════════════════════════════
-// 5 · 全文来源：/api/message-ops/text，不拿 160 字 snippet 冒充
-// ═══════════════════════════════════════════════════════════════════════════
-test('5.1 预填文本来自 /text 全文接口', () => {
-  const overlay = mustFn(['EditResendOverlay'])
-  assert.match(flat(overlay), /\/api\/message-ops\/text\?/, '必须走 /text 取全文')
-})
-
-test('5.2 只有 ok===true 且 text 是字符串才算 ready；失败禁用发送并可重试', () => {
-  const overlay = mustFn(['EditResendOverlay'])
-  const o = flat(overlay)
-  // 0.26.0：`ok` 校验收单点到 `readOpsJson`（它把 HTTP 状态与 `data.ok` 一起判，
-  // 见客户端顶部注释），因此这里锁**消费**而不是原先的 `data.ok` 字面量
-  // （否则抽单点后这条断言会假红、逼人把重复实现塞回去）。
-  assert.match(o, /readOpsJson/, '必须走 readOpsJson 单点（ok 校验收在那一处）')
-  assert.match(o, /\bif \(!r\.ok\)/, '必须真的按返回的 ok 判失败（不许只看 HTTP 状态）')
-  assert.match(o, /opsError\(/, '失败文案必须走 opsError 单点（带服务端 error，不是裸 HTTP xxx）')
-  assert.match(o, /typeof [\w.]*text\s*!==?\s*'string'/, '必须校验 text 是字符串（空串/undefined 不算）')
-  assert.match(o, /edit\.loadFail/, '取全文失败要有 edit.loadFail')
-  assert.match(o, /edit\.retry/, '取全文失败要有 edit.retry（可重试）')
-  assert.match(o, /disabled/, '全文未就绪时发送按钮必须 disabled')
-})
-
-test('5.3 不许把 snippet 当原文预填', () => {
-  const overlay = mustFn(['EditResendOverlay'])
-  assert.doesNotMatch(flat(overlay), /\.snippet/, '编辑框不许读 snippet（列表只带 160 字摘要）')
-})
-
-// ═══════════════════════════════════════════════════════════════════════════
-// 6 · 样式：.mopsEr 前缀 / token / 圆角 / 无裸 hex
-// ═══════════════════════════════════════════════════════════════════════════
-// 注意：只认 .mopsEr 后面跟「大写字母或非字母」的类名，避免误吃既有的
-// `.mopsErrorState`（面板错误态）—— 那是 0.19 就存在的类，不属于编辑框。
-const MOPS_ER = /\.mopsEr(?![a-z])/
-const mopsErLines = () => src.split('\n').filter(line => MOPS_ER.test(line))
-
-test('6.1 编辑框样式用 .mopsEr 前缀，且七个契约类名都在', () => {
-  const overlay = mustFn(['EditResendOverlay'])
-  assert.match(flat(overlay), /mopsEr/, '编辑框样式必须用 .mopsEr 前缀（契约）')
-  for (const name of ['mopsErScrim', 'mopsErPanel', 'mopsErText', 'mopsErActions', 'mopsErPrimary', 'mopsErGhost', 'mopsErError']) {
-    assert.ok(f.includes(name), `缺样式类 ${name}`)
-  }
-})
-
-test('6.2 样式全走 --dsw-alias-* / --dsw-radius-*，无裸 hex', () => {
-  const lines = mopsErLines()
-  assert.ok(lines.length > 0, '找不到任何 mopsEr 样式行')
-  const joined = lines.join('\n')
-  assert.match(joined, /--dsw-radius-/, '圆角必须走宿主 --dsw-radius-* token')
-  assert.match(joined, /--dsw-alias-/, '颜色必须走宿主 --dsw-alias-* token')
-  // 只允许 `var(--dsw-…, #hex)` 这种**带 token 的 fallback**；裸 hex 一律不许。
-  const bare = lines.filter(line => /#[0-9a-fA-F]{3,8}/.test(line) && !line.includes('var(--dsw'))
-  assert.deepEqual(bare, [], 'mopsEr 样式里出现裸 hex（深色模式会瞎）：\n' + bare.join('\n'))
 })
 
 // ═══════════════════════════════════════════════════════════════════════════

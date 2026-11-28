@@ -40,12 +40,12 @@ function block(name) {
 }
 
 // ── 0.20.0 · 编辑入口以「独立编辑框」形式回归（spec §10 覆盖 §9）────────────
-test('0.20：行内铅笔回归 —— ensureEditBtn / runUserEdit 存在，且走编辑浮层', () => {
+test('0.20/0.28：行内铅笔回归 —— ensureEditBtn / runUserEdit 存在，且走就地编辑', () => {
   for (const name of ['ensureEditBtn', 'runUserEdit']) {
     assert.ok(new RegExp('(function|var|const)\\s+' + name + '\\b').test(src), `缺 ${name}（0.20.0 已恢复铅笔入口）`)
   }
-  assert.match(block('runUserEdit'), /EDIT_EVENT/, '铅笔必须派发 EDIT_EVENT 打开编辑浮层')
-  assert.ok(/function EditResendOverlay/.test(src) || /const EditResendOverlay = \(/.test(src), '必须有独立的 EditResendOverlay 组件')
+  assert.match(block('runUserEdit'), /openInlineEdit\(/, '铅笔必须在消息行里就地展开编辑区')
+  assert.ok(/function openInlineEdit/.test(src), '必须有 openInlineEdit 实现')
 })
 
 test('0.20：铅笔不等于「回填 composer」——runUserEdit 不许调 refillComposer', () => {

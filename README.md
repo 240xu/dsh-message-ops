@@ -1600,3 +1600,53 @@ Lead 另修了 2 处 `cleanup-h` 自己的错误：`test/surface-visibility.test
 - 遗留（未改）：marker 的 notice 文案是用户可见中文（含 `seq N`），它同时**在模型 surface 上**
   —— AI 每次请求都会看到「[消息回滚] 已回滚到 seq 6（含）之后的 6 个节点」。
   这是数据层设计（replace 必须由 surface 事件承载）与 UI 文案耦合的结果，动它要连 D-3 告知一起改。
+
+### 0.28.0 · 回撤重写第一步：就地编辑（删掉浮动编辑层）
+
+用户原话：**「仔细打磨这个回撤……还有和这个相关联的那个修改并发送，仔细调研 dsh 代码，
+现在这屎山堆得太厉害了，可以重写」** → 选定「就地编辑 + 模块化重写」（设计稿：
+`docs/superpowers/specs/2026-11-28-revert-edit-rewrite-design.md`）。
+
+#### 1. 先查宿主：浮层在当前版本是**必现不可用**
+
+| 事实 | 依据 |
+|---|---|
+| 0.2.2-rc.5 的客户端 primitives **没有** `useAnchoredPosition` | 构建产物只导出 `useAnchoredMaxHeight`（`dsh-web-frontend/dist` 全文检索） |
+| 插件当时的写法是 `primitives.useAnchoredPosition \|\| (() => null)` | 静默降级 → `pos` 恒 null → 面板永远停在测量态 |
+| 真机证据 | 点铅笔后 DOM：`visibility:hidden; left:0; top:0; data-mops-measure="1"` 永久停留 —— **用户什么也看不到** |
+
+同一轮调研确认的其它宿主事实：没有原生回撤/编辑 API（只能 `append` + `surfaceOp`）；
+用户消息**没有**官方动作槽（只有 `conversation.chat.assistant-actions`），行内按钮只能
+DOM 注入；官方 `InlineEditor` primitive 存在（Enter 保存 / Shift+Enter 换行 / Esc 取消）。
+
+#### 2. 就地编辑（替换 `EditResendOverlay`）
+
+- 铅笔点击 → 在这条消息自己的 `userRow` 里（气泡下、动作行上）就地展开编辑区；
+  **不计算任何坐标**，宿主滚动/重排自然带着它走。
+- 预填 `row.fullText`（`/messages` 的 `messageTextFull` 全文），绝不拿 snippet 顶替。
+- Enter 保存 / Shift+Enter 换行 / Esc 取消 / Ctrl·⌘+Enter 保存；IME 组词中的 Enter 不提交。
+- 保存仍走**唯一编排** `sendEditAndRevert`：POST /revert → 标遮蔽 → emitChanged →
+  openSession → 官方 `sessions.prompt(..., 'queue')`。
+- 失败语义：`stage:'revert'`（回撤没成功）→ 编辑区与文本原样保留并显示原因；
+  `stage:'send'`（回撤已成功、发送被拒）→ 文本写回会话草稿并在输入框提示，
+  不再依赖「浮层活过视图重建」的 sendOnly 状态机。
+- 宿主重建消息块 → `rehydrateInlineEdit()` 按 `data-mops-seq` 把编辑区挂回新块，文本不丢。
+- 删除：`EditResendOverlay` / `EDIT_EVENT` / `editSeatOf` / `EDIT_PANEL_*` / 浮层 CSS /
+  `shell.overlay` 里的编辑注册，以及 `@deepseek-ai/dsh-client-ui-primitives` 依赖
+  （package.json `dsh.client.external` 一并删除）—— 客户端 4719 → 4508 行（删浮层约 600 行、新增就地编辑约 390 行）。
+
+#### 3. 服务端拆分
+
+`ops-core.js` 里混着的 HTTP 信任围栏 / cookie 鉴权（约 260 行）拆到 `src/auth.js`；
+`ops-core` 只做转出，既有导入面不变。`ops-core.js` 1461 → 1211 行。
+
+#### 4. 验证
+
+- 新增 `test/edit-inplace.test.js`（17 条，真 DOM：挂载位置 / 预填全文 / Enter / Esc /
+  IME / 运行态 / 回撤失败保留 / 发送失败回草稿 / 重建重挂 / 旧浮层删除锁）。
+  配套 `test/_dom.js` 极小 DOM 垫片；旧的 `edit-overlay-anchored.test.js` 删除，
+  `pencil-edit-overlay.test.js` 只留契约与编排锁。
+- 全量 **471 tests / 467 pass / 4 skip / 0 fail**。
+- 真机（Chrome/CDP）：铅笔 → 编辑区出现在消息下方（截图见交接记录）、Esc 关闭零副作用、
+  「Undo and send」→ 回撤 10 行 + 新消息入 transcript（本机未配模型，回合按
+  `MISSING_CREDENTIAL` 失败，属预览环境预期）。

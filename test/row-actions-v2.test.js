@@ -51,10 +51,10 @@ test('0.23：动作行 = 回撤 → 编辑（分叉让位官方）', () => {
   assert.equal(fn.indexOf('ensureForkBtn('), -1, '行内分叉已删')
 })
 
-test('1：铅笔点开的是编辑框，不是把原文塞回 composer（0.18 的旧 bug 不许回来）', () => {
-  assert.match(block('runUserEdit'), /EDIT_EVENT/, '铅笔必须派发 EDIT_EVENT')
+test('1：铅笔点开的是就地编辑区，不是把原文塞回 composer（0.18 的旧 bug 不许回来）', () => {
+  assert.match(block('runUserEdit'), /openInlineEdit\(/, '铅笔必须打开就地编辑区')
   assert.doesNotMatch(block('runUserEdit'), /refillComposer\(/, '铅笔不许退化成 refillComposer')
-  assert.ok(/EditResendOverlay/.test(src), '必须有独立编辑框组件')
+  assert.ok(/function openInlineEdit/.test(src), '必须有就地编辑实现')
 })
 
 // ── 2 · 引用必须用官方 insertQuote，不能手拼 markdown ────────────────────────

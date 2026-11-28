@@ -61,10 +61,10 @@ test('MED-4：readSessionDraft 与 writeSessionDraft 用同一个存储键', () 
 
 // MED-5 原锁针对面板 startEdit 的「snippet 冒充原文」。0.20.0 的编辑框同样必须
 // 走 /text 取全文（否则会拿列表里 160 字的 snippet 去编辑，用户的原文被截断）。
-test('MED-5：/text 全文接口是编辑框/引用/分叉的唯一全文来源', () => {
-  const overlay = block('EditResendOverlay')
-  assert.match(overlay, /\/api\/message-ops\/text\?/, '编辑框必须走 /text 取全文')
-  assert.doesNotMatch(overlay, /\.snippet/, '编辑框不许用 snippet 兜底')
+test('MED-5：编辑器必须用全文（messageTextFull），不许拿 snippet 顶替', () => {
+  const editor = block('openInlineEdit')
+  assert.match(editor, /row\.fullText/, '编辑框预填必须用 /messages 的 fullText（messageTextFull 全文）')
+  assert.doesNotMatch(editor, /\.snippet/, '编辑框不许用 snippet 兜底')
   assert.doesNotMatch(src, /startEdit\(detail \|\| pickedLive\.snippet/, '不许把 snippet 当兜底原文')
   assert.doesNotMatch(src, /detailFull/, 'detailFull 状态已随面板 startEdit 一起删除')
 })
