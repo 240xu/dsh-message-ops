@@ -758,15 +758,7 @@
         [busy, purgeId, t],
       )
 
-      if (!open) return null
-
-      const pickedLive = picked ? messages.find(m => m.seq === picked.seq) || picked : null
-      const canAct = !busy && !target.running && pickedLive && !pickedLive.shadowed
-      // 0.20.0（bug-hunt H-1 / M-3）：AI 消息回滚已在 0.19.0 从动作区下线
-      // （用户明确要求「回撤是用户消息那边的用处」）。面板不能留一个
-      // 「能回滚 AI 消息却静默不回填」的旁路，故回滚按钮同样限定为用户消息。
-      // 删除按钮仍用 canAct —— 删单条 AI 消息是合理能力，不受此限。
-      const canRevert = canAct && pickedLive && pickedLive.role === 'user'
+      // 0.33.9（React #310）：hook 必须在**任何条件 return 之前**。
       // 单趟计数（原先 3 次 filter + 每帧重算）。
       const [visibleCount, shadowedCount, totalCount] = useMemo(() => {
         let visible = 0
@@ -780,6 +772,16 @@
         }
         return [visible, shadowed, total]
       }, [messages])
+
+      if (!open) return null
+
+      const pickedLive = picked ? messages.find(m => m.seq === picked.seq) || picked : null
+      const canAct = !busy && !target.running && pickedLive && !pickedLive.shadowed
+      // 0.20.0（bug-hunt H-1 / M-3）：AI 消息回滚已在 0.19.0 从动作区下线
+      // （用户明确要求「回撤是用户消息那边的用处」）。面板不能留一个
+      // 「能回滚 AI 消息却静默不回填」的旁路，故回滚按钮同样限定为用户消息。
+      // 删除按钮仍用 canAct —— 删单条 AI 消息是合理能力，不受此限。
+      const canRevert = canAct && pickedLive && pickedLive.role === 'user'
       const revertImpact = pickedLive ? messages.filter(m => m.role !== 'system' && !m.shadowed && m.seq >= pickedLive.seq) : []
       const revertCount = revertImpact.length
       const revertVisibleCount = revertImpact.filter(m => m.visible).length

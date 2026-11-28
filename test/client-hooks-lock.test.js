@@ -27,6 +27,21 @@ test('React hooks 必须全部解构：源码里用到的每个 use* 都在解�
   assert.deepEqual(missing, [], `这些 hook 被使用但未从 React 解构：${missing.join(', ')}`)
 })
 
+test('OpsPanel 的 hook 全部在 `if (!open) return null` 之前（React #310）', () => {
+  // 片段边界：OpsPanel 到 40-edit 段注释（避免 brace 配平被字符串里的括号干扰）。
+  const start = src.indexOf('function OpsPanel')
+  const end = src.indexOf('// ══ 40-edit', start)
+  assert.ok(start >= 0 && end > start, '找不到 OpsPanel 片段边界')
+  const panel = src.slice(start, end)
+  const gate = panel.indexOf('if (!open) return null')
+  assert.ok(gate >= 0, '找不到 open 早退')
+  const hookRe = /\b(useState|useEffect|useRef|useCallback|useMemo|useLayoutEffect|useReducer)\s*\(/g
+  const after = []
+  let m
+  while ((m = hookRe.exec(panel))) if (m.index > gate) after.push(m[1])
+  assert.deepEqual(after, [], `这些 hook 在条件 return 之后：${after.join(', ')}`)
+})
+
 test('每个 ref 的首次使用必须晚于 useRef 声明（防 TDZ 崩组件）', () => {
   const decls = [...src.matchAll(/const\s+([A-Za-z_$][\w$]*)\s*=\s*useRef\s*\(/g)].map(m => ({ name: m[1], at: m.index }))
   assert.ok(decls.length > 0, '找不到任何 useRef 声明')
