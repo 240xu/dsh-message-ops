@@ -675,13 +675,10 @@
           setDone(t('panel.deleted'))
           notifyDone(t('panel.deleted'))
           emitChanged()
-          setTimeout(() => {
-            try {
-              window.location.reload()
-            } catch {
-              /* non-browser guard */
-            }
-          }, 700)
+          // 0.33.13：archive 会经 workspace feed 让侧栏隐藏并关闭当前视图，
+          // 不再需要整页 reload（用户会看到「Loading plugins…」且丢掉 SPA 状态）。
+          setOpen(false)
+          setTarget(null)
         } catch (reason) {
           if (sessionRef.current !== actionSid) return
           setDeleteError(timeoutText(reason, t('errorPrefix')))
@@ -711,13 +708,7 @@
             setDone(t('panel.restored'))
             notifyDone(t('panel.restored'))
             emitChanged()
-            setTimeout(() => {
-              try {
-                window.location.reload()
-              } catch {
-                /* non-browser guard */
-              }
-            }, 700)
+            // 0.33.13：unarchive 后宿主 feed 会把行放回侧栏，无需整页 reload。
           } catch (reason) {
             setError(timeoutText(reason, t('errorPrefix')))
           } finally {
@@ -1191,8 +1182,8 @@
                                   seq: String(pickedLive.seq),
                                 }),
                               ),
-                              error
-                                ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, error)
+                              (actionError || error)
+                                ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, actionError || error)
                                 : null,
                               React.createElement(
                                 'div',

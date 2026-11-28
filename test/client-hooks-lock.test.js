@@ -53,3 +53,13 @@ test('每个 ref 的首次使用必须晚于 useRef 声明（防 TDZ 崩组件�
   }
   assert.deepEqual(bad, [], `ref 在声明前被使用（TDZ）：${bad.join('; ')}`)
 })
+
+
+test('确认层内必须显示动作错误（409 不能在确认框里静默）', () => {
+  // 0.33.13：真机 P2 —— 409 后确认层仍开着，旧代码在确认层里只渲染 `error`，
+  // actionError 被 `!confirmAction` 的横幅条件挡掉 → 用户完全看不到失败。
+  const at = src.indexOf("className: 'mopsActionConfirm'")
+  assert.ok(at >= 0, '找不到动作确认层')
+  const block = src.slice(at, at + 4000)
+  assert.match(block, /actionError \|\| error/, '确认层必须渲染 actionError（或 error）')
+})

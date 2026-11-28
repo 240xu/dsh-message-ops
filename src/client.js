@@ -1471,13 +1471,10 @@ window.__ModuleLoader__.load({
           setDone(t('panel.deleted'))
           notifyDone(t('panel.deleted'))
           emitChanged()
-          setTimeout(() => {
-            try {
-              window.location.reload()
-            } catch {
-              /* non-browser guard */
-            }
-          }, 700)
+          // 0.33.13：archive 会经 workspace feed 让侧栏隐藏并关闭当前视图，
+          // 不再需要整页 reload（用户会看到「Loading plugins…」且丢掉 SPA 状态）。
+          setOpen(false)
+          setTarget(null)
         } catch (reason) {
           if (sessionRef.current !== actionSid) return
           setDeleteError(timeoutText(reason, t('errorPrefix')))
@@ -1507,13 +1504,7 @@ window.__ModuleLoader__.load({
             setDone(t('panel.restored'))
             notifyDone(t('panel.restored'))
             emitChanged()
-            setTimeout(() => {
-              try {
-                window.location.reload()
-              } catch {
-                /* non-browser guard */
-              }
-            }, 700)
+            // 0.33.13：unarchive 后宿主 feed 会把行放回侧栏，无需整页 reload。
           } catch (reason) {
             setError(timeoutText(reason, t('errorPrefix')))
           } finally {
@@ -1987,8 +1978,8 @@ window.__ModuleLoader__.load({
                                   seq: String(pickedLive.seq),
                                 }),
                               ),
-                              error
-                                ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, error)
+                              (actionError || error)
+                                ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, actionError || error)
                                 : null,
                               React.createElement(
                                 'div',
@@ -2985,7 +2976,8 @@ window.__ModuleLoader__.load({
       const tag = document.createElement('style')
       tag.id = 'dsh-message-ops-toast-style'
       tag.textContent = [
-        '#' + TOAST_HOST_ID + '{position:fixed;left:50%;top:calc(64px + env(safe-area-inset-top, 0px));transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:8px;z-index:2147483000;pointer-events:none}',
+        // 顶部右侧：避开输入框（底部）与居中正文；窄屏仍留 16px 边距。
+        '#' + TOAST_HOST_ID + '{position:fixed;right:16px;top:calc(64px + env(safe-area-inset-top, 0px));display:flex;flex-direction:column;align-items:flex-end;gap:8px;z-index:2147483000;pointer-events:none}',
         '.mopsToast{max-width:min(560px,80vw);padding:8px 12px;border-radius:8px;font-size:13px;line-height:1.5;background:var(--dsw-alias-bg-layer-2,#2c2c2e);color:var(--dsw-alias-label-primary,#0f1115);border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.25));box-shadow:0 4px 16px rgba(0,0,0,.18)}',
         '.mopsToast.warn{border-color:var(--dsw-alias-state-warning-primary,#c99a06)}',
         '.mopsToast.err{border-color:var(--dsw-alias-state-error-primary,#c63b32)}',
@@ -3000,7 +2992,7 @@ window.__ModuleLoader__.load({
      *
      * 背景：本机 0.2.2-rc.5 的 `window.__dshDevkit` **是 undefined**（实测），
      * 于是 `notifyDone` 一直是空操作 —— 回滚成功、恢复失败、409 全都没有任何反馈。
-     * 这里补一个最小实现：底部居中、3.5s 自动消失、最多 3 条、error 用 alert 播报。
+     * 这里补一个最小实现：顶部右侧、3.5s 自动消失、最多 3 条、error 用 alert 播报。
      */
     function showFallbackToast(msg, kind) {
       try {
