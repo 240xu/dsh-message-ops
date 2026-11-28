@@ -1963,3 +1963,10 @@ use(Callback|Effect|Ref|State|Memo|LayoutEffect)」——这类错误以后在 `
   磁盘路径已收敛；live 路径下一轮接同一份脚本。
 - 注册 `workspace/session-unarchiving`：回收站里的会话不能被官方 Unarchive 放出
   （文件可能已移走），插件自己的 Restore 正常放行并恢复 pin。
+
+### 0.34.2 · live 路径接入同一份写脚本
+
+- 新增 `applyScriptLive`：commit/restore 在 live 引擎上由与磁盘**同一份语义脚本**驱动，
+  seq/time 由引擎分配、replace 仍走 `applySurfaceReplace` 的拼写探测；窗口开合
+  「要么没开、要么恰好闭合一次」，失败时内部先闭合再抛出。
+- 新增 live/disk 逐事件 parity 测试（commit / 恢复多助手 / discard）。
