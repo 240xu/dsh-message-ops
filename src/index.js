@@ -1146,6 +1146,42 @@ async function opsText(sessionId, seq, targetCtx) {
   return messageTextFull(ev)
 }
 
+/**
+ * live 写入的统一落地与失败收尾（0.35.1 M4）。
+ *
+ * opsCommit / opsRestore 只在「怎么规划」上不同；落地后的三件事完全一致：
+ * applyScriptLive → 推动宿主 turn 游标（失败告警）→ flush；失败时闭合窗口
+ * （applyScriptLive 内部已完成，至多一次）并尽力推进游标，然后原样抛出。
+ * @param {object} targetCtx 插件上下文
+ * @param {object} session 宿主会话
+ * @param {string} sessionId 会话 id（告警用）
+ * @param {object} win 窗口规划（synthetic/turn/step）
+ * @param {object} script buildCommitScript / buildRestoreScript 的结果
+ * @param {object} diag 诊断收集器
+ * @returns {Promise<{state:{windowOpened:boolean,closed:boolean,emitted:Array}, aligned:boolean}>} 落盘状态与对齐结果
+ */
+async function runLiveScript(targetCtx, session, sessionId, win, script, diag) {
+  const state = { windowOpened: false, closed: false, emitted: [] }
+  try {
+    applyScriptLive(session, script, state)
+    const aligned = win.synthetic ? alignLiveTurnCursor(targetCtx, session, win.turn) : false
+    if (win.synthetic && !aligned) {
+      console.warn('[message-ops] synthetic turn written but agent cursor was not advanced', { session: sessionId, turn: win.turn })
+    }
+    await flushSessions(targetCtx, session)
+    return { state, aligned }
+  } catch (err) {
+    if (win && win.synthetic && state.windowOpened) {
+      try {
+        alignLiveTurnCursor(targetCtx, session, win.turn)
+      } catch {
+        /* 尽力而为：对齐失败不覆盖原始错误 */
+      }
+    }
+    throw withResolveDiag(err, diag)
+  }
+}
+
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
 export const _internals = {
   opsList,
@@ -1243,34 +1279,16 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
       // 0.34.2（M3）：live 与 disk 共用同一份语义脚本；落地方式由 applyScriptLive
       // 负责（引擎分配 seq/time、replace 走 applySurfaceReplace 的拼写探测）。
       const script = buildCommitScript({ mode, seq, win, plan })
-      const state = { windowOpened: false, closed: false, emitted: [] }
-      try {
-        applyScriptLive(session, script, state)
-        const aligned = win.synthetic ? alignLiveTurnCursor(targetCtx, session, win.turn) : false
-        if (win.synthetic && !aligned) {
-          console.warn('[message-ops] synthetic turn written but agent cursor was not advanced', { session: sessionId, turn: win.turn })
-        }
-        await flushSessions(targetCtx, session)
-        const markerEvent = state.emitted.find(e => e && e.type === 'system/message')
-        return {
-          ok: true,
-          mode,
-          seq,
-          syntheticTurn: win.synthetic === true,
-          turnAligned: aligned,
-          shadowedCount: plan.shadowedSeqs.length,
-          eventSeq: markerEvent && markerEvent.seq != null ? markerEvent.seq : null,
-        }
-      } catch (err) {
-        // applyScriptLive 已在内部闭合窗口（至多一次）；失败路径仍要推进游标。
-        if (win.synthetic && state.windowOpened) {
-          try {
-            alignLiveTurnCursor(targetCtx, session, win.turn)
-          } catch {
-            /* 尽力而为：对齐失败不覆盖原始错误 */
-          }
-        }
-        throw withResolveDiag(err, diag)
+      const { state, aligned } = await runLiveScript(targetCtx, session, sessionId, win, script, diag)
+      const markerEvent = state.emitted.find(e => e && e.type === 'system/message')
+      return {
+        ok: true,
+        mode,
+        seq,
+        syntheticTurn: win.synthetic === true,
+        turnAligned: aligned,
+        shadowedCount: plan.shadowedSeqs.length,
+        eventSeq: markerEvent && markerEvent.seq != null ? markerEvent.seq : null,
       }
     } finally {
       acq.release()
@@ -1368,7 +1386,7 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
       acq.release()
       throw withResolveDiag(phaseErr, diag)
     }
-    const state = { windowOpened: false, closed: false, emitted: [] }
+    let state = null
     try {
       const liveEvents = sessionLogOf(acq.session)
       // 0.33.1：live 面是权威；拿不到事件本体才读盘兜底。
@@ -1378,12 +1396,9 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
       agentsServiceVisible(targetCtx, acq.session, win)
       // 0.34.2（M3）：与磁盘路径共用同一份语义脚本（notice / replay / advance / close）。
       const script = buildRestoreScript({ win, plan })
-      applyScriptLive(acq.session, script, state)
-      const aligned = win.synthetic ? alignLiveTurnCursor(targetCtx, acq.session, win.turn) : false
-      if (win.synthetic && !aligned) {
-        console.warn('[message-ops] synthetic turn written but agent cursor was not advanced', { session: sessionId, turn: win.turn })
-      }
-      await flushSessions(targetCtx, acq.session)
+      const liveResult = await runLiveScript(targetCtx, acq.session, sessionId, win, script, diag)
+      state = liveResult.state
+      const aligned = liveResult.aligned
       // 0.34.3：与磁盘路径同口径 —— eventSeqs = 本次实际写入的**全部**事件
       // （含窗口开合）。旧 live 只返回 notice+replay，模型看到的进度与磁盘路径不一致。
       const eventSeqs = state.emitted.filter(e => e && e.seq != null).map(e => e.seq)
@@ -1399,14 +1414,7 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
         range: { startSeq: plan.startSeq, endSeq: plan.endSeq },
       }
     } catch (err) {
-      // 规划阶段失败时一个事件都没写；只有真的开过窗口才推进游标。
-      if (win && win.synthetic && state.windowOpened) {
-        try {
-          alignLiveTurnCursor(targetCtx, acq.session, win.turn)
-        } catch {
-          /* 尽力而为：对齐失败不覆盖原始错误 */
-        }
-      }
+      // 规划阶段失败时一个事件都没写；runLiveScript 已处理窗口闭合与失败对齐。
       throw withResolveDiag(err, diag)
     } finally {
       acq.release()
