@@ -2905,6 +2905,56 @@ window.__ModuleLoader__.load({
 
     // 0.4.2 引入（恢复的标记自动离开活跃列表 = opencode clear 语义）。
     // 0.5.0 脚本化编辑曾误删本函数 → dock 100% 静默失效（P0，0.5.2 恢复）。
+    /**
+     * 该 marker 是否仍应出现在恢复列表里。
+     *
+     * 0.27.0：必须判 `shadowed` —— 被后续回撤遮蔽的 marker 已被取代，恢复它等于
+     * 绕过后来那次回撤。真机复现：回撤到第二条 → 再回撤到第一条后，dock 仍列出
+     * 第一条回撤的待恢复轮；点恢复把已经回撤掉的第二、三条重新放回会话末尾。
+     */
+    function isActiveMarker(m) {
+      return (
+        !!m &&
+        m.marker === true &&
+        m.sourceKind !== 'compact-checkpoint' &&
+        m.restoreComplete !== true &&
+        m.committed !== true &&
+        // 服务端按「被后续回撤的遮蔽集覆盖」算出：只覆盖 marker 自己的自噬记录不算
+        m.superseded !== true
+      )
+    }
+
+    /**
+     * 一行是否可作为回撤目标：当前 surface 上、未被遮蔽的**真实用户输入**。
+     *
+     * 不能只判 visible：回撤落盘后最后一条可见节点是 marker 自己（system/message），
+     * 注入行（runtime-context / tool-jobs …）也带 role:'user'。旧实现拿它们去 POST，
+     * 前者 409「is a revert/delete marker」，后者会把注入行当对话回撤。
+     */
+    function isRevertTarget(row) {
+      return (
+        !!row &&
+        row.seq != null &&
+        row.visible === true &&
+        row.shadowed !== true &&
+        row.role === 'user' &&
+        row.sourceKind === 'user'
+      )
+    }
+
+    /** 从尾往头找最后一条可回撤的用户消息；没有返回 null。 */
+    function pickRevertTarget(rows) {
+      if (!Array.isArray(rows)) return null
+      for (let i = rows.length - 1; i >= 0; i--) if (isRevertTarget(rows[i])) return rows[i]
+      return null
+    }
+
+    /** dock 行标签：优先本轮 upTo（"恢复到哪"），整段行（无 upTo）才退回 marker seq。 */
+    function dockRowLabel(row) {
+      const at = row && row.upTo != null ? row.upTo : row && row.seq
+      return '#' + at
+    }
+
     function activeMarkers(msgs) {
       // 0.8.0：活跃判定收敛到服务端权威字段 restoreComplete
       // （按 restoredSourceSeqs 进度算；旧 notice 无该字段 → 服务端视为整段已恢复）。
@@ -2915,9 +2965,11 @@ window.__ModuleLoader__.load({
       //  SessionRevert.commit() → revert:null → affordance 消失）。
       // 我们是 append-only，marker 不会真消失，所以由服务端按
       // 「marker 之后有无 source.kind==='user' 的真实输入」算出 committed。
+      // 0.27.0：再加 `shadowed` 闸（见 isActiveMarker 注释）—— 被后续回撤遮蔽的
+      // marker 已失效，恢复它就是绕过那次回撤。
       return (
         (msgs || [])
-          .filter(m => m.marker && m.sourceKind !== 'compact-checkpoint' && m.restoreComplete !== true && m.committed !== true)
+          .filter(isActiveMarker)
           // 0.14.0：排掉「自噬 marker」—— 它的 replace 区间恰好覆盖**另一条 marker**
           // （典型是 `startSeq === endSeq === 前一条 marker 的 seq`，content 为空）。
           // 这种记录不是用户做过的回滚，是旧版 dock 拿 marker 当目标留下的残迹；
@@ -3192,7 +3244,7 @@ window.__ModuleLoader__.load({
         React.createElement(
           'div',
           { key: rowKey(row), className: 'mopsRdRow' },
-          React.createElement('span', { className: 'mopsRdRowText' }, '#' + row.seq + ' · ' + (row.snippet || '')),
+          React.createElement('span', { className: 'mopsRdRowText' }, dockRowLabel(row) + ' · ' + (row.snippet || '')),
           React.createElement(
             'button',
             {
@@ -4267,14 +4319,13 @@ window.__ModuleLoader__.load({
     var lastRevertable = () => {
       const cache = __peekRowsCache ? __peekRowsCache() : null
       if (!cache || !Array.isArray(cache.rows)) return null
-      for (var i = cache.rows.length - 1; i >= 0; i--) {
-        var r = cache.rows[i]
-        // 0.11.3：必须同时排除 shadowed。只用 visible 会在「回滚刚落盘、索引还没刷新」
-        // 的窗口里再次选中已被遮蔽的 seq → 服务端 409
-        // `surface replace: start seq N not found in surface`（实测 2026-10-25）。
-        if (r && r.seq != null && r.visible && r.shadowed !== true) return r
-      }
-      return null
+      // 0.11.3：必须同时排除 shadowed。只用 visible 会在「回滚刚落盘、索引还没刷新」
+      // 的窗口里再次选中已被遮蔽的 seq → 服务端 409
+      // `surface replace: start seq N not found in surface`（实测 2026-10-25）。
+      // 0.27.0：目标必须是**真实用户输入**。回撤落盘后最后一条可见节点是 marker
+      // 自己（system/message），旧实现会把它当目标 → /undo 必 409；注入行
+      // （role:'user' + source.kind!=='user'）与助手消息同样不该成为回撤目标。
+      return pickRevertTarget(cache.rows)
     }
 
     /** 执行 undo/redo。返回 true 表示确实动过盘。 */
@@ -4656,6 +4707,12 @@ window.__ModuleLoader__.load({
         PANEL_TEXT_DEBOUNCE_MS,
         EDIT_EVENT,
         EDIT_ID,
+        // 0.27.0 回撤语义回归面（真机复现后抽出，见 test/revert-semantics.test.js）
+        isActiveMarker,
+        isRevertTarget,
+        pickRevertTarget,
+        dockRowLabel,
+        activeMarkers,
       },
     }
   },

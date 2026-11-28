@@ -147,9 +147,11 @@ test('0.20：编辑入口以编辑框形式回归，但仍不碰 refillComposer'
 })
 
 test('lastRevertable 必须排除 shadowed（防二次 /undo 命中已遮蔽 seq → 409）', () => {
-  const m = src.match(/var lastRevertable = \(\) => \{[\s\S]*?\n    \}/)
-  assert.ok(m, '找不到 lastRevertable')
-  assert.match(m[0], /shadowed\s*!==\s*true/, '只判 visible 时，回滚刚落盘、索引未刷新的窗口里会再次选中同一 seq')
+  // 0.27.0：判据搬进 pickRevertTarget（唯一目标选择器），lastRevertable 只做接线。
+  assert.match(src, /return pickRevertTarget\(cache\.rows\)/, 'lastRevertable 必须复用 pickRevertTarget')
+  const fn = src.match(/function isRevertTarget\(row\) \{[\s\S]*?\n    \}/)
+  assert.ok(fn, '找不到 isRevertTarget')
+  assert.match(fn[0], /row\.shadowed !== true/, '只判 visible 时，回滚刚落盘、索引未刷新的窗口里会再次选中同一 seq')
 })
 
 test('回填行为契约：只 setDraft 会被 openSession 覆盖，补 persistDraft 才存活', () => {

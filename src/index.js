@@ -46,6 +46,7 @@ import {
   buildRestoreIndex,
   restoreProgressFromIndex,
   pendingRestoreTurnsFromIndex,
+  supersededMarkers,
   isTrustedApiRequest,
   isJsonContentType,
   webAuthGate,
@@ -330,7 +331,11 @@ function applyLiveCommitted(messages, live) {
   for (const e of log) {
     if (!e || typeof e.seq !== 'number' || e.seq <= maxUserSeq) continue
     if (e.type !== 'user/message') continue
-    if (((e.data || {}).source || {}).kind !== 'user') continue
+    const source = (e.data || {}).source
+    if (!source || source.kind !== 'user') continue
+    // 0.27.0：restore 重放的 user/message 仍是 kind:'user'（否则界面上不可见），
+    // 用 replayedFrom 自识别；不算「真实用户输入」，否则恢复后 dock 立刻消失。
+    if (Object.hasOwn(source, 'replayedFrom')) continue
     maxUserSeq = e.seq
   }
   if (maxUserSeq < 0) return false
@@ -546,6 +551,8 @@ async function buildDerived(logPath) {
   // 本循环直接跳过，marker 循环体也一次都不会执行）。
   const seqText = messages.some(m => m.marker === true) ? new Map() : null
   const restoreIndex = seqText ? buildRestoreIndex(events) : null
+  // 0.27.0：一次折叠算出「已被后续回撤取代」的 marker（与 planRestore 的 409 闸同源）。
+  const superseded = seqText ? supersededMarkers(events) : null
   for (const e of seqText ? events : []) {
     if (!e || typeof e.seq !== 'number') continue
     if (e.type !== 'user/message' && e.type !== 'assistant/message') continue
@@ -570,6 +577,8 @@ async function buildDerived(logPath) {
   // —— 这正是 opencode 的 `messages.slice(0, boundaryIndex)`（边界自己也不显示）。
   for (const m of messages) {
     if (!m || m.marker !== true) continue
+    // 已被后续回撤取代 → dock 不再列出（恢复它等于绕过后来那次回撤）。
+    if (superseded && superseded.has(m.seq)) m.superseded = true
     const prog = restoreProgressFromIndex(restoreIndex, m.seq)
     if (!prog) {
       m.restoreComplete = false
@@ -797,6 +806,8 @@ async function opsList(targetCtx, sessionId, opts = {}) {
         // 客户端拿到 undefined 会把**已恢复完毕**的 marker 继续列在待恢复列表里。
         restoreComplete: m.restoreComplete === true,
         committed: m.committed === true,
+        // 0.27.0：已被后续回撤取代的 marker —— dock 必须隐藏（同 planRestore 的 409 闸）
+        superseded: m.superseded === true,
       }))
     : messages
 

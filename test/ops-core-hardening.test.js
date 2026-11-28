@@ -543,7 +543,9 @@ test('⑦ 反向区间且无 provenance：无法等价推导 → 不误重放、
 
 // ── ⑧ 巨量 provenance 不是候选集（真实 1191 的 373 条凭据）────────────────────
 test('⑧ marker 凭据是遮蔽集超集时，候选仍只取真实遮蔽集', () => {
-  const events = ab6fFixture()
+  // 去掉后续两条回撤（1197 / 1205）：本用例测候选集口径，1191 在其拓扑里已被
+  // 1197 取代（0.27.0 起 planRestore 对取代标记 409，见 revert-semantics.test.js ④）。
+  const events = ab6fFixture().filter(e => e.seq !== 1197 && e.seq !== 1205)
   const m = events.find(e => e.seq === 1191)
   m.sourceEventSeqs = [114, 115, 1185, 1190, 1189, 1188]
   const plan = planRestore(events, 1191)

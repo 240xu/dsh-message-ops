@@ -374,19 +374,21 @@ test('磁盘计划/构建器：可见节点剔除遮蔽、marker 字段逐项镜
   assert.equal(rp.data.role, 'user')
   assert.deepEqual(rp.data.content, [{ type: 'text', text: 'hi' }]) // 0.6.0 无前缀
   assert.ok(!('message' in rp.data), 'user/message 不双重包裹')
-  // 契约断言：v3 要求 system 类消息 kind==='plugin'，v4 只拒**字面量** 'plugin'，
-  // 故只能是 {kind:'plugin', plugin:<name>}（迁移后成 plugin:<name>，v4 接受）
-  assert.equal(rp.data.source.kind, 'plugin:@240xu/dsh-message-ops', 'v4 直接写必须用 producerKind 形态')
+  // 0.27.0：重放的用户消息必须保持 kind:'user'。宿主 messageDefinition 只把
+  // kind==='user' 渲染成用户气泡，plugin:<name> 会被降级成 context 注入
+  // （真机实测：恢复后提问整段不可见）。副本身份用 replayedFrom 自识别。
+  assert.equal(rp.data.source.kind, 'user', '重放用户消息必须仍是 user source（否则界面上不可见）')
+  assert.equal(rp.data.source.replayedFrom, null, '无原 seq 时显式落 null（仍算重放，不会被当成真实输入）')
   // assistant 必须带**打开的**坐标，且不是写死的 1/1
   const rp2 = core.buildReplayEvent({ seq: 18, time: 4, turnStep: { turn: 3, step: 7 }, item: { type: 'assistant/message', role: 'assistant', text: 'yo', source: { kind: 'model', provider: 'test', model: 'test' } } })
   assert.equal(rp2.data.turn, 3, 'replayed assistant must use the open turn')
   assert.equal(rp2.data.step, 7, 'replayed assistant must use the open step')
   assert.equal(rp2.data.message.role, 'assistant')
   assert.deepEqual(rp2.data.message.source, { kind: 'model', provider: 'test', model: 'test' }, 'must preserve the original model source')
-  // v3 目标日志：必须用 {kind:'plugin', plugin:<name>}（v3 要求字面量 plugin）
+  // v3 目标日志：user/message 同样用 kind:'user'（v3 只对 system/message 强制 plugin kind）
   const rp3 = core.buildReplayEvent({ seq: 20, time: 6, version: 3, turnStep: { turn: 1, step: 1 }, item: { type: 'user/message', role: 'user', text: 'v3' } })
-  assert.equal(rp3.data.source.kind, 'plugin', 'v3 日志要求字面量 plugin')
-  assert.equal(rp3.data.source.plugin, '@240xu/dsh-message-ops')
+  assert.equal(rp3.data.source.kind, 'user', 'v3 的 user/message 允许 user source')
+  assert.equal(rp3.data.source.replayedFrom, null)
   // 缺 turnStep 必须抛错，绝不静默落 1/1
   assert.throws(() => core.buildReplayEvent({ seq: 19, time: 5, item: { type: 'assistant/message', role: 'assistant', text: 'z' } }), (e) => e.status === 500)
 });

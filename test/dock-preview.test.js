@@ -349,6 +349,16 @@ test('(C) live.log 里只有注入行 / 重放副本 → 不得触发 commit', a
   assert.equal(markerCommitted(r), false, '注入行与重放副本都不是「用户发了新消息」')
 })
 
+test('(C) 0.27.0：live.log 里的重放副本（kind:user + replayedFrom）不得触发 commit', async () => {
+  writeSession(MARKER_SESSION())
+  // 0.27.0 起重放副本改成 kind:'user'（否则宿主把它渲染成 context 注入、正文不可见），
+  // 用 replayedFrom 自识别。live 路径（applyLiveCommitted）必须同样排除它，
+  // 否则「恢复」一落盘 dock 立刻消失、也无法继续按轮恢复。
+  const copy = { type: 'user/message', seq: 5, time: 2100, data: { source: { kind: 'user', rpcId: 'r', replayedFrom: 0 }, message: { role: 'user', content: [{ type: 'text', text: '副本' }] } } }
+  const r = await opsList(ctxFor({ log: [copy] }), SID)
+  assert.equal(markerCommitted(r), false, '重放副本不是「用户发了新消息」')
+})
+
 test('(C) live.log 陈旧（seq 都小于 marker）→ 不得触发 commit', async () => {
   writeSession(MARKER_SESSION())
   const r = await opsList(ctxFor({ log: [liveUser(0)] }), SID)

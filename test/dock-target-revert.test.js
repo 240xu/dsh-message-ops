@@ -122,7 +122,11 @@ test('E：compact 必须投影 restoreComplete / committed，否则 dock 无法�
 })
 
 test('E：activeMarkers 的两个判据与投影字段同名', () => {
-  const fn = block(client, 'activeMarkers')
+  // 0.27.0：判据收敛到单一谓词 isActiveMarker（activeMarkers 只负责自噬过滤），
+  // 断言点随实现移动 —— 判据本身仍必须是服务端投影的同名字段。
+  const fn = block(client, 'isActiveMarker')
+  assert.ok(fn, '必须有 isActiveMarker 谓词')
   assert.match(fn, /m\.restoreComplete !== true/, 'dock 判据')
   assert.match(fn, /m\.committed !== true/, 'dock 判据')
+  assert.match(block(client, 'activeMarkers'), /filter\(isActiveMarker\)/, 'activeMarkers 必须复用同一谓词')
 })

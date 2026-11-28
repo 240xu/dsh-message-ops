@@ -92,7 +92,9 @@ test('源码锁：activeMarkers 必须排 committed', async () => {
   const { fileURLToPath } = await import('node:url')
   const { dirname, join } = await import('node:path')
   const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'client.js'), 'utf8')
-  const m = src.match(/function activeMarkers[\s\S]{0,2000}?\n {4}\}/)
-  assert.ok(m, '找不到 activeMarkers')
-  assert.ok(/committed !== true/.test(m[0]), 'activeMarkers 未排除已提交的 marker —— 弹窗会常驻（用户报告的 bug）')
+  // 0.27.0：判据搬到 isActiveMarker（activeMarkers 复用该谓词 + 自噬过滤）。
+  const m = src.match(/function isActiveMarker\(m\) \{[\s\S]{0,600}?\n {4}\}/)
+  assert.ok(m, '找不到 isActiveMarker')
+  assert.ok(/m\.committed !== true/.test(m[0]), 'isActiveMarker 未排除已提交的 marker —— 弹窗会常驻（用户报告的 bug）')
+  assert.ok(/filter\(isActiveMarker\)/.test(src), 'activeMarkers 必须复用 isActiveMarker')
 })

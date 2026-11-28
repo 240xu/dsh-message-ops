@@ -1550,3 +1550,53 @@ Lead 另修了 2 处 `cleanup-h` 自己的错误：`test/surface-visibility.test
 `prettier --check src/*.js` 全绿；i18n zh/en **102/102** 序列一致且 en 无中文；
 真实 Chromium 全链路验证通过（编辑框 gap=8px 贴着消息、无遮罩、Esc 零副作用、
 运行中铅笔可点而发送按钮禁用、官方 `session/prompt` 恰一次）。
+
+### 0.27.0 · 回撤语义修复（真机复现 4 条）
+
+用户上一轮的原话：**「你需要十分注意一下这个消息回撤功能，它存在大量bug和逻辑语义问题」**。
+这一轮不再靠读代码猜，而是**先搭真机环境复现**：临时 DSH_HOME + 官方 web profile +
+插件 symlink 源码 + 真实 Chrome/CDP，3 轮对话依次「回撤 → 恢复 → 再回撤」。
+
+#### 1. 恢复出来的**提问**在界面上消失（最严重）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 回撤到第二条 → 恢复该轮 → 页面上只剩「第二条回答」，**「第二条：帮我数一下」整段不见了** |
+| 根因 | `replayEventData` 把 user/message 副本的 source 写成 `plugin:@240xu/...`。宿主 `messageDefinition.start` 只把 `source.kind === 'user'` 渲染成用户气泡，其它 kind 一律降级成 **context 注入**，收进「过程」折叠区（`data-chat-flow-kind="context"`，`height:24`，正文为空） |
+| 修法 | 副本 source 改回 `kind:'user'`，用 `replayedFrom`（原消息 seq）自识别；`markCommitted` / `applyLiveCommitted` 排除带 `replayedFrom` 的副本，否则「恢复」会被当成「用户又说了话」→ marker 立即提交、dock 消失 |
+| 附带 | 注入行（`time-context` / `tool-jobs` …）的重放**保留原 kind** —— 否则恢复会把「Time sampled while preparing…」伪装成用户发言（真实 643KB 会话实测：6 条重放里 2 条是注入行） |
+
+真机复验：恢复后该行 `data-chat-flow-kind="user"`、`height:76`、正文完整；注入行仍是 context。
+
+#### 2. dock 每行显示同一个 seq
+
+`'#' + row.seq` 用的是 **marker 自己的 seq**，同一个 marker 的每个待恢复轮都显示相同数字。
+真机三行全是 `#44`，用户无法判断「恢复到哪」。改为 `dockRowLabel(row)`：优先本轮 `upTo`
+（`#13` / `#19`），只有整段行（无 `upTo`）才退回 marker seq。
+
+#### 3. undo 会拿 marker / 注入行当回撤目标
+
+`lastRevertable` 只判 `visible && !shadowed`。回撤落盘后**最后一条可见节点就是 marker 自己**
+（system/message）→ `/undo` 必 409；注入行（`role:'user'` + `source.kind!=='user'`）同样被选中。
+改为 `pickRevertTarget(rows)`：`visible && !shadowed && role==='user' && sourceKind==='user'`。
+
+#### 4. 已被后一次回撤取代的旧 marker 仍可恢复 → 把已回撤内容放回来
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 回撤到第二条（M1）→ 再回撤到第一条（M2，区间覆盖 M1）→ dock 仍列出 M1 的待恢复轮；点恢复把「第二/三条」重放到会话末尾 |
+| 根因 | 客户端 `activeMarkers` 不看 marker 是否已被遮蔽；服务端 `planRestore` 也没有「marker 是否仍是当前 surface 节点」的闸 |
+| 修法 | 服务端 `supersededByMarker(fold, seq)`：存在更大 seq 的 replace marker，其**节点序遮蔽集包含本 marker 且集合 >1 个节点** → 409「先恢复后一次回撤」；客户端 `activeMarkers` 直接排服务端投影的 `superseded` |
+| 为什么要求 `>1` | 历史上的「自噬 marker」（`startSeq===endSeq===前一 marker seq`、content 空）只覆盖 marker 自己，不代表用户又回撤了一次；此时恢复前一条恰恰是唯一挽回路径 |
+
+变体测试里 `ab6f` 真实拓扑的 1197 正是被自噬 1205 覆盖 → 仍允许恢复（不得误杀可恢复性）。
+
+#### 验证
+
+- 单测：新增 `test/revert-semantics.test.js`（11 条，先红后绿）；全量 **482 tests / 478 pass / 4 skip / 0 fail**。
+- 真实日志：643KB / 634 事件会话上跑「回撤 66 节点 → 全量恢复 6 条」，
+  用**宿主自己的** `foldSurface` + `decodeSeqRanges` 复验：折叠通过、surface 120 节点。
+- 真机：dock 标签 `#13/#19`、恢复后提问可见、失效 marker 不再出现在 dock、服务端 409 文案可读。
+- 遗留（未改）：marker 的 notice 文案是用户可见中文（含 `seq N`），它同时**在模型 surface 上**
+  —— AI 每次请求都会看到「[消息回滚] 已回滚到 seq 6（含）之后的 6 个节点」。
+  这是数据层设计（replace 必须由 surface 事件承载）与 UI 文案耦合的结果，动它要连 D-3 告知一起改。

@@ -163,6 +163,34 @@ function messageSource(role, version) {
   return { kind: 'plugin', plugin: PLUGIN_NAME, role: r }
 }
 
+/**
+ * 重放副本的 source —— 必须保持 `kind: 'user'`。
+ *
+ * 宿主 `messageDefinition.start`（dsh-client-ui-chat）只把 `source.kind === 'user'`
+ * 的 user/message 渲染成用户气泡；其余 kind 一律降级成 context 注入，落进
+ * 「过程」折叠区、正文不显示。旧实现用 `plugin:<name>` 区分副本，直接后果是
+ * **恢复出来的提问在界面上消失**（真机实测：只剩助手回答）。
+ *
+ * 副本用 `replayedFrom` 自识别：`markCommitted` / `applyLiveCommitted` 据此排除，
+ * 否则"恢复"会立刻被当成"用户又说了话"而提交 marker，dock 一恢复就消失。
+ *
+ * @param {{seq?:number}} item 重放项（`seq` 是原消息 seq）
+ * @returns {object} v3/v4 都合法的 source：真人输入为 `{kind:'user', rpcId, replayedFrom}`，
+ *   注入行保留原 kind 与其它字段并附加 `replayedFrom`
+ */
+function userReplaySource(item) {
+  const from = item && item.seq
+  const replayedFrom = Number.isSafeInteger(from) ? from : null
+  const original = item && item.source
+  const kind = original && typeof original.kind === 'string' && original.kind ? original.kind : 'user'
+  // 真人输入：新 rpcId（副本不是那次发送）、kind 必须仍是 user。
+  if (kind === 'user') return { kind: 'user', rpcId: randomUUID(), replayedFrom }
+  // 注入行（time-context / tool-jobs / agent-instructions / runtime-context …）：
+  // 保留原 kind —— 宿主仍把它渲染成注入上下文，不会伪造出一条"用户发言"。
+  // 真机实测：旧实现把 time-context 副本写成 plugin:* → 恢复后以用户消息形态出现。
+  return { ...original, kind, replayedFrom }
+}
+
 function assistantReplaySource(item, version) {
   const source = item && item.source
   if (version === 4) {
@@ -199,7 +227,7 @@ export function replayEventData(item, ts, version = 4) {
     return {
       id: item.id ?? randomUUID(),
       role: 'user',
-      source: messageSource('user', version),
+      source: userReplaySource(item),
       content: [{ type: 'text', text: item.text }],
     }
   }
@@ -461,6 +489,21 @@ export function planRestore(events, restoreSeq, upToSeq, excludeSeqs) {
   if (!Number.isSafeInteger(restoreSeq) || restoreSeq < 0) throw new OpsError('invalid seq', 400)
   const ev = events.find(e => e && e.seq === restoreSeq)
   if (!ev) throw new OpsError(`restore: event seq ${restoreSeq} not found in log`, 404)
+  // 0.27.0：已被后续回撤取代的 marker **不再是可恢复对象**。
+  //
+  // 真机复现：回撤到第二条（M1）→ 再回撤到第一条（M2，区间覆盖 M1）→ dock 里
+  // M1 仍在待恢复列表；点恢复把「第二条/第三条」重放回末尾，而这三条正是用户
+  // 刚刚回撤掉的。语义上 M1 已被 M2 取代，恢复它等于绕过 M2。
+  // 判据见 supersededByMarker（排除了只覆盖 marker 自己的「自噬」记录）。
+  const fold = foldSurfaceNodes(events)
+  const superseder = supersededByMarker(fold, restoreSeq)
+  if (superseder !== null) {
+    throw new OpsError(
+      `restore: marker seq ${restoreSeq} is shadowed by a later revert (seq ${superseder}) — restore that later marker first` +
+        `（该回撤标记已被后续回撤遮蔽；先恢复后一次回撤，否则会把已经回撤掉的内容重新放出来）`,
+      409,
+    )
+  }
   // 读取端拼写统一走 session-file 的 readReplaceOp（双拼写兼容的单点）。
   const range = readReplaceOp(ev)
   if (!range) {
@@ -476,7 +519,7 @@ export function planRestore(events, restoreSeq, upToSeq, excludeSeqs) {
   // 节点算进来** → 重放用户根本没回滚过的消息。实测 session-ab6f marker 1197：
   // 区间 89..1191 里数值候选 151 条，宿主遮蔽集只有 `[89, 90, 1191]` —— 旧实现会把
   // 149 条早已被遮蔽的历史消息当作"恢复对象"重放出去（复原的是别人回滚掉的内容）。
-  const shadowed = markerShadowedSeqs(events, ev)
+  const shadowed = markerShadowedSeqs(events, ev, fold)
   // 数值区间仅用于「无法判定遮蔽集」的历史/损坏 marker（markerShadowedSeqs 返回 null）。
   // 反向区间（start > end）在数值口径下**没有语义**（宿主是节点索引区间）——
   // 猜 min..max 会重放用户根本没回滚过的消息，故此时一律不出候选（与
@@ -515,7 +558,15 @@ export function planRestore(events, restoreSeq, upToSeq, excludeSeqs) {
         type: e.type,
         role: e.type === 'user/message' ? 'user' : 'assistant',
         text,
-        source: e.type === 'assistant/message' && e.data && e.data.message ? e.data.message.source : undefined,
+        // user 反向也带 source：注入行要按原 kind 重放（见 userReplaySource）。
+        source:
+          e.type === 'assistant/message'
+            ? e.data && e.data.message
+              ? e.data.message.source
+              : undefined
+            : e.data && e.data.source
+              ? e.data.source
+              : undefined,
       })
     } else {
       skipped++ // tool/call 等不可安全重放的事件：跳过并在结果里计数
@@ -1183,6 +1234,56 @@ function markerShadowedSeqs(events, marker, fold = null) {
 
 export function diskSurfaceNodes(events) {
   return foldSurfaceNodes(events).nodes
+}
+
+/**
+ * 该 marker 是否已被**后续真正回撤**取代（于是不可再恢复）。
+ *
+ * 判据 = 存在 seq 更大的 replace marker，其节点序遮蔽集包含本 marker，
+ * **且该集合不止一个节点**。
+ *
+ * 为什么要求 `shadowed.length > 1`：历史上存在「自噬 marker」——旧 dock 拿 marker
+ * 自己当目标写出的 `startSeq === endSeq === 前一 marker seq`、content 为空 的记录。
+ * 它只覆盖前一条 marker 本身，不代表用户又回撤了一次；此时恢复前一条 marker
+ * 恰恰是唯一的挽回路径（否则该回撤永远无法撤销）。
+ *
+ * 真机复现的负例：回撤到第二条（M1）→ 再回撤到第一条（M2，遮蔽集 = [第一条,
+ * 第一条的答复, M1]）→ 恢复 M1 会把用户已回撤掉的第二、三条重新放回会话末尾。
+ *
+ * @param {{shadowedByMarker: Map<number, number[]>}} fold foldSurfaceNodes 的结果
+ * @param {number} markerSeq 待判定 marker 的 seq
+ * @returns {number|null} 取代它的 marker seq；null = 未被取代
+ */
+export function supersededByMarker(fold, markerSeq) {
+  if (!fold || !(fold.shadowedByMarker instanceof Map)) return null
+  let hit = null
+  for (const [laterSeq, shadowed] of fold.shadowedByMarker) {
+    if (!Number.isSafeInteger(laterSeq) || laterSeq <= markerSeq) continue
+    if (!Array.isArray(shadowed) || shadowed.length <= 1) continue
+    if (shadowed.includes(markerSeq)) hit = hit === null ? laterSeq : Math.min(hit, laterSeq)
+  }
+  return hit
+}
+
+/**
+ * 一次折叠算出「哪些 marker 已被后续回撤取代」。
+ *
+ * `/messages` 的派生缓存用它给每行打 `superseded`（客户端 dock 据此隐藏），
+ * 与 `planRestore` 的 409 闸共用同一条语义（`supersededByMarker`）。
+ *
+ * @param {Array} events 全量事件
+ * @returns {Map<number, number>} marker seq → 取代它的 marker seq
+ */
+export function supersededMarkers(events) {
+  const fold = foldSurfaceNodes(events)
+  const out = new Map()
+  for (const e of Array.isArray(events) ? events : []) {
+    if (!e || !Number.isSafeInteger(e.seq)) continue
+    if (!readReplaceOp(e)) continue
+    const superseder = supersededByMarker(fold, e.seq)
+    if (superseder !== null) out.set(e.seq, superseder)
+  }
+  return out
 }
 
 function isSurfaceType(type) {

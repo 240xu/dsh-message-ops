@@ -342,6 +342,11 @@ export function listMessages(events) {
       // 供 0.2.0 assistant-actions 槽（ownerProps={messageId}）反查 seq。
       // marker：本事件是 revert/delete 落定的 replace 标记 → 对话框据此提供「恢复」模式。
       const isReplaceMarker = !!(e.surfaceOp && typeof e.surfaceOp === 'object' && e.surfaceOp.op === 'replace')
+      const source = e.data && e.data.source
+      // 0.27.0：restore 重放写出的 user/message 带 `source.replayedFrom`（原消息 seq）。
+      // 它必须仍然渲染成用户消息（kind 仍是 'user'），但不能被当成「用户又说了话」
+      // —— markCommitted 据此把 marker 保持为未提交，dock 才不会一恢复就消失。
+      const replayed = e.type === 'user/message' && !!source && typeof source === 'object' && Object.hasOwn(source, 'replayedFrom')
       messages.push({
         seq: e.seq,
         type: e.type,
@@ -364,7 +369,9 @@ export function listMessages(events) {
           isReplaceMarker && e.surfaceOp.startSeq != null && e.surfaceOp.endSeq != null
             ? { start: e.surfaceOp.startSeq, end: e.surfaceOp.endSeq }
             : null,
-        sourceKind: (e.data && e.data.source && e.data.source.kind) || null,
+        sourceKind: (source && source.kind) || null,
+        replayed,
+        replayedFrom: replayed && Number.isSafeInteger(source.replayedFrom) ? source.replayedFrom : null,
         // 0.4.2：恢复标记引用（restore 的 notice 事件带回它所恢复的标记 seq）
         restoresSeq: e.type === 'system/message' && e.data && typeof e.data.restoresSeq === 'number' ? e.data.restoresSeq : null,
         time: e.time ?? null,
@@ -441,7 +448,9 @@ export function readReplaceOp(e) {
 export function markCommitted(messages) {
   const realUserSeqs = []
   for (const m of messages) {
-    if (m && m.type === 'user/message' && m.sourceKind === 'user') realUserSeqs.push(m.seq)
+    // 0.27.0：重放副本（source.replayedFrom）不是用户新说的话。把它算进来会让
+    // 「恢复」立刻提交 marker → dock 消失、也无法再继续按轮恢复。
+    if (m && m.type === 'user/message' && m.sourceKind === 'user' && m.replayed !== true) realUserSeqs.push(m.seq)
   }
   for (const m of messages) {
     if (!m || m.marker !== true) continue

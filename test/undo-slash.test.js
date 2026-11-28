@@ -88,6 +88,9 @@ test('[当前判据对照] client.js 藏行判据 = idx.shadowed，本文件 sho
   // 改成与 test/_source.js 同款的**大括号配平**抽取，再断言真实函数体内无 fences。
   assert.ok(!/\bfences\b/.test(blockAt(src, 'var applySurfaceVisibility = ') || ''),
     'applySurfaceVisibility 内不得出现 fences（0.9.4 判据已废弃）')
-  assert.ok(/r\.seq != null && r\.visible/.test(src),
-    'lastRevertable 仍须用 visible 挑「可回滚目标」（与藏行判据是两套语义）')
+  // 0.27.0：目标选择收敛到 pickRevertTarget —— 必须同时判 visible / 未遮蔽 /
+  // role==='user' / sourceKind==='user'（回撤落盘后最后一条可见节点是 marker 自己；
+  // 注入行也带 role:'user'。旧实现只判 visible → /undo 必 409 或回撤注入行）。
+  assert.match(src, /return pickRevertTarget\(cache\.rows\)/, 'lastRevertable 必须复用唯一目标选择器')
+  assert.ok(/row\.visible === true/.test(src), '目标必须是 visible（与藏行判据是两套语义）')
 })
