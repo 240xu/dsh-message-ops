@@ -1,0 +1,1280 @@
+    // ══ 30-panel · 操作面板（列表 / 全文预览 / 回撤 / 删除 / 分叉 / 会话删除） ══
+    function OpsPanel(props) {
+      const t = (props && props.t) || __t
+      useLocaleRevision()
+      const [open, setOpen] = useState(false)
+      const [target, setTarget] = useState(null)
+      const [state, setState] = useState('idle')
+      const [loadError, setLoadError] = useState(null)
+      const [messages, setMessages] = useState([])
+      const [query, setQuery] = useState('')
+      const [role, setRole] = useState('all')
+      const [includeShadowed, setIncludeShadowed] = useState(false)
+      const [picked, setPicked] = useState(null)
+      const [detail, setDetail] = useState('')
+      const [detailState, setDetailState] = useState('idle')
+      // MED-5：detail 是**全文**还是 snippet 回退？只有全文才允许「编辑并重发」。
+      const [tab, setTab] = useState('messages')
+      const [hits, setHits] = useState(null)
+      const [searching, setSearching] = useState(false)
+      const [trash, setTrash] = useState([])
+      const [trashState, setTrashState] = useState('idle')
+      const [trashError, setTrashError] = useState(null)
+      const [confirmDelete, setConfirmDelete] = useState(false)
+      const [confirmTitle, setConfirmTitle] = useState('')
+      const [deleteError, setDeleteError] = useState(null)
+      const [confirmAction, setConfirmAction] = useState(null)
+      const [purgeId, setPurgeId] = useState(null)
+      const [childId, setChildId] = useState(null)
+      const [busy, setBusy] = useState('')
+      const [error, setError] = useState(null)
+      const [done, setDone] = useState('')
+      const [scrollTop, setScrollTop] = useState(0)
+      const [viewport, setViewport] = useState(480)
+      const listRef = useRef(null)
+      const searchRef = useRef(null)
+      const panelRef = useRef(null)
+      const scrimRef = useRef(null)
+      const confirmRef = useRef(null)
+      const actionConfirmRef = useRef(null)
+      const triggerRef = useRef(null)
+      const deleteBtnRef = useRef(null)
+      const revertBtnRef = useRef(null)
+      const deleteOneBtnRef = useRef(null)
+      const detailReq = useRef(0)
+      const loadSeqRef = useRef(0)
+      const trashSeqRef = useRef(0)
+      const openRef = useRef(false)
+      const sessionRef = useRef(null)
+      openRef.current = open
+      sessionRef.current = target && target.sessionId ? target.sessionId : null
+
+      useEffect(() => {
+        ensurePanelStyle()
+        const handler = e => {
+          const d = e && e.detail ? e.detail : {}
+          if (!d.sessionId) return
+          const active = document.activeElement
+          if (!panelRef.current || !panelRef.current.contains(active)) triggerRef.current = active
+          loadSeqRef.current += 1
+          trashSeqRef.current += 1
+          detailReq.current += 1
+          setTarget({ sessionId: d.sessionId, title: d.title || null, running: d.running === true })
+          setOpen(true)
+          setState('loading')
+          setLoadError(null)
+          setMessages([])
+          setHits(null)
+          setQuery('')
+          setRole('all')
+          setIncludeShadowed(false)
+          setPicked(null)
+          setDetail('')
+          setDetailState('idle')
+          setTab('messages')
+          setTrash([])
+          setTrashState('idle')
+          setTrashError(null)
+          setConfirmDelete(false)
+          setConfirmTitle('')
+          setDeleteError(null)
+          setConfirmAction(null)
+          setPurgeId(null)
+          setChildId(null)
+          setError(null)
+          setDone('')
+          setScrollTop(0)
+        }
+        window.addEventListener(EVENT, handler)
+        return () => window.removeEventListener(EVENT, handler)
+      }, [])
+
+      const sid = target && target.sessionId
+
+      const loadMessages = useCallback(
+        async quiet => {
+          if (!sid) return
+          const requestId = ++loadSeqRef.current
+          const requestSid = sid
+          if (!quiet) {
+            setState('loading')
+            setLoadError(null)
+          }
+          try {
+            const data = await fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(requestSid) + '&view=compact')
+            if (requestId !== loadSeqRef.current) return
+            setMessages(Array.isArray(data.messages) ? data.messages : [])
+            setTarget(prev =>
+              prev && prev.sessionId === requestSid
+                ? {
+                    ...prev,
+                    running: data.running === true,
+                    title: prev.title || (data.session && data.session.title) || null,
+                    expectedTitle: (data.session && data.session.confirmTitle) || prev.expectedTitle || prev.title || prev.sessionId,
+                  }
+                : prev,
+            )
+            setLoadError(null)
+            setError(null)
+            setState('ready')
+          } catch (reason) {
+            if (requestId !== loadSeqRef.current) return
+            const message = errText(reason, t('panel.loadFail'))
+            if (quiet) setError(message)
+            else {
+              setLoadError(message)
+              setState('error')
+            }
+          }
+        },
+        [sid, t],
+      )
+
+      useEffect(() => {
+        if (!open || !sid) return
+        loadMessages(false)
+      }, [open, sid, loadMessages])
+
+      useEffect(() => {
+        if (!open || tab !== 'messages') return
+        const q = query.trim()
+        if (!q) {
+          setHits(null)
+          setSearching(false)
+          return
+        }
+        setSearching(true)
+        let cancelled = false
+        const timer = setTimeout(() => {
+          setError(null)
+          const url =
+            '/api/message-ops/search?sessionId=' +
+            encodeURIComponent(sid) +
+            '&q=' +
+            encodeURIComponent(q) +
+            (role !== 'all' ? '&role=' + encodeURIComponent(role) : '') +
+            '&limit=' +
+            PANEL_SEARCH_LIMIT
+          fetch(url)
+            .then(readOpsJson)
+            .then(r => {
+              if (cancelled) return
+              if (!r.ok) throw opsError(r.status, r.data)
+              setHits(Array.isArray(r.data.results) ? r.data.results : [])
+              setError(null)
+            })
+            .catch(reason => {
+              if (!cancelled) setError(errText(reason, t('panel.searchFail')))
+            })
+            .finally(() => {
+              if (!cancelled) setSearching(false)
+            })
+        }, 200)
+        return () => {
+          cancelled = true
+          clearTimeout(timer)
+        }
+      }, [open, tab, sid, query, role, t])
+
+      const loadTrash = useCallback(async () => {
+        const requestId = ++trashSeqRef.current
+        setTrashState('loading')
+        setTrashError(null)
+        try {
+          // 竞态门是组件语义（requestId 是 hook state），保留在调用点；
+          // 只把「读响应体 + 校验 + 转文案」换成单点（审计 §2.4）。
+          const r = await readOpsJson(await fetch('/api/message-ops/session/trash'))
+          if (requestId !== trashSeqRef.current) return
+          if (!r.ok) throw opsError(r.status, r.data)
+          setTrash(Array.isArray(r.data.entries) ? r.data.entries : [])
+          setTrashError(null)
+          setTrashState('ready')
+        } catch (reason) {
+          if (requestId !== trashSeqRef.current) return
+          setTrashError(errText(reason, t('panel.loadFail')))
+          setTrashState('error')
+        }
+      }, [t])
+
+      useEffect(() => {
+        if (open && tab === 'trash') loadTrash()
+      }, [open, tab, loadTrash])
+
+      const close = useCallback(() => {
+        if (busy) return
+        loadSeqRef.current += 1
+        trashSeqRef.current += 1
+        detailReq.current += 1
+        setOpen(false)
+        setTarget(null)
+        setPicked(null)
+        setConfirmDelete(false)
+        setConfirmAction(null)
+        setDeleteError(null)
+        setLoadError(null)
+        setTrashError(null)
+      }, [busy])
+
+      const closeConfirm = useCallback(() => {
+        if (busy === 'session-delete') return
+        setConfirmDelete(false)
+        setConfirmTitle('')
+        setDeleteError(null)
+        setTimeout(() => {
+          const el = deleteBtnRef.current
+          if (el && !el.disabled) el.focus()
+          else if (panelRef.current) panelRef.current.focus()
+        }, 0)
+      }, [busy])
+
+      const cancelAction = useCallback(() => {
+        if (busy) return
+        const mode = confirmAction
+        setConfirmAction(null)
+        setTimeout(() => {
+          const targetRef = mode === 'revert' ? revertBtnRef.current : deleteOneBtnRef.current
+          if (targetRef && !targetRef.disabled) targetRef.focus()
+          else if (panelRef.current) panelRef.current.focus()
+        }, 0)
+      }, [busy, confirmAction])
+
+      useEffect(() => {
+        if (!open) return undefined
+        const onKey = e => {
+          if (e.key === 'Escape') {
+            if (busy) return
+            if (confirmDelete) closeConfirm()
+            else if (confirmAction) cancelAction()
+            else close()
+          } else if (e.key === '/') {
+            if (confirmDelete || confirmAction) return
+            const el = e.target
+            const tag = el && el.tagName
+            if (el && (tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable)) return
+            e.preventDefault()
+            if (searchRef.current) searchRef.current.focus()
+          }
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [open, busy, confirmDelete, confirmAction, close, closeConfirm, cancelAction])
+
+      useEffect(() => {
+        if (!open) return undefined
+        if (!triggerRef.current) triggerRef.current = document.activeElement
+        const timer = setTimeout(() => {
+          if (searchRef.current) searchRef.current.focus()
+          else if (panelRef.current) panelRef.current.focus()
+        }, 0)
+        const scrim = scrimRef.current
+        const hidden = []
+        // 0.11.8：槽位会把 scrim 挂进一个**只有 scrim 自己**的独立容器，
+        // 于是「遍历 parent.children」永远遍历不到真实背景 —— inert 形同虚设
+        // （实测：inert=false，Tab 能跑到背后的会话列表，读屏也读得到）。
+        // 正确做法是从宿主挂载点（body 直接子节点）出发，把**包含 scrim 的那条
+        // 祖先链之外**的兄弟节点全部隔离；祖先链本身不能 inert（会连面板一起废掉）。
+        if (scrim && document.body) {
+          const chain = new Set()
+          for (let el = scrim; el && el !== document.body; el = el.parentElement) chain.add(el)
+          for (const child of Array.from(document.body.children)) {
+            if (chain.has(child)) continue
+            if (child.tagName === 'SCRIPT' || child.tagName === 'STYLE' || child.tagName === 'LINK') continue
+            hidden.push({ child, inert: child.hasAttribute('inert'), aria: child.getAttribute('aria-hidden') })
+            child.setAttribute('inert', '')
+            child.setAttribute('aria-hidden', 'true')
+          }
+          // 祖先链上的每一层：把**除当前链节点以外**的兄弟也隔离掉。
+          // 典型结构 body > #root > ... > 槽位容器 > scrim，中途每层都可能带界面。
+          for (const el of chain) {
+            const parent = el.parentElement
+            if (!parent || parent === document.body) continue
+            for (const sib of Array.from(parent.children)) {
+              if (sib === el || chain.has(sib)) continue
+              if (sib.tagName === 'SCRIPT' || sib.tagName === 'STYLE' || sib.tagName === 'LINK') continue
+              hidden.push({ child: sib, inert: sib.hasAttribute('inert'), aria: sib.getAttribute('aria-hidden') })
+              sib.setAttribute('inert', '')
+              sib.setAttribute('aria-hidden', 'true')
+            }
+          }
+        }
+        // 居中模态必须锁背景滚动：否则滚轮/触屏拖拽会把背后的会话列表滚走，
+        // 关闭后视口停在别处。用 overflow:hidden 而非 position:fixed，
+        // 后者会丢失滚动位置。保留原有内联值以便精确还原。
+        const body = document.body
+        const prevOverflow = body && body.style ? body.style.overflow : ''
+        const prevPaddingRight = body && body.style ? body.style.paddingRight : ''
+        let scrollbarW = 0
+        try {
+          scrollbarW = window.innerWidth - document.documentElement.clientWidth
+        } catch {
+          /* non-browser */
+        }
+        if (body && body.style) {
+          body.style.overflow = 'hidden'
+          // 为被隐藏的经典滚动条补回等宽内边距，避免整页横向跳动。
+          if (scrollbarW > 0) {
+            const base = Number.parseFloat(getComputedStyle(body).paddingRight) || 0
+            body.style.paddingRight = base + scrollbarW + 'px'
+          }
+        }
+        return () => {
+          clearTimeout(timer)
+          for (const item of hidden) {
+            if (!item.inert) item.child.removeAttribute('inert')
+            if (item.aria === null) item.child.removeAttribute('aria-hidden')
+            else item.child.setAttribute('aria-hidden', item.aria)
+          }
+          if (body && body.style) {
+            body.style.overflow = prevOverflow
+            body.style.paddingRight = prevPaddingRight
+          }
+          if (openRef.current) return
+          const trigger = triggerRef.current
+          triggerRef.current = null
+          if (trigger && typeof trigger.focus === 'function') {
+            setTimeout(() => {
+              try {
+                trigger.focus()
+              } catch {
+                /* detached trigger */
+              }
+            }, 0)
+          }
+        }
+      }, [open, sid])
+
+      useEffect(() => {
+        if (!open) return undefined
+        const onKeyDown = e => {
+          if (e.key !== 'Tab') return
+          const scope = confirmDelete ? confirmRef.current : confirmAction ? actionConfirmRef.current : panelRef.current
+          if (!scope) return
+          const nodes = focusablesIn(scope)
+          if (!nodes.length) {
+            e.preventDefault()
+            scope.focus()
+            return
+          }
+          const first = nodes[0]
+          const last = nodes[nodes.length - 1]
+          const active = document.activeElement
+          if (active === scope || !scope.contains(active)) {
+            e.preventDefault()
+            const fallback = e.shiftKey ? last : first
+            fallback.focus()
+          } else if (e.shiftKey && active === first) {
+            e.preventDefault()
+            last.focus()
+          } else if (!e.shiftKey && active === last) {
+            e.preventDefault()
+            first.focus()
+          }
+        }
+        document.addEventListener('keydown', onKeyDown, true)
+        return () => document.removeEventListener('keydown', onKeyDown, true)
+      }, [open, confirmDelete, confirmAction])
+
+      useEffect(() => {
+        if (!open) return
+        if (confirmDelete) {
+          const input = confirmRef.current && confirmRef.current.querySelector('input')
+          if (input) input.focus()
+        } else if (confirmAction) {
+          const first = actionConfirmRef.current && actionConfirmRef.current.querySelector('button')
+          if (first) first.focus()
+        }
+      }, [open, confirmDelete, confirmAction])
+
+      const baseRows = query.trim() ? hits || [] : messages
+      const rows = baseRows
+        .filter(m => m && m.role !== 'system' && (role === 'all' || m.role === role) && (includeShadowed || !m.shadowed))
+        .sort((a, b) => b.seq - a.seq)
+      const activeIndex = picked ? rows.findIndex(m => m.seq === picked.seq) : -1
+
+      const clearPick = () => {
+        detailReq.current += 1
+        setPicked(null)
+        setDetail('')
+        setDetailState('idle')
+        setConfirmAction(null)
+      }
+
+      const previewRow = m => {
+        if (!m) return
+        detailReq.current += 1
+        setPicked(m)
+        setDetail(m.snippet || '')
+        setDetailState('ready')
+        setConfirmAction(null)
+        setDone('')
+      }
+
+      const scrollRowIntoView = index => {
+        const el = listRef.current
+        if (!el) return
+        const top = index * PANEL_ROW_H
+        const view = el.clientHeight || viewport
+        let next = el.scrollTop
+        if (top < next) next = top
+        else if (top + PANEL_ROW_H > next + view) next = top + PANEL_ROW_H - view
+        if (next !== el.scrollTop) {
+          el.scrollTop = next
+          setScrollTop(next)
+        }
+      }
+
+      const handleListKeyDown = e => {
+        if (!rows.length) return
+        const page = Math.max(1, Math.floor(((listRef.current && listRef.current.clientHeight) || viewport) / PANEL_ROW_H) - 1)
+        let next = activeIndex
+        if (e.key === 'ArrowDown') next = activeIndex < 0 ? 0 : Math.min(rows.length - 1, activeIndex + 1)
+        else if (e.key === 'ArrowUp') next = activeIndex < 0 ? rows.length - 1 : Math.max(0, activeIndex - 1)
+        else if (e.key === 'Home') next = 0
+        else if (e.key === 'End') next = rows.length - 1
+        else if (e.key === 'PageDown') next = activeIndex < 0 ? 0 : Math.min(rows.length - 1, activeIndex + page)
+        else if (e.key === 'PageUp') next = activeIndex < 0 ? rows.length - 1 : Math.max(0, activeIndex - page)
+        else if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          const row = rows[activeIndex >= 0 ? activeIndex : 0]
+          if (row) {
+            pick(row)
+            if (listRef.current) listRef.current.focus()
+          }
+          return
+        } else {
+          return
+        }
+        e.preventDefault()
+        const row = rows[next]
+        if (!row) return
+        previewRow(row)
+        scrollRowIntoView(next)
+      }
+
+      useEffect(() => {
+        if (!open || tab !== 'messages') return undefined
+        const el = listRef.current
+        if (!el) return undefined
+        const measure = () => setViewport(el.clientHeight || 480)
+        measure()
+        if (typeof ResizeObserver === 'undefined') return undefined
+        const ro = new ResizeObserver(measure)
+        ro.observe(el)
+        return () => ro.disconnect()
+      }, [open, tab, rows.length])
+
+      useEffect(() => {
+        if (!open || tab !== 'messages') return
+        const el = listRef.current
+        if (!el) return
+        const max = Math.max(0, rows.length * PANEL_ROW_H - (el.clientHeight || viewport))
+        if (el.scrollTop > max) {
+          el.scrollTop = max
+          setScrollTop(max)
+        }
+      }, [open, tab, rows.length, viewport])
+
+      const pick = useCallback(
+        m => {
+          if (!m || busy) return
+          setConfirmAction(null)
+          setPicked(m)
+          setDetail(m.snippet || '')
+          setDetailState('loading')
+          setDone('')
+          const req = ++detailReq.current
+          // 0.25.0（手感）：全文取数交给 loadPanelText —— 命中缓存零请求、
+          // 快速划过列表只发停下来的那一条、同 seq 在途共享。竞态仍由
+          // detailReq 把关（过期结果一律丢弃）。
+          loadPanelText(sid, m.seq).then(full => {
+            if (req !== detailReq.current) return
+            // 失败（null）→ 只有截断的 snippet，不许冒充原文（MED-5）
+            setDetail(full ?? (m.snippet || ''))
+            setDetailState('ready')
+          })
+        },
+        [busy, sid],
+      )
+
+      const runAction = useCallback(
+        async (mode, confirmed) => {
+          if (!target || !picked || busy) return
+          if (target.running && mode !== 'branch') return
+          if ((mode === 'revert' || mode === 'delete') && confirmed !== true) return
+          const actionSid = target.sessionId
+          setBusy(mode)
+          setError(null)
+          setDone('')
+          try {
+            if (mode === 'branch') {
+              // 0.12.0：分叉 = opencode 的 before 语义（新会话不含此条，原文回输入框）。
+              // 非破坏操作，故不受 running 限制（官方 fork 会自己拒绝运行中源会话）。
+              // 取文本用 `detail`（该条全文，pick 时已按 seq 拉好）；非用户消息不带文本。
+              const pickedRole = picked && picked.role
+              const created = await forkFromUserMessage(actionSid, picked.seq, pickedRole === 'user' ? detail : '', picked.turnStartSeq)
+              if (sessionRef.current !== actionSid) return
+              setChildId(created || null)
+              setDone(t('panel.branchDone', { id: String(created || '') }))
+              notifyDone(t('panel.branchDone', { id: String(created || '') }))
+              return
+            }
+            const res = await fetch('/api/message-ops/' + mode, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ sessionId: target.sessionId, seq: picked.seq }),
+            })
+            const r = await readOpsJson(res)
+            if (sessionRef.current !== actionSid) return
+            if (!r.ok) {
+              // 409 → 面板立刻切「运行中」（组件语义，留在调用点）
+              if (r.status === 409) setTarget(prev => (prev ? { ...prev, running: true } : prev))
+              throw opsError(r.status, r.data)
+            }
+            if (mode === 'revert') {
+              setMessages(prev => prev.map(m => (m.seq >= picked.seq ? { ...m, shadowed: true, visible: false } : m)))
+              if (picked.role === 'user') {
+                try {
+                  refillComposer(target.sessionId, picked.seq)
+                } catch {
+                  /* non-blocking */
+                }
+              }
+            } else {
+              setMessages(prev => prev.map(m => (m.seq === picked.seq ? { ...m, shadowed: true, visible: false } : m)))
+            }
+            const msg = t(mode === 'revert' ? 'panel.revertDone' : 'panel.deleteDone')
+            setDone(msg)
+            setConfirmAction(null)
+            setTimeout(() => {
+              if (listRef.current) listRef.current.focus()
+            }, 0)
+            notifyDone(msg)
+            emitChanged()
+            // 0.26.0：统一走 safeOpenSession（失败 warn，不静默吞 —— 审计 §2.3）
+            safeOpenSession(target.sessionId, 'panel-action')
+            setTimeout(() => {
+              loadMessages(true).catch(() => {})
+            }, 650)
+          } catch (reason) {
+            if (sessionRef.current !== actionSid) return
+            setError(errText(reason, t('errorPrefix')))
+          } finally {
+            setBusy('')
+          }
+        },
+        [target, picked, busy, t, loadMessages],
+      )
+
+      const deleteSession = useCallback(async () => {
+        if (!target || busy || target.running) return
+        const expected = target.expectedTitle || ''
+        if (!expected || confirmTitle.trim() !== expected) return
+        const actionSid = target.sessionId
+        setBusy('session-delete')
+        setDeleteError(null)
+        setDone('')
+        try {
+          const res = await fetch('/api/message-ops/session/delete', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId: target.sessionId, confirmTitle: confirmTitle }),
+          })
+          const r = await readOpsJson(res)
+          if (sessionRef.current !== actionSid) return
+          if (!r.ok) {
+            if (r.status === 409) setTarget(prev => (prev ? { ...prev, running: true } : prev))
+            throw opsError(r.status, r.data)
+          }
+          setConfirmDelete(false)
+          setDone(t('panel.deleted'))
+          notifyDone(t('panel.deleted'))
+          emitChanged()
+          setTimeout(() => {
+            try {
+              window.location.reload()
+            } catch {
+              /* non-browser guard */
+            }
+          }, 700)
+        } catch (reason) {
+          if (sessionRef.current !== actionSid) return
+          setDeleteError(errText(reason, t('errorPrefix')))
+        } finally {
+          setBusy('')
+        }
+      }, [target, busy, confirmTitle, t])
+
+      const restoreEntry = useCallback(
+        async trashId => {
+          if (busy) return
+          setBusy('restore:' + trashId)
+          setError(null)
+          setDone('')
+          try {
+            const res = await fetch('/api/message-ops/session/restore', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ trashId }),
+            })
+            const r = await readOpsJson(res)
+            if (!r.ok) throw opsError(r.status, r.data)
+            setTrash(prev => prev.filter(x => x.trashId !== trashId))
+            setDone(t('panel.restored'))
+            notifyDone(t('panel.restored'))
+            emitChanged()
+            setTimeout(() => {
+              try {
+                window.location.reload()
+              } catch {
+                /* non-browser guard */
+              }
+            }, 700)
+          } catch (reason) {
+            setError(errText(reason, t('errorPrefix')))
+          } finally {
+            setBusy('')
+          }
+        },
+        [busy, t],
+      )
+
+      const purgeEntry = useCallback(
+        async trashId => {
+          if (busy) return
+          if (purgeId !== trashId) {
+            setPurgeId(trashId)
+            return
+          }
+          setBusy('purge:' + trashId)
+          setError(null)
+          setDone('')
+          try {
+            const res = await fetch('/api/message-ops/session/purge', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ trashId }),
+            })
+            const r = await readOpsJson(res)
+            if (!r.ok) throw opsError(r.status, r.data)
+            setTrash(prev => prev.filter(x => x.trashId !== trashId))
+            setPurgeId(null)
+            setDone(t('panel.purged'))
+            notifyDone(t('panel.purged'))
+          } catch (reason) {
+            setError(errText(reason, t('errorPrefix')))
+          } finally {
+            setBusy('')
+          }
+        },
+        [busy, purgeId, t],
+      )
+
+      if (!open) return null
+
+      const pickedLive = picked ? messages.find(m => m.seq === picked.seq) || picked : null
+      const canAct = !busy && !target.running && pickedLive && !pickedLive.shadowed
+      // 0.20.0（bug-hunt H-1 / M-3）：AI 消息回滚已在 0.19.0 从动作区下线
+      // （用户明确要求「回撤是用户消息那边的用处」）。面板不能留一个
+      // 「能回滚 AI 消息却静默不回填」的旁路，故回滚按钮同样限定为用户消息。
+      // 删除按钮仍用 canAct —— 删单条 AI 消息是合理能力，不受此限。
+      const canRevert = canAct && pickedLive && pickedLive.role === 'user'
+      const visibleCount = messages.filter(m => m.role !== 'system' && m.visible && !m.shadowed).length
+      const shadowedCount = messages.filter(m => m.role !== 'system' && m.shadowed).length
+      const totalCount = messages.filter(m => m.role !== 'system').length
+      const revertImpact = pickedLive ? messages.filter(m => m.role !== 'system' && !m.shadowed && m.seq >= pickedLive.seq) : []
+      const revertCount = revertImpact.length
+      const revertVisibleCount = revertImpact.filter(m => m.visible).length
+      const revertEnd = revertImpact.reduce((max, m) => Math.max(max, m.seq), pickedLive ? pickedLive.seq : 0)
+      const expectedDeleteTitle = target.expectedTitle || ''
+      // 0.12.0：分叉/编辑只对**用户消息**成立（与 opencode 一致：fork 的语义是
+      // 「这句话说错了，拿回去重说」，AI 消息没有可回填的原文）。
+      const pickedIsUser = !!pickedLive && pickedLive.role === 'user'
+      const canFork = !busy && !target.running && pickedIsUser && !pickedLive.shadowed && pickedLive.seq > 0
+      // MED-5：只有**真拉到全文**才允许编辑。detail 在 /text 失败时会退化成
+      // snippet，而 snippet 被服务端硬截断到 160 字（session-file.js:331）——
+      // 拿它冒充原文会让用户改完发出时静默丢掉后半段。
+      const deleteBlockedReason = target.running
+        ? t('panel.running')
+        : state !== 'ready'
+          ? state === 'error'
+            ? t('panel.loadFail')
+            : t('panel.loading')
+          : !expectedDeleteTitle
+            ? t('panel.deleteUnavailable')
+            : ''
+      const canConfirmDelete =
+        !busy && state === 'ready' && !target.running && !!expectedDeleteTitle && confirmTitle.trim() === expectedDeleteTitle
+      const start = Math.min(Math.max(0, rows.length - 1), Math.max(0, Math.floor(scrollTop / PANEL_ROW_H) - 6))
+      const end = Math.min(rows.length, start + Math.ceil(viewport / PANEL_ROW_H) + 12)
+      const windowRows = rows.slice(start, end)
+      const activeRendered = picked && windowRows.some(m => m.seq === picked.seq)
+      const showSearchLoading = searching && query.trim().length > 0
+
+      return React.createElement(
+        'div',
+        {
+          className: 'mopsPanelScrim',
+          role: 'presentation',
+          ref: scrimRef,
+          onMouseDown: e => {
+            if (e.target === e.currentTarget) close()
+          },
+        },
+        React.createElement(
+          'section',
+          {
+            className: 'mopsPanel',
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-labelledby': 'mops-panel-title',
+            'aria-describedby': 'mops-panel-session',
+            'aria-busy': busy || state === 'loading' ? 'true' : undefined,
+            tabIndex: -1,
+            ref: panelRef,
+            style: { position: 'relative' },
+          },
+          React.createElement(
+            'header',
+            { className: 'mopsPanelHead' },
+            React.createElement(
+              'div',
+              { style: { minWidth: 0 } },
+              React.createElement('div', { className: 'mopsPanelKicker' }, t('dialog.title')),
+              React.createElement(
+                'div',
+                { className: 'mopsPanelTitle', id: 'mops-panel-title' },
+                target.title || target.expectedTitle || target.sessionId,
+              ),
+              React.createElement('div', { className: 'mopsPanelSub', id: 'mops-panel-session' }, target.sessionId),
+            ),
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                className: 'mopsPanelClose',
+                title: t('dialog.cancel'),
+                'aria-label': t('dialog.cancel'),
+                onClick: close,
+                disabled: !!busy,
+              },
+              '×',
+            ),
+          ),
+          React.createElement(
+            'div',
+            { className: 'mopsTabs' },
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                className: 'mopsTab' + (tab === 'messages' ? ' on' : ''),
+                onClick: () => {
+                  setTab('messages')
+                  setConfirmDelete(false)
+                  setConfirmAction(null)
+                  setDeleteError(null)
+                },
+              },
+              t('panel.messages') + ' ' + totalCount,
+            ),
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                className: 'mopsTab' + (tab === 'trash' ? ' on' : ''),
+                onClick: () => {
+                  setTab('trash')
+                  setConfirmDelete(false)
+                  setConfirmAction(null)
+                  setDeleteError(null)
+                },
+              },
+              t('panel.trash') + (trash.length ? ' ' + trash.length : ''),
+            ),
+          ),
+          target.running && tab === 'messages' ? React.createElement('div', { className: 'mopsBanner warn' }, t('panel.running')) : null,
+          error ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, error) : null,
+          done
+            ? React.createElement(
+                'div',
+                { className: 'mopsBanner ok' },
+                done,
+                childId
+                  ? React.createElement(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'mopsAction primary',
+                        style: { marginLeft: 10 },
+                        onClick: () => {
+                          safeOpenSession(childId, 'panel-branch')
+                        },
+                      },
+                      t('panel.openNew'),
+                    )
+                  : null,
+              )
+            : null,
+          tab === 'messages'
+            ? React.createElement(
+                React.Fragment,
+                null,
+                React.createElement(
+                  'div',
+                  { className: 'mopsSearchRow' },
+                  React.createElement('input', {
+                    ref: searchRef,
+                    className: 'mopsSearch',
+                    value: query,
+                    placeholder: t('panel.searchHint'),
+                    'aria-label': t('panel.search'),
+                    onChange: e => {
+                      setQuery(e.target.value)
+                      clearPick()
+                      setScrollTop(0)
+                      if (listRef.current) listRef.current.scrollTop = 0
+                    },
+                  }),
+                ),
+                React.createElement(
+                  'div',
+                  { className: 'mopsChips' },
+                  ['all', 'user', 'assistant', 'tool'].map(key =>
+                    React.createElement(
+                      'button',
+                      {
+                        key,
+                        type: 'button',
+                        className: 'mopsChip' + (role === key ? ' on' : ''),
+                        onClick: () => {
+                          setRole(key)
+                          clearPick()
+                          setScrollTop(0)
+                          if (listRef.current) listRef.current.scrollTop = 0
+                        },
+                      },
+                      t('panel.' + key),
+                    ),
+                  ),
+                  React.createElement(
+                    'label',
+                    { className: 'mopsToggle' },
+                    React.createElement('input', {
+                      type: 'checkbox',
+                      checked: includeShadowed,
+                      onChange: e => {
+                        setIncludeShadowed(e.target.checked)
+                        clearPick()
+                        setScrollTop(0)
+                        if (listRef.current) listRef.current.scrollTop = 0
+                      },
+                    }),
+                    t('panel.includeShadowed'),
+                  ),
+                ),
+                React.createElement(
+                  'div',
+                  {
+                    className: 'mopsList',
+                    ref: listRef,
+                    role: state === 'ready' && rows.length ? 'listbox' : 'region',
+                    tabIndex: state === 'ready' && rows.length ? 0 : -1,
+                    'aria-label': t('panel.messages'),
+                    'aria-busy': state === 'loading' || showSearchLoading ? 'true' : undefined,
+                    'aria-activedescendant': state === 'ready' && activeRendered ? 'mops-opt-' + picked.seq : undefined,
+                    onKeyDown: handleListKeyDown,
+                    onScroll: e => setScrollTop(e.currentTarget.scrollTop),
+                  },
+                  state === 'loading' || state === 'idle'
+                    ? React.createElement('div', { className: 'mopsEmpty', role: 'status', 'aria-live': 'polite' }, t('panel.loading'))
+                    : state === 'error'
+                      ? React.createElement(
+                          'div',
+                          { className: 'mopsEmpty mopsErrorState', role: 'alert' },
+                          React.createElement('span', null, loadError || t('panel.loadFail')),
+                          React.createElement(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'mopsAction',
+                              onClick: () => {
+                                loadMessages(false)
+                                setTimeout(() => {
+                                  if (searchRef.current) searchRef.current.focus()
+                                }, 0)
+                              },
+                            },
+                            t('panel.retry'),
+                          ),
+                        )
+                      : rows.length === 0
+                        ? React.createElement(
+                            'div',
+                            { className: 'mopsEmpty', role: 'status', 'aria-live': 'polite' },
+                            showSearchLoading ? t('panel.searching') : query.trim() ? t('panel.noMatch') : t('panel.empty'),
+                          )
+                        : React.createElement(
+                            'div',
+                            { style: { height: rows.length * PANEL_ROW_H, position: 'relative' } },
+                            windowRows.map((m, i) =>
+                              React.createElement(
+                                'div',
+                                {
+                                  key: m.seq,
+                                  id: 'mops-opt-' + m.seq,
+                                  role: 'option',
+                                  'aria-selected': pickedLive && pickedLive.seq === m.seq,
+                                  'aria-setsize': rows.length,
+                                  'aria-posinset': start + i + 1,
+                                  tabIndex: -1,
+                                  className:
+                                    'mopsRow' + (pickedLive && pickedLive.seq === m.seq ? ' on' : '') + (m.shadowed ? ' shadowed' : ''),
+                                  style: { top: (start + i) * PANEL_ROW_H, height: PANEL_ROW_H },
+                                  onClick: () => {
+                                    pick(m)
+                                    if (listRef.current) listRef.current.focus()
+                                  },
+                                  title: '#' + m.seq + ' ' + (m.role || '') + ' · ' + (m.snippet || ''),
+                                  'aria-label':
+                                    '#' +
+                                    m.seq +
+                                    ' ' +
+                                    (m.role || '') +
+                                    (m.shadowed ? ' ' + t('panel.shadowed') : '') +
+                                    ' · ' +
+                                    (m.snippet || '') +
+                                    (m.time ? ' · ' + fmtClock(m.time) : ''),
+                                },
+                                React.createElement('span', { className: 'mopsSeq' }, '#' + m.seq),
+                                React.createElement('span', { className: 'mopsRole' }, roleCode(m.role)),
+                                React.createElement('span', { className: 'mopsSnippet' }, m.snippet || '—'),
+                                React.createElement('span', { className: 'mopsClock' }, fmtClock(m.time)),
+                              ),
+                            ),
+                          ),
+                ),
+                React.createElement(
+                  'div',
+                  { className: 'mopsDetail' },
+                  pickedLive
+                    ? React.createElement(
+                        React.Fragment,
+                        null,
+                        React.createElement(
+                          'div',
+                          { className: 'mopsDetailMeta' },
+                          React.createElement('span', null, '#' + pickedLive.seq),
+                          React.createElement('span', null, pickedLive.role || ''),
+                          pickedLive.shadowed ? React.createElement('span', null, t('panel.shadowed')) : null,
+                          pickedLive.time ? React.createElement('span', null, fmtClock(pickedLive.time)) : null,
+                        ),
+                        React.createElement(
+                          'pre',
+                          { className: 'mopsDetailText' },
+                          detailState === 'loading' ? t('panel.detailLoading') : detail || pickedLive.snippet || '—',
+                        ),
+                        React.createElement(
+                          'div',
+                          { className: 'mopsActions' },
+                          React.createElement(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'mopsAction primary',
+                              disabled: !canRevert || !!confirmAction,
+                              ref: revertBtnRef,
+                              onClick: () => setConfirmAction('revert'),
+                              title: t('panel.revertHint'),
+                            },
+                            t('panel.revert') + (revertCount ? ' · ' + revertCount : ''),
+                          ),
+                          React.createElement(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'mopsAction danger',
+                              disabled: !canAct || !!confirmAction,
+                              ref: deleteOneBtnRef,
+                              onClick: () => setConfirmAction('delete'),
+                              title: t('panel.deleteHint'),
+                            },
+                            t('panel.delete'),
+                          ),
+                          // 分叉同样只对用户消息可用（AI 消息没有可回填的原文），
+                          // 语义 = opencode 的 before：新会话不含此条，原文进新会话输入框。
+                          React.createElement(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'mopsAction',
+                              disabled: !canFork || !!confirmAction,
+                              onClick: () => runAction('branch'),
+                              title: pickedIsUser ? t('panel.branchHint') : t('panel.branchUserOnly'),
+                            },
+                            t('panel.branch'),
+                          ),
+                        ),
+                        confirmAction
+                          ? React.createElement(
+                              'div',
+                              {
+                                className: 'mopsActionConfirm',
+                                ref: actionConfirmRef,
+                                role: 'group',
+                                tabIndex: -1,
+                                'aria-labelledby': 'mops-action-confirm-title',
+                              },
+                              React.createElement(
+                                'div',
+                                { className: 'mopsImpactTitle', id: 'mops-action-confirm-title' },
+                                t(confirmAction === 'revert' ? 'panel.revertConfirmTitle' : 'panel.deleteConfirmTitle', {
+                                  seq: String(pickedLive.seq),
+                                }),
+                              ),
+                              React.createElement(
+                                'div',
+                                { className: 'mopsImpact' },
+                                confirmAction === 'revert'
+                                  ? t('panel.revertConfirmBody', {
+                                      start: String(pickedLive.seq),
+                                      end: String(revertEnd),
+                                      n: String(revertCount),
+                                      v: String(revertVisibleCount),
+                                    })
+                                  : t('panel.deleteConfirmBody'),
+                              ),
+                              React.createElement(
+                                'div',
+                                { className: 'mopsConfirmRow' },
+                                React.createElement(
+                                  'button',
+                                  {
+                                    type: 'button',
+                                    className: 'mopsAction',
+                                    onClick: cancelAction,
+                                    disabled: !!busy,
+                                  },
+                                  t('panel.cancel'),
+                                ),
+                                React.createElement(
+                                  'button',
+                                  {
+                                    type: 'button',
+                                    className: 'mopsAction danger',
+                                    onClick: () => runAction(confirmAction, true),
+                                    disabled: !!busy || !canAct,
+                                  },
+                                  busy === confirmAction
+                                    ? t('panel.busy')
+                                    : t(confirmAction === 'revert' ? 'panel.confirmRevert' : 'panel.confirmDeleteOne'),
+                                ),
+                              ),
+                            )
+                          : null,
+                      )
+                    : React.createElement('div', { className: 'mopsDetailHint' }, t('panel.selectHint')),
+                ),
+                React.createElement(
+                  'footer',
+                  { className: 'mopsPanelFoot' },
+                  React.createElement(
+                    'span',
+                    { className: 'mopsCount' },
+                    t('panel.count', { n: String(totalCount), v: String(visibleCount), s: String(shadowedCount) }),
+                  ),
+                  React.createElement(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'mopsDanger',
+                      ref: deleteBtnRef,
+                      disabled: !!busy || !!deleteBlockedReason,
+                      title: deleteBlockedReason || undefined,
+                      onClick: () => {
+                        setConfirmTitle('')
+                        setDeleteError(null)
+                        setConfirmAction(null)
+                        setConfirmDelete(true)
+                      },
+                    },
+                    t('panel.deleteSession'),
+                  ),
+                ),
+                confirmDelete
+                  ? React.createElement(
+                      'div',
+                      {
+                        className: 'mopsConfirm',
+                        ref: confirmRef,
+                        role: 'alertdialog',
+                        'aria-modal': 'true',
+                        'aria-labelledby': 'mops-delete-title',
+                        'aria-describedby': 'mops-delete-hint mops-delete-impact',
+                        tabIndex: -1,
+                      },
+                      React.createElement('h3', { id: 'mops-delete-title' }, t('panel.deleteSession')),
+                      React.createElement('p', { id: 'mops-delete-hint' }, t('panel.deleteSessionHint')),
+                      React.createElement(
+                        'p',
+                        { className: 'mopsImpact', id: 'mops-delete-impact' },
+                        t('panel.deleteSessionImpact', { n: String(totalCount) }),
+                      ),
+                      target.running
+                        ? React.createElement('div', { className: 'mopsBanner warn', role: 'status' }, t('panel.running'))
+                        : null,
+                      deleteError ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, deleteError) : null,
+                      React.createElement('input', {
+                        id: 'mops-delete-title-input',
+                        value: confirmTitle,
+                        autoFocus: true,
+                        'aria-label': t('panel.deleteSessionHint'),
+                        'aria-describedby': 'mops-delete-hint',
+                        placeholder: expectedDeleteTitle || target.title || target.sessionId,
+                        disabled: !!busy || target.running || !expectedDeleteTitle,
+                        onChange: e => setConfirmTitle(e.target.value),
+                        onKeyDown: e => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            if (canConfirmDelete) deleteSession()
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            closeConfirm()
+                          }
+                        },
+                      }),
+                      React.createElement(
+                        'div',
+                        { className: 'mopsConfirmRow' },
+                        React.createElement(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'mopsAction',
+                            onClick: closeConfirm,
+                            disabled: busy === 'session-delete',
+                          },
+                          t('panel.cancel'),
+                        ),
+                        React.createElement(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'mopsAction danger',
+                            disabled: !canConfirmDelete,
+                            onClick: deleteSession,
+                          },
+                          busy === 'session-delete' ? t('panel.deleting') : t('panel.confirmDelete'),
+                        ),
+                      ),
+                    )
+                  : null,
+              )
+            : React.createElement(
+                'div',
+                { className: 'mopsList', style: { borderTop: 0 }, 'aria-busy': trashState === 'loading' ? 'true' : undefined },
+                trashState === 'loading' || trashState === 'idle'
+                  ? React.createElement('div', { className: 'mopsEmpty', role: 'status', 'aria-live': 'polite' }, t('panel.loading'))
+                  : trashState === 'error'
+                    ? React.createElement(
+                        'div',
+                        { className: 'mopsEmpty mopsErrorState', role: 'alert' },
+                        React.createElement('span', null, trashError || t('panel.loadFail')),
+                        React.createElement(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'mopsAction',
+                            onClick: () => {
+                              loadTrash()
+                              setTimeout(() => {
+                                if (panelRef.current) panelRef.current.focus()
+                              }, 0)
+                            },
+                          },
+                          t('panel.retry'),
+                        ),
+                      )
+                    : trash.length === 0
+                      ? React.createElement('div', { className: 'mopsEmpty' }, t('panel.trashEmpty'))
+                      : trash.map(item =>
+                          React.createElement(
+                            'div',
+                            { className: 'mopsTrashItem', key: item.trashId },
+                            React.createElement(
+                              'div',
+                              { className: 'mopsTrashMain' },
+                              React.createElement('div', { className: 'mopsTrashTitle' }, item.title || t('panel.untitled')),
+                              React.createElement(
+                                'div',
+                                { className: 'mopsTrashMeta' },
+                                item.sessionId +
+                                  (item.expiresAt ? ' · ' + t('panel.expires') + ' ' + new Date(item.expiresAt).toLocaleDateString() : ''),
+                              ),
+                            ),
+                            React.createElement(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'mopsAction',
+                                disabled: !!busy,
+                                onClick: () => restoreEntry(item.trashId),
+                              },
+                              busy === 'restore:' + item.trashId ? t('panel.busy') : t('panel.restore'),
+                            ),
+                            React.createElement(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'mopsAction danger',
+                                disabled: !!busy,
+                                onClick: () => purgeEntry(item.trashId),
+                              },
+                              busy === 'purge:' + item.trashId
+                                ? t('panel.busy')
+                                : purgeId === item.trashId
+                                  ? t('panel.purgeConfirm')
+                                  : t('panel.purge'),
+                            ),
+                          ),
+                        ),
+              ),
+        ),
+      )
+    }
+
+    // --- 0.26.0 · 「编辑并回撤重发」的编排层 -------------------------------------
+    //
+    // 语义（用户原话：干净的定制编辑框，就在那条消息旁边弹出，然后发送）：
+    //
+    //   点铅笔 → **纯读**：GET /text 取全文，在贴着该消息的浮层里改文字。零写操作。
+    //   取消 / Esc / 点外面 → 只清本地 state。零 fetch、零写盘、零 openSession。
+    //   点「撤销并发送」这一刻才写，顺序严格如下：
+    //     ① POST /api/message-ops/revert { sessionId, seq }
+    //          失败（含 409 运行中）→ 保留浮层与用户已改的文本，报错，**零副作用**
+    //     ② markRowsShadowedFrom(seq)  —— 与其它回滚入口共用同一个防 409 护栏
+    //     ③ emitChanged + openSession  —— 视图重建（遮蔽才立即可见）
+    //     ④ sessions.using(...).prompt([{ type: 'text', text }], 'queue')
+    //          —— 官方发送面。失败按 error.code/message 上抛，**不再**假成功
+    //
+    // 为什么删掉 0.20~0.25 的「写草稿 + 轮询 inputActions.submit」：
+    //   老路径要先写 localStorage 草稿 → 重建视图 → 等宿主重挂编辑器（8×120ms 有界
+    //   轮询）→ 再 setDraft + submit()。它有两个副作用：①改后的文本**留在 composer**
+    //   （用户发完还看得见同一段字，正是「UI 上又复现一遍」）；②轮询期间宿主任何重渲染
+    //   都可能让 submit 打到已 dispose 的实例。官方 `sessions.using` + `session.prompt`
+    //   是宿主自己的发送面：排队语义由宿主保证，失败有结构化 error code。
+    //
+    // 老宿主降级（sessions 服务 / session.prompt 缺席）：**唯一**兜底 = 把文本写进该
+    // 会话草稿并回读校验，再提示按回车（edit.manual）。只有这一条，绝不复制第二套
+    // composer 逻辑。降级路径返回 persisted，组件据此选择文案。
+    //
+    // 为什么不用 fork：「分叉」的语义是源会话一字不动；同一个「编辑」动作若在铅笔里
+    // 改写源会话、在分叉里保留源会话，就是两套相反语义 —— 用户无法预期。
+    /**
+     * 官方 session 引用来源标签。
+     *
+     * `SessionReferenceSource` 是**声明合并可扩展**的开放表（宿主只内置
+     * controllerOperation / gateway 两项），第三方插件自报一个标签是官方允许的用法
+     * （第三方 message-edit 插件同样用 'messageEdit'）。它只进 retainedBy 计数，
+     * 运行时**不做白名单校验**（已读 dsh-api-session-controller 的 retainScope 源码）。
+     */

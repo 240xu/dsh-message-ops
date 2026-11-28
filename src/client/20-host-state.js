@@ -1,0 +1,307 @@
+    // ══ 20-host-state · 宿主状态：locale / sessions / inputActions / __t / 面板样式 ══
+    var __locale = null
+    var __sessionsSvc = null
+    /**
+     * 0.24.0 P4：InputActions **按会话隔离**。
+     *
+     * 为什么必须隔离：宿主 `conversation.chat.assistant-actions` 槽声明
+     * `scope: "session"`（dsh-client-ui-chat:9238），且 `inputActions` 由
+     * `inputHub.shellFor(binding).actions` 提供（dsh-client-ui-conversation:22713）。
+     * `shellFor` 按 binding 缓存**独立的 SessionInputShell**（:16145-16147），
+     * 每个会话的 `.actions` 是不同对象。
+     *
+     * 旧实现用模块级单变量 `__inputActions`，写入点是 per-session 组件：
+     *   · MsgSlotActions —— 每条 AI 消息一个实例
+     *   · RevertDock      —— 每个会话一个实例
+     * 多会话同时挂载 / 切会话 / HMR 时会被**最后挂载的会话**覆盖，
+     * 于是回填、编辑框提交、dock 内联恢复都可能写进**别的会话的 composer**。
+     *
+     * 现在：`sessionId -> InputActions`。读写一律按会话取，
+     * 取不到就走**明确失败路径**，绝不静默退到别的会话。
+     * （0.25.0 清理：无 sessionId 的全局兜底变量 `__inputActions` 已删除——
+     *   它 0 个读取方，留着只会让后来者以为还有一条「最后一次已知」的退路。）
+     */
+    var __inputActionsBySession = new Map()
+
+    /** 会话键归一：`session-x` 与 `x` 视为同一会话（宿主两种拼写都会传）。 */
+    function sessionKeyOf(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return null
+      return sessionId.startsWith('session-') ? sessionId.slice('session-'.length) : sessionId
+    }
+
+    /**
+     * 按会话取 InputActions。
+     * @returns 该会话的 InputActions，或 null（调用方必须显式处理 null，不得回退到别的会话）
+     */
+    function inputActionsFor(sessionId) {
+      const key = sessionKeyOf(sessionId)
+      if (key == null) return null
+      return __inputActionsBySession.get(key) || null
+    }
+
+    /** 捕获：会话挂载时登记它自己的 InputActions。 */
+    function rememberInputActions(sessionId, inputActions) {
+      if (!inputActions || typeof inputActions.setDraft !== 'function') return
+      const key = sessionKeyOf(sessionId)
+      if (key == null) return
+      __inputActionsBySession.set(key, inputActions)
+    }
+
+    /** 卸载：只在登记的仍是这一个实例时才删，避免把同会话新挂的实例删掉。 */
+    function forgetInputActions(sessionId, inputActions) {
+      const key = sessionKeyOf(sessionId)
+      if (key == null) return
+      if (__inputActionsBySession.get(key) === inputActions) __inputActionsBySession.delete(key)
+    }
+    var __uiWorkspace = null
+    var __currentSessionId = null
+    // 0.9.1：视图重建后刷新 transcript 可见性的钩子。
+    // 之前 restore 路径里直接调 scan()，但 scan 定义在注入器的闭包里，
+    // dock 组件根本取不到 —— `typeof scan === 'function'` 静默跳过了，
+    // 结果「恢复后消息回来了但仍被藏 / dock 计数不变」，必须重载页面才对。
+    var __refreshSurface = null
+    // 0.9.3：注入器闭包内 rowsCache 的只读出口。
+    // rowsCache 声明在 installUserRevertInjector() 内（闭包私有），而 /undo 的
+    // onPick 在模块级作用域 —— 直接引用会 ReferenceError，表现为点菜单毫无反应。
+    var __peekRowsCache = null // 0.6.0：会话视图会话 id（RevertDock/MsgSlotActions 刷新）
+    // 0.25.0 清理：messageId→seq / messageId→全文 两份缓存已删。
+    // 它们唯一的读者是 MsgSlotActions 的引用解析（0.23.0 起该插槽 return null），
+    // 写入方 syncSeqIndex 也随之删除；dataSig 驱动的失效广播一并退场。
+    // 现在 seq 的唯一权威来源是 rowsCache（DOM 注入器自己按会话维护）。
+
+    function localeFallbackLang() {
+      if (typeof navigator === 'undefined') return 'zh'
+      for (const tag of (navigator.languages || []).concat([navigator.language])) {
+        const primary = String(tag || '')
+          .toLowerCase()
+          .split('-')[0]
+        if (primary === 'zh' || primary === 'en') return primary
+      }
+      return 'zh'
+    }
+
+    function __t(key, vars) {
+      let text = key
+      if (__locale && typeof __locale.translate === 'function') {
+        const translated = __locale.translate(NS, key)
+        if (typeof translated === 'string' && translated !== key) text = translated
+      }
+      if (text === key) text = (localeFallbackLang() === 'en' ? enDict : zhDict)[key] || key
+      if (vars) {
+        for (const k of Object.keys(vars)) text = text.split('{' + k + '}').join(String(vars[k]))
+      }
+      return text
+    }
+
+    function useLocaleRevision() {
+      const [, setRev] = useState(0)
+      useEffect(() => {
+        if (!__locale || typeof __locale.subscribe !== 'function') return undefined
+        return __locale.subscribe(() => setRev(v => v + 1))
+      }, [])
+    }
+
+    // --- styles（仅 --dsw-* 主题令牌） ----------------------------------------
+    const btnStyle = {
+      display: 'inline-flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      width: 28,
+      height: 28,
+      padding: 0,
+      border: 'none',
+      borderRadius: 4,
+      background: 'transparent',
+      color: 'var(--dsw-alias-label-tertiary, #8a8a8e)',
+      cursor: 'pointer',
+      flex: 'none',
+    }
+
+    // 头部按钮图标：三叉分支（git-branch 风格，16x16）。
+    // ⚠️ 这条 path 是按**描边**（stroke）设计的：圆点用 arc 画、连接线用
+    // `v3.44` / `V6.28` / `v.85` 这类**零宽度线段**。若用 fill 渲染，线段没有
+    // 面积 → 整条分支线消失，只剩几个孤立色块（0.11.x 实测症状：
+    // 「那个 svg 渲染有问题」）。必须 stroke + round cap/join。
+    // 唯一数据源：所有图标入口（React 组件 / innerHTML 字符串）都从这里取，
+    // 以免再次出现「一处改名、另一处仍用旧名 → d="undefined"」的回归。
+    const BRANCH_PATH =
+      'M5 2.5a2 2 0 1 1-.9 3.78v3.44a2 2 0 1 1-1.2 0V6.28A2 2 0 1 1 5 2.5Zm0 1.2a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6ZM3.5 11.5a.8.8 0 1 0 1.6 0 .8.8 0 0 0-1.6 0ZM12.5 2.5a2 2 0 0 1 .6 3.9v.85c0 1.9-1.54 3.44-3.44 3.44H8.03a2 2 0 1 1 0-1.2h1.63a2.24 2.24 0 0 0 2.24-2.24V6.4a2 2 0 0 1 .6-3.9Zm0 1.2a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6Z'
+    const BRANCH_STROKE = 1.4
+
+    /** 生成分支图标的 SVG 标记（供 innerHTML 场景复用）。 */
+    function branchIconMarkup(size) {
+      const px = size || 16
+      return (
+        '<svg width="' +
+        px +
+        '" height="' +
+        px +
+        '" viewBox="0 0 16 16" fill="none"' +
+        ' xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false"' +
+        ' style="flex:none"><path d="' +
+        BRANCH_PATH +
+        '" fill="none"' +
+        ' stroke="currentColor" stroke-width="' +
+        BRANCH_STROKE +
+        '"' +
+        ' stroke-linecap="round" stroke-linejoin="round"/></svg>'
+      )
+    }
+
+    /**
+     * 面板唤起按钮的图标：官方 `list-pen-outline`（列表 + 笔）。
+     *
+     * 0.18.0 前的 bug：这里用的是**分叉图标**（IconBranch）—— 一个"消息操作"
+     * 面板却长着"分叉"的脸，用户会以为点它是 fork。语义错位就是用户说的
+     * 「唤起它的 UI 显示明显有问题」。
+     *
+     * 「列表 + 笔」同时表达了两件事：浏览消息列表、编辑内容 —— 正是这个面板
+     * 的用途（用户也确认它可以当作"编辑 + AI 对话上下文面板"）。
+     *
+     * 几何取自宿主 icon sprite 的 `dsw-icon-list-pen-outline-regular`
+     * （16 viewBox，描边 1.2，与宿主动作行图标同一套视觉）。
+     */
+    // 0.25.0 清理：React 版 `BranchIcon` 组件已删（0 处渲染）。
+    // 分叉几何现在只有一个入口 —— 侧栏菜单用的 `branchIconMarkup()`（innerHTML 场景），
+    // 两者原本共用 `BRANCH_PATH` / `BRANCH_STROKE`，删掉组件后常量仍是唯一数据源。
+    function OpsPanelIcon() {
+      return React.createElement(
+        'svg',
+        {
+          width: 16,
+          height: 16,
+          viewBox: '0 0 16 16',
+          fill: 'none',
+          xmlns: 'http://www.w3.org/2000/svg',
+          'aria-hidden': 'true',
+          focusable: 'false',
+        },
+        React.createElement('path', { d: 'M4.9375 5.90295H11.0625', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round' }),
+        React.createElement('path', { d: 'M4.9375 9.02991H8.27841', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round' }),
+        React.createElement('path', {
+          d: 'M12.5 1.32617C13.3039 1.32617 14 1.95171 14 2.77637V7.61328L13 8.68164V2.77637C13 2.55186 12.8007 2.32617 12.5 2.32617H3.5C3.1993 2.32617 3 2.55186 3 2.77637V13.2246C3.00044 13.4489 3.19963 13.6738 3.5 13.6738H8.32812L7.39258 14.6738H3.5C2.69637 14.6738 2.00042 14.0489 2 13.2246V2.77637C2 1.95171 2.69613 1.32617 3.5 1.32617H12.5Z',
+          fill: 'currentColor',
+        }),
+        React.createElement('path', {
+          d: 'M8.97212 14.3693C9.17511 14.5723 9.37811 14.7753 9.5811 14.9783C9.67012 14.8953 9.75914 14.8123 9.84815 14.7293C11.4505 13.2352 13.0528 11.7411 14.6551 10.247C14.7441 10.164 14.8331 10.081 14.9221 9.99803C14.5989 9.6748 14.2756 9.35157 13.9524 9.02834C13.8694 9.11736 13.7864 9.20637 13.7034 9.29539C12.2093 10.8977 10.7152 12.5 9.22113 14.1023C9.13813 14.1913 9.05513 14.2803 8.97212 14.3693Z',
+          fill: 'currentColor',
+        }),
+      )
+    }
+
+    // --- A · 功能主义抽屉 -------------------------------------------------------
+
+    const PANEL_ROW_H = 46
+    const PANEL_SEARCH_LIMIT = 100
+
+    function fmtClock(value) {
+      if (typeof value !== 'number') return ''
+      try {
+        return new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      } catch {
+        return ''
+      }
+    }
+
+    function roleCode(role) {
+      if (role === 'user') return 'U'
+      if (role === 'assistant') return 'A'
+      if (role === 'tool') return 'T'
+      return 'S'
+    }
+
+    function focusablesIn(root) {
+      if (!root || typeof root.querySelectorAll !== 'function') return []
+      const selector =
+        'button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'
+      return Array.prototype.slice.call(root.querySelectorAll(selector)).filter(el => {
+        if (el.getAttribute('aria-hidden') === 'true') return false
+        return el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0
+      })
+    }
+
+    function ensurePanelStyle() {
+      try {
+        if (document.getElementById('dsh-message-ops-panel-style')) return
+        const tag = document.createElement('style')
+        tag.id = 'dsh-message-ops-panel-style'
+        tag.textContent = [
+          '.mopsPanelScrim{position:fixed;inset:0;z-index:1200;background:rgba(15,17,21,.28);display:flex;align-items:center;justify-content:center;padding:24px;animation:mopsFade .12s ease-out}',
+          '@keyframes mopsFade{from{opacity:0}to{opacity:1}}',
+          '@keyframes mopsRise{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:none}}',
+          '.mopsPanel{width:560px;max-width:min(560px,100%);height:min(760px,100%);max-height:100%;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);border:1px solid var(--dsw-alias-border-l2,#e6e6e6);box-shadow:0 24px 64px rgba(15,17,21,.24);font-family:inherit;font-size:13px;line-height:1.45;animation:mopsRise .16s cubic-bezier(.2,.8,.3,1)}',
+          '@media(prefers-reduced-motion:reduce){.mopsPanelScrim,.mopsPanel{animation:none}}',
+          '.mopsPanel *{box-sizing:border-box}',
+          '.mopsPanel button{font:inherit;color:inherit;border-radius:0}',
+          '.mopsPanelHead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 18px 12px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6e6e6)}',
+          '.mopsPanelKicker{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
+          '.mopsPanelTitle{font-size:15px;font-weight:600;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}',
+          '.mopsPanelSub{font-size:11px;color:var(--dsw-alias-label-tertiary,#8a8a8e);margin-top:2px}',
+          '.mopsPanelClose{width:30px;height:30px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:transparent;cursor:pointer;font-size:16px;line-height:1;flex:none}',
+          '.mopsPanelClose:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(15,17,21,.06))}',
+          '.mopsTabs{display:flex;border-bottom:1px solid var(--dsw-alias-border-l2,#e6e6e6)}',
+          '.mopsTab{flex:1;padding:9px 12px;border:0;border-bottom:2px solid transparent;background:transparent;cursor:pointer;font-size:12px;color:var(--dsw-alias-label-secondary,#6b6b70)}',
+          '.mopsTab.on{border-bottom-color:var(--dsw-alias-brand-primary,#4d6bfe);color:var(--dsw-alias-label-primary,#0f1115);font-weight:600}',
+          '.mopsSearchRow{display:flex;gap:8px;padding:12px 18px 8px}',
+          '.mopsSearch{flex:1;min-width:0;height:32px;border:1px solid var(--dsw-alias-border-l2,#d8d8d8);background:transparent;color:inherit;padding:0 9px;font:inherit;font-size:12px;outline:none}',
+          '.mopsSearch:focus{border-color:var(--dsw-alias-brand-primary,#4d6bfe)}',
+          '.mopsChips{display:flex;gap:6px;padding:0 18px 10px;flex-wrap:wrap;align-items:center}',
+          '.mopsChip{height:26px;padding:0 9px;border:1px solid var(--dsw-alias-border-l2,#d8d8d8);background:transparent;cursor:pointer;font-size:11px;color:var(--dsw-alias-label-secondary,#6b6b70)}',
+          '.mopsChip.on{border-color:var(--dsw-alias-label-primary,#0f1115);background:var(--dsw-alias-label-primary,#0f1115);color:var(--dsw-alias-bg-layer-1,#fff)}',
+          '.mopsToggle{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--dsw-alias-label-secondary,#6b6b70);margin-left:auto;cursor:pointer}',
+          '.mopsToggle input{accent-color:var(--dsw-alias-brand-primary,#4d6bfe)}',
+          '.mopsList{flex:1;min-height:0;overflow-y:auto;position:relative;border-top:1px solid var(--dsw-alias-border-l1,#efefef)}',
+          '.mopsList:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:-2px}',
+          '.mopsRow{position:absolute;left:0;right:0;display:grid;grid-template-columns:44px 26px minmax(0,1fr) 48px;align-items:center;gap:8px;width:100%;border:0;border-bottom:1px solid var(--dsw-alias-border-l1,#f0f0f0);background:transparent;text-align:left;cursor:pointer;padding:0 12px 0 18px;color:inherit;font:inherit}',
+          '.mopsRow:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(15,17,21,.045))}',
+          '.mopsRow.on{background:rgba(77,107,254,.08);box-shadow:inset 2px 0 0 var(--dsw-alias-brand-primary,#4d6bfe)}',
+          '.mopsRow.shadowed{opacity:.42}',
+          '.mopsSeq{font-variant-numeric:tabular-nums;font-size:10px;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
+          '.mopsRole{width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--dsw-alias-border-l2,#d8d8d8);font-size:9px;font-weight:600;color:var(--dsw-alias-label-secondary,#6b6b70)}',
+          '.mopsSnippet{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}',
+          '.mopsClock{font-size:10px;color:var(--dsw-alias-label-tertiary,#9a9aa0);text-align:right;font-variant-numeric:tabular-nums}',
+          '.mopsEmpty{padding:28px 18px;color:var(--dsw-alias-label-tertiary,#8a8a8e);font-size:12px}',
+          '.mopsErrorState{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;color:var(--dsw-alias-state-error-primary,#c63b32)}',
+          '.mopsErrorState .mopsAction{flex:none}',
+          '.mopsDetail{flex:none;max-height:37%;overflow-y:auto;border-top:1px solid var(--dsw-alias-border-l2,#e6e6e6);padding:12px 18px 10px;background:var(--dsw-alias-bg-secondary,#fafafa)}',
+          '.mopsDetailMeta{display:flex;gap:8px;align-items:center;font-size:10px;color:var(--dsw-alias-label-tertiary,#8a8a8e);margin-bottom:6px}',
+          '.mopsDetailText{margin:0;white-space:pre-wrap;word-break:break-word;max-height:108px;overflow:auto;font-family:inherit;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-primary,#0f1115)}',
+          '.mopsDetailHint{padding:10px 0 14px;color:var(--dsw-alias-label-tertiary,#8a8a8e);font-size:12px}',
+          '.mopsActions{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}',
+          '.mopsActionConfirm{display:flex;flex-direction:column;gap:7px;margin-top:10px;padding:10px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:var(--dsw-alias-bg-layer-1,#fff)}',
+          '.mopsImpactTitle{font-size:12px;font-weight:600}',
+          '.mopsImpact{font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary,#6b6b70)}',
+          // 常显隐私告知条：左竖线 + 灰底，与红色错误条区分；不可关闭，避免"勾了就真删"的误解
+          '.mopsPrivacyNote{margin-top:2px;padding:6px 9px;border-left:2px solid var(--dsw-alias-label-tertiary,#9a9aa0);background:var(--dsw-alias-bg-layer-2,#efefef);border-radius:0 4px 4px 0;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary,#6b6b70)}',
+          '.mopsAction{height:30px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2,#cfcfcf);background:transparent;cursor:pointer;font-size:11px}',
+          '.mopsAction:hover:not(:disabled){border-color:var(--dsw-alias-label-primary,#0f1115)}',
+          '.mopsAction.primary{border-color:var(--dsw-alias-label-primary,#0f1115);background:var(--dsw-alias-label-primary,#0f1115);color:var(--dsw-alias-bg-layer-1,#fff)}',
+          '.mopsAction.danger{border-color:var(--dsw-alias-state-error-primary,#c63b32);color:var(--dsw-alias-state-error-primary,#c63b32)}',
+          '.mopsAction:disabled{opacity:.35;cursor:default}',
+          '.mopsPanelFoot{flex:none;display:flex;align-items:center;gap:10px;justify-content:space-between;padding:10px 18px;border-top:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:var(--dsw-alias-bg-layer-1,#fff)}',
+          '.mopsCount{font-size:10px;color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
+          '.mopsDanger{border:1px solid var(--dsw-alias-state-error-primary,#c63b32);background:transparent;color:var(--dsw-alias-state-error-primary,#c63b32);height:28px;padding:0 9px;cursor:pointer;font-size:11px}',
+          '.mopsDanger:hover{background:rgba(198,59,50,.06)}',
+          '.mopsBanner{padding:7px 18px;font-size:11px;border-bottom:1px solid var(--dsw-alias-border-l1,#efefef)}',
+          '.mopsBanner.warn{color:var(--dsw-alias-state-warn-primary,#9a6500);background:rgba(154,101,0,.06)}',
+          '.mopsBanner.err{color:var(--dsw-alias-state-error-primary,#c63b32);background:rgba(198,59,50,.06)}',
+          '.mopsBanner.ok{color:var(--dsw-alias-state-success-primary,#2f7d4a);background:rgba(47,125,74,.06)}',
+          '.mopsConfirm{position:absolute;inset:0;z-index:2;background:var(--dsw-alias-bg-layer-1,#fff);display:flex;flex-direction:column;justify-content:center;padding:28px 24px;gap:10px}',
+          '.mopsConfirm h3{margin:0;font-size:15px}',
+          '.mopsConfirm p{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary,#6b6b70)}',
+          '.mopsConfirm p.mopsImpact{font-size:11px}',
+          '.mopsConfirm .mopsBanner{margin:0 -24px;border-top:1px solid var(--dsw-alias-border-l1,#efefef);border-bottom:1px solid var(--dsw-alias-border-l1,#efefef)}',
+          '.mopsConfirm input{height:34px;border:1px solid var(--dsw-alias-border-l2,#d8d8d8);background:transparent;color:inherit;padding:0 9px;font:inherit;font-size:13px}',
+          '.mopsConfirm input:disabled{opacity:.5}',
+          '.mopsConfirmRow{display:flex;gap:8px;margin-top:4px}',
+          '.mopsTrashItem{display:flex;align-items:center;gap:10px;padding:11px 18px;border-bottom:1px solid var(--dsw-alias-border-l1,#f0f0f0)}',
+          '.mopsTrashMain{flex:1;min-width:0}',
+          '.mopsTrashTitle{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+          '.mopsTrashMeta{font-size:10px;color:var(--dsw-alias-label-tertiary,#8a8a8e);margin-top:2px}',
+          '@media(max-width:760px){.mopsPanelScrim{padding:0}.mopsPanel{width:100%;height:100%;max-width:100%;max-height:100%;border:0}.mopsDetail{max-height:42%}}',
+        ].join('')
+        document.head.appendChild(tag)
+      } catch {
+        /* style failure must not break the panel */
+      }
+    }

@@ -1,0 +1,247 @@
+    // ══ 60-session · 会话工具：分叉 / 草稿 / safeOpenSession / 通知 / OpsButton ══
+    // 0.3.0 分支双路径选择：0.2.0+ 官方 sessions.fork({atSeq}) 优先。
+    function pickForkPath(sessionsSvc) {
+      if (sessionsSvc && typeof sessionsSvc.fork === 'function') {
+        return { kind: 'official', fork: sessionsSvc.fork.bind(sessionsSvc) }
+      }
+      return { kind: 'disk' }
+    }
+
+    // --- 0.12.0 消息级分叉（opencode 语义：分叉点**排他**，原文回到新会话输入框）-----
+    //
+    // 官方 `sessions.fork(source, boundary)` 的 boundary 是**闭区间**（含该事件）。
+    // opencode 的 fork 是 before 语义（不含该条用户消息）+ 把该条放回新会话 composer。
+    // 两者要一致，就必须把边界退到「该用户消息所在 turn 之前」。
+    //
+    // ⚠️ 不能退到 `seq - 1`。实测 40 份语料：真人输入的前一个事件**恒是同一 turn
+    // 内的 system/message**（turn/start → agent/inbox/spliced → step/start →
+    // system/message → user/message）。按 seq-1 切会得到一个「turn/step 已开、
+    // 却没有任何 user 消息」的悬空前缀，引擎必须补合成 closers，语义也不是
+    // 用户要的「这条之前」。
+    // 正确边界 = 该 turn 的 turn/start seq 的**前一个**事件（`turnStartSeq - 1`）。
+    // 服务端在 `GET /messages?view=compact` 里直接给出 `turnStartSeq`（见
+    // src/index.js buildDerived），客户端不猜。
+    const FORK_SESSION_STORAGE_PREFIX = 'dsh.conversation.'
+
+    /**
+     * 官方 fork 边界（inclusive）：目标用户消息所在 turn 的 turn/start 前一个事件。
+     *
+     * @param seq - 目标用户消息的日志 seq（仅用于无 turn 信息时的保守回退）
+     * @param turnStartSeq - 该消息所在 turn 的 turn/start seq；服务端 compact 视图提供
+     * @returns 可直接作为 `sessions.fork({ atSeq })` 的闭区间边界；不可分叉时 -1
+     */
+    function forkBoundaryBefore(seq, turnStartSeq) {
+      // 首选：按轮切（服务端已给出 turnStartSeq）
+      if (Number.isSafeInteger(turnStartSeq) && turnStartSeq > 0) return turnStartSeq - 1
+      // 回退：没有 turn 信息（老服务端 / 合成行）时退一格。
+      // 这时切点可能落在 turn 内部，官方会补合成 closers —— 结果仍可加载，
+      // 只是前缀边界不如按轮切干净。宁可这样也不静默不分叉。
+      return Number.isSafeInteger(seq) && seq > 0 ? seq - 1 : -1
+    }
+
+    function writeSessionDraft(childSessionId, text) {
+      try {
+        if (!childSessionId || typeof localStorage === 'undefined') return false
+        const key = FORK_SESSION_STORAGE_PREFIX + childSessionId
+        // ⚠️ 必须**合并**，不能整体覆盖：同一个键里宿主还存着 `view` /
+        // `viewRequest` 等会话视图偏好（见 dsh-client-ui-conversation 的
+        // readConversationView / persist）。0.12.0 只写 `{draft}` 时，
+        // fork 出的子会话恰好还没有偏好所以没暴露；0.14.0 的回填写在**正在用
+        // 的会话**上，直接覆盖会静默清掉用户的视图选择。
+        let base = {}
+        try {
+          const raw = localStorage.getItem(key)
+          if (raw != null) {
+            const parsed = JSON.parse(raw)
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) base = parsed
+          }
+        } catch {
+          /* 旧值不可解析 → 当作空对象重写（总比抛错好） */
+        }
+        const next = { ...base, draft: String(text || '') }
+        localStorage.setItem(key, JSON.stringify(next))
+        return true
+      } catch (e) {
+        console.warn('[message-ops] writeSessionDraft failed:', e)
+        return false
+      }
+    }
+
+    /**
+     * 读回某会话的已保存草稿文本（宿主同一存储键）。
+     * @param sessionId - 会话 id
+     * @returns 文本；存储里没有该会话、或格式不可解析时返回 null
+     */
+    function readSessionDraft(sessionId) {
+      try {
+        if (!sessionId || typeof localStorage === 'undefined') return null
+        const raw = localStorage.getItem(FORK_SESSION_STORAGE_PREFIX + sessionId)
+        if (raw == null) return null
+        const parsed = JSON.parse(raw)
+        const draft = parsed && typeof parsed === 'object' ? parsed.draft : undefined
+        if (typeof draft === 'string') return draft
+        if (draft && typeof draft === 'object' && typeof draft.text === 'string') return draft.text
+        return null
+      } catch {
+        return null
+      }
+    }
+
+    /**
+     * 打开会话（宿主唯一通道），**失败必须留痕**（审计 §2.3 的 6 处吞错单点）。
+     *
+     * 为什么不能继续静默 `catch {}`：`openSession` 失败的用户可见后果正是本轮反复
+     * 修的那一类 ——「回滚后界面没变灰 / 恢复后消息不回来 / 铅笔点不开」。而
+     * `/undo`、`/redo` 的 `afterWrite` 注释已把 0.9.6 事故写死：传裸 uuid →
+     * 宿主 `sessions.retain` 抛 `unknown session <bare>` → 外层 `catch {}` 静默吞掉
+     * → **「视图重建」这条路径从来没生效过**，只剩 150/700/1600ms 的 DOM 打补丁。
+     * 同一份事故档案写在文档里，代码里 6 个调用点却有 5 个还在吞 —— 这条单点就是
+     * 把「文档说的」变成「代码做的」。
+     *
+     * ⚠️ 仍然必须 catch：不 swallow 会让 React 渲染抛（这是渲染期调用）。
+     * ⚠️ `sessionId` 必须带 `session-` 前缀：宿主 `sessions.retain(bare)` 只认
+     * `session-<uuid>`（manager.js resolveTarget），传裸 uuid 必抛。
+     *
+     * @param sessionId - 会话 id（`session-<uuid>` 形态）
+     * @param where - 调用点标记，写进 warn 文本 —— 排障时一眼看出是哪条路径没重建
+     * @returns `true` = 真的调了宿主 `openSession`；`false` = 服务缺席 / 未挂载 / 抛了
+     */
+    function safeOpenSession(sessionId, where) {
+      try {
+        if (__uiWorkspace && typeof __uiWorkspace.openSession === 'function') {
+          __uiWorkspace.openSession(sessionId)
+          return true
+        }
+      } catch (e) {
+        console.warn('[message-ops] openSession failed @' + String(where || 'unknown') + ':', e)
+      }
+      return false
+    }
+
+    /**
+     * `sendEditAndRevert` 的可注入依赖面：测试用 `deps.openSessionById` 观测时序，
+     * 生产路径就是 {@link safeOpenSession}（保留本名是为了不破坏既有注入契约）。
+     */
+    function openSessionById(sessionId) {
+      return safeOpenSession(sessionId, 'send-edit-revert')
+    }
+
+    /**
+     * 从一条**用户消息**分叉：复制到该条之前，并把该条原文放回新会话输入框。
+     *
+     * @param sessionId - 源会话 id（前缀写法都接受，官方 store 自己归一）。
+     * @param seq - 目标用户消息的日志 seq。
+     * @param text - 该条用户消息原文；缺省时新会话输入框留空。
+     * @returns 新会话 id。
+     * @throws 无官方 fork、seq 无前驱、或宿主拒绝（会话运行中）时抛出可展示的错误。
+     */
+    async function forkFromUserMessage(sessionId, seq, text, turnStartSeq) {
+      const forkPath = pickForkPath(__sessionsSvc)
+      if (forkPath.kind !== 'official') throw new Error(__t('slot.forkUnavailable'))
+      const boundary = forkBoundaryBefore(seq, turnStartSeq)
+      if (boundary < 0) throw new Error(__t('slot.forkUnavailable'))
+      const childId = await forkPath.fork({ sessionId, atSeq: boundary, increaseTitle: true })
+      if (childId && text) writeSessionDraft(childId, text)
+      return childId
+    }
+
+    // 成功反馈统一出口：devkit 标准 toast 优先，无 devkit 时对话框内文案兜底。
+    function notifyDone(msg, kind) {
+      try {
+        const dk = window.__dshDevkit
+        if (dk && typeof dk.toast === 'function') dk.toast(msg, { kind: kind || 'ok' })
+      } catch {
+        /* toast 缺席不阻断成功反馈 */
+      }
+    }
+
+    function OpsButton(props) {
+      const { sessionId, useSessions } = props
+      const t = (props && props.t) || __t
+      useLocaleRevision()
+      const sessions = useSessions ? useSessions(s => s) : undefined
+      const summary = sessions && sessions.byId ? sessions.byId[sessionId] : undefined
+      const running = summary ? summary.running === true : false
+
+      const openDialog = useCallback(() => {
+        window.dispatchEvent(
+          new CustomEvent(EVENT, {
+            detail: { sessionId, title: summary && summary.title ? summary.title : null, running },
+          }),
+        )
+      }, [sessionId, summary, running])
+
+      return React.createElement(
+        'button',
+        {
+          type: 'button',
+          title: t('button.title'),
+          'aria-label': t('button.title'),
+          style: btnStyle,
+          onClick: openDialog,
+        },
+        React.createElement(OpsPanelIcon),
+      )
+    }
+
+    // --- 0.3.0 assistant-actions 官方槽：AI 消息动作区 -------------------------
+    // 契约（dsh-cordis-client-runner）：scope session，条目组件收 { messageId } +
+    // 标准props（useSessions/sessionId/useSession/useChat…）。0.1.x 无此 key，
+    // slots.inject 自动 no-op。
+    //
+    // 0.23.0 起本槽**不渲染任何按钮**（引用让位宿主、回撤按钮让位行内注入）。
+    // 它留下的唯一职责 = 按会话捕获 inputActions（上面 ⚠️ 注释），必须保留注册。
+    const CHAT_ACTIONS_SLOT = 'conversation.chat.assistant-actions'
+    const CHAT_ACTIONS_ID = 'message-ops-row'
+
+    function MsgSlotActions(props) {
+      const { sessionId, inputActions } = props
+      // 0.24.0 P4：按会话登记（本组件每条 AI 消息一个实例，必须带 sessionId 隔离）。
+      React.useEffect(() => {
+        rememberInputActions(sessionId, inputActions)
+        return () => forgetInputActions(sessionId, inputActions)
+      }, [sessionId, inputActions])
+      // 0.23.0：AI 消息动作区**不再注入任何按钮**。
+      //
+      // 用户反馈：「引用不要每次把一整个上下文重新全部塞给 AI」。核查结论：
+      //   · 宿主自带完整划词引用 —— dsh-message-quotes/lib/client.js:48 调
+      //     inputActions.insertQuote(text)，注册在 conversation.chat.text-interaction
+      //     槽，只在用户选中文字（textInteraction.active !== null）时渲染，
+      //     「选中多少引多少」，从不引整条。
+      //   · 我们旧按钮用 [data-chat-node-key] 判选区，与宿主的
+      //     [data-text-interaction-source] 体系不匹配 → 高频判不出选区 →
+      //     退化成 clipQuote(fullText) 把 600 字塞进 composer。
+      //   · 而 deriveMessages() 本就遍历 surface.nodes 给出完整历史，
+      //     引用当前会话里未被遮蔽的消息 = 同一内容在 prompt 里出现两遍，纯冗余。
+      // 所以正确做法是让位给宿主，不再重复造轮子。
+      // 引用机械（IconQuote / clipQuote / runQuote / selectionInMessage / 选区归属判定）
+      // 与配套的 fullText / seq 解析已随之删除；不得再在本槽重建（docs/DECISIONS.md D-4）。
+      //
+      // ⚠️ 本组件**必须保留**：它负责按会话捕获 inputActions 到
+      // __inputActionsBySession（编辑框 / 面板 / 行内回填都依赖），
+      // 删组件会让这些功能静默失效。只 return null，不删注册。
+      return null
+    }
+
+    // 0.4.2 引入（恢复的标记自动离开活跃列表 = opencode clear 语义）。
+    // 0.5.0 脚本化编辑曾误删本函数 → dock 100% 静默失效（P0，0.5.2 恢复）。
+    /**
+     * 该 marker 是否仍应出现在恢复列表里。
+     *
+     * 0.27.0：必须判 `shadowed` —— 被后续回撤遮蔽的 marker 已被取代，恢复它等于
+     * 绕过后来那次回撤。真机复现：回撤到第二条 → 再回撤到第一条后，dock 仍列出
+     * 第一条回撤的待恢复轮；点恢复把已经回撤掉的第二、三条重新放回会话末尾。
+     */
+    function isActiveMarker(m) {
+      return (
+        !!m &&
+        m.marker === true &&
+        m.sourceKind !== 'compact-checkpoint' &&
+        m.restoreComplete !== true &&
+        m.committed !== true &&
+        // 服务端按「被后续回撤的遮蔽集覆盖」算出：只覆盖 marker 自己的自噬记录不算
+        m.superseded !== true
+      )
+    }
+
+    /**

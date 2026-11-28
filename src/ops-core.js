@@ -587,6 +587,18 @@ export function planRestore(events, restoreSeq, upToSeq, excludeSeqs) {
  * 引擎不支持取消遮蔽（SurfaceOp 无该变体），故实现为重放：
  * 0.6.0：每条消息以原类型 append、**干净文本（无前缀，对齐 opencode 干净恢复）**；先 append 一条 system 说明。
  */
+/**
+ * 停用（discard）文案：live append 与磁盘路径共用，避免两处各写一份、改一处漏一处。
+ * @param {object} plan applyRestore / disk 批次的计划
+ * @returns {string} 说明文本
+ */
+export function restoreDiscardText(plan) {
+  return (
+    `[消息操作] 回撤标记 seq ${plan.restoreSeq} 已停用（丢弃）：区间内容保持遮蔽、未重放；` +
+    `日志原文仍在，可搜索`
+  )
+}
+
 /** 恢复说明文案（live append 与磁盘路径共用；空可重放 = 停用语义）。 */
 export function restoreNoticeText(plan) {
   return plan.replayable.length === 0
@@ -600,9 +612,7 @@ export function restoreNoticeText(plan) {
 
 export function applyRestore(session, plan, { flush } = {}) {
   const eventSeqs = []
-  const notice = plan.discard
-    ? `[消息操作] 回撤标记 seq ${plan.restoreSeq} 已停用（丢弃）：区间内容保持遮蔽、未重放；日志原文仍在，可搜索`
-    : restoreNoticeText(plan)
+  const notice = plan.discard ? restoreDiscardText(plan) : restoreNoticeText(plan)
   // 0.4.2：notice 事件携带 restoresSeq —— dock 据此把被恢复的标记从「活跃回撤」
   // 中移除（对齐 opencode clear 语义：恢复后不再显示为待恢复项）。
   const ts = plan.turnStep && Number.isSafeInteger(plan.turnStep.turn) && plan.turnStep.turn > 0 ? plan.turnStep : { turn: 1, step: 1 }

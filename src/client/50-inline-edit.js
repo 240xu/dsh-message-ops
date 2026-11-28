@@ -1,0 +1,253 @@
+    // ══ 50-inline-edit · 就地编辑（气泡下、动作行上） ══
+    const IE_STYLE_ID = 'dsh-message-ops-inline-edit-style'
+    const IE_CLASS = 'mopsIeWrap'
+    /** 当前打开的编辑器。宿主重建块时会换掉 DOM，靠它按 seq 重挂（文本不丢）。 */
+    let inlineEdit = null
+
+    /** 就地编辑样式：只用已确认存在的 token；不做 absolute/fixed 定位。 */
+    function ensureIeStyle() {
+      try {
+        if (typeof document === 'undefined' || !document.head) return
+        if (document.getElementById(IE_STYLE_ID)) return
+        const tag = document.createElement('style')
+        tag.id = IE_STYLE_ID
+        tag.textContent = [
+          '.mopsIeWrap{display:flex;flex-direction:column;gap:8px;width:100%;margin-top:2px;text-align:left}',
+          '.mopsIeWrap *{box-sizing:border-box}',
+          '.mopsIeText{width:100%;min-height:72px;max-height:32vh;resize:vertical;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:14px;line-height:1.6;outline:none}',
+          '.mopsIeText:focus{border-color:var(--dsw-alias-border-l1,#c8c8cc)}',
+          '.mopsIeText:disabled{opacity:.7}',
+          '.mopsIeHint{font-size:12px;line-height:1.5;color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
+          '.mopsIeStatus{font-size:12px;line-height:1.5;color:var(--dsw-alias-state-error-primary,#d33)}',
+          '.mopsIeActions{display:flex;align-items:center;justify-content:flex-end;gap:8px}',
+          '.mopsIeBtn{height:28px;padding:0 12px;border-radius:var(--dsw-radius-sm,8px);border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:13px;cursor:pointer}',
+          '.mopsIeBtn:disabled{opacity:.55;cursor:default}',
+          '.mopsIePrimary{background:var(--dsw-alias-label-primary,#0f1115);color:var(--dsw-alias-bg-layer-1,#fff);border-color:transparent}',
+          '.mopsIeGhost{background:transparent}',
+        ].join('')
+        document.head.appendChild(tag)
+      } catch (e) {
+        /* 样式注入失败不阻断编辑（宿主禁用 style 时会退化） */
+      }
+    }
+
+    function closeInlineEdit() {
+      if (inlineEdit && inlineEdit.el && inlineEdit.el.isConnected) {
+        try {
+          inlineEdit.el.remove()
+        } catch (e) {
+          console.warn('[message-ops] inline editor remove failed:', e)
+        }
+      }
+      inlineEdit = null
+    }
+
+    /** 回撤已成功但发送被拒：文本放回该会话草稿（并更新活着的编辑器）。 */
+    function stageDraft(rawSid, text) {
+      try {
+        writeSessionDraft(rawSid, text)
+      } catch (e) {
+        console.warn('[message-ops] writeSessionDraft failed:', e)
+      }
+      const live = inputActionsFor(rawSid)
+      if (live && typeof live.setDraft === 'function') {
+        try {
+          live.setDraft(text)
+        } catch (e) {
+          console.warn('[message-ops] setDraft failed:', e)
+        }
+      }
+    }
+
+    /** 行内挂载点：气泡栈之后、宿主动作行之前（动作行始终在最下面）。 */
+    function mountInlineEdit(block, el) {
+      const rowEl = block.querySelector('[class*="userRow"]') || block
+      const acts = rowEl.querySelector('[class*="' + HOST_CLS.actions + '"]')
+      if (acts && acts.parentElement === rowEl) rowEl.insertBefore(el, acts)
+      else rowEl.appendChild(el)
+      return rowEl
+    }
+
+    /**
+     * 就地编辑入口（铅笔点击后调用）。
+     *
+     * @param btn - 铅笔按钮（读失败时据此复位 disabled）
+     * @param block - 该条用户消息的流块（`data-chat-node-key` / `data-mops-seq`）
+     * @param row - `/messages` 里的该行（`fullText` 是全文，**不是** snippet）
+     * @param rawSidArg - 带 `session-` 前缀的会话 id（缺省取 `__currentSessionId`）
+     * @param deps - 可注入副作用（测试用：send / notify / running / stageDraft）
+     */
+    function openInlineEdit(btn, block, row, rawSidArg, deps) {
+      const rawSid = rawSidArg || __currentSessionId
+      if (!rawSid || !row) return
+      const sid = bareSessionId(rawSid)
+      const seq = row.seq
+      if (!Number.isSafeInteger(seq)) return
+      // 同一条再点铅笔 = 收起（幂等；不会叠出两个编辑区）
+      if (inlineEdit && inlineEdit.seq === seq && inlineEdit.block === block) {
+        closeInlineEdit()
+        return
+      }
+      closeInlineEdit()
+      ensureIeStyle()
+
+      const wrap = document.createElement('div')
+      wrap.className = IE_CLASS
+      wrap.setAttribute('data-mops-ie', '1')
+
+      const ta = document.createElement('textarea')
+      ta.className = 'mopsIeText'
+      ta.rows = 3
+      ta.value = typeof row.fullText === 'string' ? row.fullText : ''
+      ta.placeholder = __t('edit.placeholder')
+      ta.setAttribute('aria-label', __t('edit.title'))
+
+      const hint = document.createElement('div')
+      hint.className = 'mopsIeHint'
+      // D-3：回撤不是删除，原文仍在本地会话文件里。这句不能删。
+      hint.textContent = __t('edit.replaceHint')
+
+      const status = document.createElement('div')
+      status.className = 'mopsIeStatus'
+      status.setAttribute('role', 'alert')
+      status.hidden = true
+
+      const actions = document.createElement('div')
+      actions.className = 'mopsIeActions'
+      const cancelBtn = document.createElement('button')
+      cancelBtn.type = 'button'
+      cancelBtn.className = 'mopsIeBtn mopsIeGhost'
+      cancelBtn.textContent = __t('edit.cancel')
+      const sendBtn = document.createElement('button')
+      sendBtn.type = 'button'
+      sendBtn.className = 'mopsIeBtn mopsIePrimary'
+      sendBtn.textContent = __t('edit.send')
+      actions.appendChild(cancelBtn)
+      actions.appendChild(sendBtn)
+
+      wrap.appendChild(ta)
+      wrap.appendChild(hint)
+      wrap.appendChild(actions)
+      wrap.appendChild(status)
+      mountInlineEdit(block, wrap)
+
+      let saving = false
+      const send = (deps && deps.send) || sendEditAndRevert
+      const notify = (deps && deps.notify) || notifyDone
+      const stash = (deps && deps.stageDraft) || stageDraft
+      const runningNow = () =>
+        deps && typeof deps.running === 'function'
+          ? deps.running() === true
+          : (() => {
+              const cache = __peekRowsCache ? __peekRowsCache() : null
+              return !!(cache && cache.running === true)
+            })()
+      const paint = () => {
+        const running = runningNow()
+        ta.disabled = saving
+        cancelBtn.disabled = saving
+        sendBtn.disabled = saving || running || ta.value.trim() === ''
+        sendBtn.textContent = saving ? __t('edit.sending') : __t('edit.send')
+        sendBtn.title = running ? __t('edit.running') : __t('edit.shortcut')
+      }
+      const fail = msg => {
+        status.textContent = msg
+        status.hidden = false
+      }
+      const clearFail = () => {
+        status.textContent = ''
+        status.hidden = true
+      }
+
+      const submit = async () => {
+        if (saving) return
+        const text = ta.value
+        if (text.trim() === '') {
+          fail(__t('edit.empty'))
+          return
+        }
+        if (runningNow()) {
+          fail(__t('edit.running'))
+          paint()
+          return
+        }
+        clearFail()
+        saving = true
+        paint()
+        const result = await send({ sessionId: sid, rawSessionId: rawSid, seq: seq, text: text })
+        saving = false
+        if (result.ok) {
+          notify(result.submitted ? __t('edit.doneSubmitted') : __t('edit.manual'))
+          closeInlineEdit()
+          return
+        }
+        if (result.stage === 'send') {
+          // 回撤已生效、视图已重建 —— 编辑区所在的节点很可能已经没了。
+          // 不赌「浮层活过重建」：文本直接放回输入框，用户按回车即可重发。
+          stash(rawSid, text)
+          notify(__t('edit.sendFailed') + (result.reason || ''), 'warn')
+          closeInlineEdit()
+          return
+        }
+        // 回撤失败（或参数非法）：编辑区与文本都必须保留
+        fail((result.stage === 'revert' ? __t('edit.failed') : '') + (result.reason || ''))
+        paint()
+      }
+
+      cancelBtn.addEventListener('click', e => {
+        e.preventDefault()
+        if (!saving) closeInlineEdit()
+      })
+      sendBtn.addEventListener('click', e => {
+        e.preventDefault()
+        submit()
+      })
+      ta.addEventListener('input', () => {
+        clearFail()
+        paint()
+      })
+      ta.addEventListener('keydown', e => {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          if (!saving) closeInlineEdit()
+          return
+        }
+        if (e.key !== 'Enter' || e.shiftKey) return
+        // IME 组词中的 Enter 是选词，不是提交（keyCode 229 是旧引擎的组词信号）
+        if (e.isComposing || e.keyCode === 229) return
+        e.preventDefault()
+        submit()
+      })
+
+      inlineEdit = { seq: seq, rawSid: rawSid, el: wrap, block: block, ta: ta }
+      paint()
+      try {
+        ta.focus()
+        ta.setSelectionRange(ta.value.length, ta.value.length)
+      } catch (e) {
+        /* 聚焦失败不影响编辑 */
+      }
+      if (btn) btn.disabled = false
+    }
+
+    /**
+     * 宿主重建消息块后把编辑区挂回去（同一 seq 的新块），文本随元素保留。
+     * 会话切换或该行已不存在 → 关闭。
+     */
+    function rehydrateInlineEdit() {
+      if (!inlineEdit) return
+      // 只有「确实切到了另一个会话」才关；当前会话未知（测试/宿主尚未挂载）时不猜。
+      if (__currentSessionId && inlineEdit.rawSid !== __currentSessionId) {
+        closeInlineEdit()
+        return
+      }
+      if (inlineEdit.el.isConnected) return
+      const target = Array.from(document.querySelectorAll('[data-chat-flow-kind="user"]')).find(
+        b => b.getAttribute('data-mops-seq') === String(inlineEdit.seq),
+      )
+      if (!target) return
+      mountInlineEdit(target, inlineEdit.el)
+      inlineEdit.block = target
+    }
+
+    // --- 头部按钮 ---------------------------------------------------------------

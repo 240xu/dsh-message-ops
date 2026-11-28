@@ -1,12 +1,17 @@
 /* global window, document, fetch, navigator */
 /**
- * dsh-message-ops 客户端：会话头部按钮 + 共享操作对话框 + 侧栏行菜单项。
- * 一个对话框承载回滚 / 删除 / 分支三种操作；日志 append-only，遮蔽可恢复。
- * 结构照抄 @huanlin/dsh-plugin-session-delete。事故复盘见 README「历史事故记录」#1。
+ * dsh-message-ops 客户端 —— **生成文件，勿直接编辑**。
+ *
+ * 源片段：src/client/*.js（按文件名排序，拼接进同一个 factory 闭包）。
+ * 重新生成：npm run build:client（prepack 自动执行）。
+ *
+ * 结构：会话头部按钮 + 操作面板 + 用户消息动作行（回撤 / 编辑）+ 恢复贴条；
+ * 日志 append-only，回撤靠 surface replace 遮蔽、恢复靠重放。
  */
 window.__ModuleLoader__.load({
   id: '@240xu/dsh-message-ops',
   factory: require => {
+    // ══ 00-core · 常量 / 小工具 / 消息读缓存 ══
     const React = require('react')
     const { useCallback, useEffect, useRef, useState } = React
     const SLOT = 'conversation.session.header.actions'
@@ -227,6 +232,8 @@ window.__ModuleLoader__.load({
       __messagesMemo = entry
       return entry.p
     }
+
+    // ══ 10-i18n · zh / en 字典 ══
 
     // 0.9.7（P0-4）：zh/en 两本字典 key 集合**必须一致且顺序一致**——宿主 locale
     // 的 translate() 按「活跃语言 → en」回退链查表（zh 回退 en，en 无回退），
@@ -464,6 +471,7 @@ window.__ModuleLoader__.load({
       'menu.ops': 'Message ops',
     }
 
+    // ══ 20-host-state · 宿主状态：locale / sessions / inputActions / __t / 面板样式 ══
     var __locale = null
     var __sessionsSvc = null
     /**
@@ -771,6 +779,7 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // ══ 30-panel · 操作面板（列表 / 全文预览 / 回撤 / 删除 / 分叉 / 会话删除） ══
     function OpsPanel(props) {
       const t = (props && props.t) || __t
       useLocaleRevision()
@@ -2050,6 +2059,8 @@ window.__ModuleLoader__.load({
      * （第三方 message-edit 插件同样用 'messageEdit'）。它只进 retainedBy 计数，
      * 运行时**不做白名单校验**（已读 dsh-api-session-controller 的 retainScope 源码）。
      */
+
+    // ══ 40-edit · 编辑并重发：官方发送面 + 唯一编排 ══
     const EDIT_SOURCE = 'messageEdit'
 
     /**
@@ -2239,6 +2250,7 @@ window.__ModuleLoader__.load({
     // 动作行上方），宿主滚动/重排都带着它走。保存 = 回撤 + 官方 prompt
     // （仍由 `sendEditAndRevert` 单一编排，时序契约不变）。
 
+    // ══ 50-inline-edit · 就地编辑（气泡下、动作行上） ══
     const IE_STYLE_ID = 'dsh-message-ops-inline-edit-style'
     const IE_CLASS = 'mopsIeWrap'
     /** 当前打开的编辑器。宿主重建块时会换掉 DOM，靠它按 seq 重挂（文本不丢）。 */
@@ -2492,6 +2504,7 @@ window.__ModuleLoader__.load({
 
     // --- 头部按钮 ---------------------------------------------------------------
 
+    // ══ 60-session · 会话工具：分叉 / 草稿 / safeOpenSession / 通知 / OpsButton ══
     // 0.3.0 分支双路径选择：0.2.0+ 官方 sessions.fork({atSeq}) 优先。
     function pickForkPath(sessionsSvc) {
       if (sessionsSvc && typeof sessionsSvc.fork === 'function') {
@@ -2738,6 +2751,8 @@ window.__ModuleLoader__.load({
     }
 
     /**
+
+    // ══ 70-revert · 回撤目标选择 + 恢复贴条（dock） ══
      * 一行是否可作为回撤目标：当前 surface 上、未被遮蔽的**真实用户输入**。
      *
      * 不能只判 visible：回撤落盘后最后一条可见节点是 marker 自己（system/message），
@@ -3229,6 +3244,8 @@ window.__ModuleLoader__.load({
         open ? React.createElement('div', { className: 'mopsRdList' }, dockRows.map(rowEl)) : null,
       )
     }
+
+    // ══ 80-inject · DOM 注入：用户消息动作行 / 可见性 / 扫描 ══
 
     // --- 侧栏行菜单注入（DOM 级，同 session-delete 模式） ------------------------
 
@@ -4061,6 +4078,7 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // ══ 85-sidebar · 侧栏菜单注入 ══
     function installSidebarOps() {
       if (window.__dshMessageOpsSidebarInstalled) return
       window.__dshMessageOpsSidebarInstalled = true
@@ -4422,6 +4440,7 @@ window.__ModuleLoader__.load({
       } catch (e) {}
     }
 
+    // ══ 90-apply · 插件装配（apply / 槽注册 / __test） ══
     function apply(ctx) {
       __sessionsSvc = ctx.get('sessions')
       __uiWorkspace = typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : null

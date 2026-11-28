@@ -1,0 +1,832 @@
+    // ══ 80-inject · DOM 注入：用户消息动作行 / 可见性 / 扫描 ══
+
+    // --- 侧栏行菜单注入（DOM 级，同 session-delete 模式） ------------------------
+
+    function findOpenSessionRow() {
+      var rows = document.querySelectorAll('[class*=sessionRow]')
+      for (var i = 0; i < rows.length; i++) {
+        if (String(rows[i].className || '').indexOf('menuOpen') >= 0) return rows[i]
+      }
+      return null
+    }
+
+    // --- 0.7.0 用户消息「回滚」按钮（DOM 注入，挂在官方动作行内）-------------------
+    // 官方用户消息的动作行 = .xzv4MW_actions（含 Copy，height28，位于消息下方 16px），
+    // 可见性由宿主 [data-actions-reveal] 控制。把按钮 append 进该行、与 Copy 同级同层，
+    // 可见性天然继承宿主动作行（不再自己玩 hover）。0.6.0 的 absolute 覆盖教训见 README「历史事故记录」#2。
+    function installUserRevertInjector() {
+      if (window.__MOPS_USER_REVERT_INSTALLED) return
+      window.__MOPS_USER_REVERT_INSTALLED = true
+      var rowsCache = { sid: null, rows: null, at: 0, running: false }
+      __peekRowsCache = () => rowsCache
+
+      var fetchRows = sidIn => {
+        // 0.9.7：统一按**裸 uuid** 作缓存键。调用方有的传 `session-xxx`（scan /
+        // /undo 的 rawSid）有的传裸 uuid（/redo 的 bareSessionId）—— 混用会让
+        // rowsCache.sid 在两个键之间来回横跳，每次都是缓存未命中（白白多发 GET）。
+        const sid = bareSessionId(sidIn)
+        if (rowsCache.sid === sid && rowsCache.rows && Date.now() - rowsCache.at < 8000) return Promise.resolve(rowsCache)
+        return fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sid))
+          .then(d => {
+            // 行表判据单点在 revertRowsOf（0.28.0 起以 sourceKind 为准，正则只兜旧载荷）。
+            const rows = revertRowsOf(d)
+            // 0.9.1：同时产出 node-key 查表索引（隐藏 transcript 用）
+            const idx = buildIndex(d)
+            // 0.25.0：把服务端 isRunning 一起缓存 —— 注入器是纯 DOM 闭包，拿不到
+            // useSessions，只能靠这里带出来的 running 给按钮做状态提示。
+            // 合成 turn 的宿主过程行（「Completed in 1s」）必须隐藏。0.28.x：这条
+            // 规则原先只挂在 dock 组件里 —— dock 卸载后旧合成 turn 又露出，且没有
+            // marker 时根本不隐藏。移到取数路径 = 每个会话首次取数就生效。
+            syncSyntheticTurnStyle((d && d.messages) || [])
+            rowsCache = { sid: sid, rows: rows, idx: idx, at: Date.now(), running: d && d.running === true }
+            return rowsCache
+          })
+          .catch(() => (rowsCache.sid === sid ? rowsCache : null))
+      }
+
+      // ═══ 0.9.1 宿主 node-key ↔ 日志 seq 的精确映射 ═══════════════════════════
+      // dsh transcript 刻意不折叠（surface.d.ts:51-63 "replacement copies stay
+      // model-only"），回滚只能在渲染层按 `data-chat-node-key` 精确查表（零启发式）。
+      // 背景长文与「40 字符前缀匹配」事故见 README「0.9.1 / 0.9.2 · 回滚「真的生效了」」。
+      var parseNodeKey = k => {
+        var m = /^(\d+):/.exec(k || '')
+        if (!m) return null
+        var digits = m[1].length
+        var kindLen = Number(m[1])
+        var start = digits + 1
+        if (!Number.isSafeInteger(kindLen) || kindLen <= 0 || k.length < start + kindLen) return null
+        return { kind: k.slice(start, start + kindLen), id: k.slice(start + kindLen) }
+      }
+
+      /**
+       * 从 /api/message-ops/messages 的响应构建全部查表。
+       * 两条铁律：① 索引只认唯一 id；② 缺数据一律返回 undefined（调用方保持可见）。
+       */
+      var buildIndex = payload => {
+        var list = (payload && payload.messages) || []
+        // 0.9.1：回合页脚/过程条不是消息，用 turn/end 的 seq 定位（边界常落在 turn 内部，
+        // 用 turn/start 会漏判该回合的页脚）
+        var turnEnd = (payload && payload.turnEndSeq) || null
+        var byMessageId = new Map()
+        var byTurnStep = new Map()
+        var byCallId = new Map()
+        var byTurn = new Map()
+        var shadowed = new Set() // 落在 replace 区间内 = 已被回滚（transcript 藏行判据）
+        var visibleTurns = new Set() // 含至少一条**未被遮蔽**消息的 turn 号（回合 chrome）
+        for (var i = 0; i < list.length; i++) {
+          var m = list[i]
+          if (!m || typeof m.seq !== 'number') continue
+          if (m.id != null) {
+            var k = String(m.id)
+            // restore 是「重放」语义 → 原件与副本可能同 id 并存。
+            // ⚠️ 0.26.0（审计 §4.1）：这里**只保留最新 seq 一个值**。
+            // 0.9.1 曾额外维护 `dupByMessageId`（收集同 id 的全部 seq）+ `seqOfNodeKey`
+            // 返回 `hit.all`，声称供「隐藏判据取任一 seq 越过 fence」用 —— 但 0.9.1 的
+            // `fences` 判据早已换成 `idx.shadowed`（见 applySurfaceVisibility），
+            // 生产里**没有任何读取方会读 `hit.all`**（grep `hit.all` = 0）。
+            // 测试（test/surface-visibility.test.js）当时测的是它自己手抄的副本，
+            // 于是「生产 0 读者 / 测试绿」= 假绿灯。0.26.0 删掉：索引只留被消费的字段。
+            byMessageId.set(k, m.seq) // 最新（当前 surface 上的那条）
+          }
+          if (m.type === 'assistant/message' && m.turn != null && m.step != null) {
+            byTurnStep.set(m.turn + ':' + m.step, m.seq)
+          }
+          if (m.type === 'tool/call' && m.id != null) byCallId.set(String(m.id), m.seq)
+          if (m.turn != null && !byTurn.has(String(m.turn))) byTurn.set(String(m.turn), m.seq)
+          // 0.9.6：藏行判据用 shadowed（replace 区间），**不用** m.visible（模型 surface）。
+          // visible 在 live 路径下对 tool/call 恒 false → 拿它当判据会把整页工具行全藏，
+          // 故这里连集合都不建（判据样本见 test/surface-visibility.test.js）。
+          if (m.shadowed === true) shadowed.add(m.seq)
+          else if (m.turn != null) visibleTurns.add(String(m.turn))
+        }
+        // turnEnd 优先：它对「该 turn 内一条消息都没有」的情况仍然有效
+        if (turnEnd) for (const k in turnEnd) if (Object.prototype.hasOwnProperty.call(turnEnd, k)) byTurn.set(k, turnEnd[k])
+        // ⚠️ 返回形状 = **被消费的字段全集**（多一个字段 = 多一份要维护却没人读的状态）：
+        //   byMessageId / byTurnStep / byCallId / byTurn → seqOfNodeKey 查表
+        //   shadowed                                    → applySurfaceVisibility 藏行判据
+        //   visibleTurns                                → 回合 chrome 的藏行判据
+        //   total                                       → ensureAssign 的 dataSig（变化重算）
+        return { byMessageId, byTurnStep, byCallId, byTurn, shadowed, visibleTurns, total: list.length }
+      }
+
+      /** node-key → `{ kind, seq[, turn] }`（**只返回查到的 seq**；同 id 只留最新，见 buildIndex）。 */
+      var seqOfNodeKey = (key, idx) => {
+        var parsed = parseNodeKey(key)
+        if (!parsed || !idx) return null
+        var id = parsed.id
+        switch (parsed.kind) {
+          case 'input-message': // user / steering / turn-trigger
+          case 'developer-message':
+          case 'trajectory-note': {
+            const hit = idx.byMessageId.get(id)
+            return hit === undefined ? null : { kind: parsed.kind, seq: hit }
+          }
+          case 'assistant-step': {
+            const hit = idx.byTurnStep.get(id)
+            return hit === undefined ? null : { kind: parsed.kind, seq: hit }
+          }
+          case 'tool-call': {
+            const hit = idx.byCallId.get(id)
+            return hit === undefined ? null : { kind: parsed.kind, seq: hit }
+          }
+          case 'turn-tail':
+          case 'turn-process':
+          case 'turn-error':
+          case 'turn-max-tokens':
+          case 'model-retry': {
+            const hit = idx.byTurn.get(id)
+            // 这类是**回合 chrome**，id 就是 turn 号 —— 判据要按「这个 turn 还有
+            // 没有可见消息」而不是按 seq，因为 turn/end 本身多半不在 surface 上。
+            return hit === undefined ? null : { kind: parsed.kind, seq: hit, turn: id }
+          }
+          default:
+            return null // compaction / command / workflow-run 等不参与
+        }
+      }
+
+      /**
+       * 把 transcript 行按模型 surface 可见性打上 hidden。
+       * 用 `hidden="until-found"`（与宿主 useSearchableHidden 同款）：Ctrl+F 仍能搜到，
+       * 且宿主的分页锚点选择器 `[data-chat-paging-anchor]:not(:empty):not([hidden])`
+       * 会自动跳过这些行，滚动恢复不受影响。
+       *
+       * ⚠️ `seq == null` ⇒ **移除 hidden**（保持可见）。把「查不到」当成「被遮蔽」
+       *   是唯一会误藏用户内容的路径。
+       */
+      var applySurfaceVisibility = (root, idx) => {
+        if (!idx) return { hidden: 0, unresolved: 0, shown: 0 }
+        // 0.9.7（P2-1）：root 既可传 document/元素（调用方自查），也可直接传
+        // 已经查好的行集合 —— ensureAssign 每次都要算 rows.length 当签名，
+        // 传集合避免同一次扫描里 querySelectorAll 跑两遍。
+        var rows =
+          root && typeof root.querySelectorAll === 'function'
+            ? root.querySelectorAll('[data-chat-node-key]')
+            : root || document.querySelectorAll('[data-chat-node-key]')
+        var hidden = 0,
+          unresolved = 0,
+          shown = 0
+        for (var i = 0; i < rows.length; i++) {
+          var row = rows[i]
+          // 0.9.6 藏行判据 = **replace 区间（shadowed）**；revertFences→visible→shadowed
+          // 演进史（含 4792/4793 全藏事故）见 README「历史事故记录」#4。
+          var hit = seqOfNodeKey(row.getAttribute('data-chat-node-key'), idx)
+          // 0.9.7（P2-1）幂等跳写：判据与执行时机**一字未改**，只在
+          // 「目标状态 ≠ 当前状态」时才碰属性 —— 省掉全表几百次无效写。
+          if (hit === null) {
+            unresolved++
+            if (row.hasAttribute('hidden')) row.removeAttribute('hidden')
+            continue
+          }
+          var shouldHide
+          if (hit.turn !== undefined) {
+            // 回合 chrome：本 turn 还有未被遮蔽的消息就露出
+            shouldHide = !idx.visibleTurns.has(String(hit.turn))
+          } else {
+            // 消息/工具类：**是否落在 replace 区间内**（= 被回滚掉了）。
+            // ⚠️ 不能用 visible（模型 surface）——live 路径下 tool/call 恒不在 surface，
+            //    会把整页工具行全藏（实测 157 行藏 152 行）。
+            shouldHide = idx.shadowed.has(hit.seq)
+          }
+          if (shouldHide) {
+            hidden++
+            if (row.getAttribute('hidden') !== 'until-found') row.setAttribute('hidden', 'until-found')
+          } else {
+            shown++
+            if (row.hasAttribute('hidden')) row.removeAttribute('hidden')
+          }
+        }
+        return { hidden, unresolved, shown }
+      }
+
+      // 用户消息锚点：优先官方 `HOST_CLS.userRow`（含 `HOST_CLS.actions` 动作行），
+      // 回退稳定属性 `data-chat-flow-kind="user"`（二者都在顶部 HOST_CLS 单点定义）。
+      // 锚点 = 每条用户消息自己的容器（一个块只算一次）：
+      // 从官方动作行反查最近的消息容器，最贴近"一条消息"的粒度。
+      var userAnchors = () => {
+        const out = []
+        const seen = new Set()
+        const add = el => {
+          if (el && !seen.has(el)) {
+            seen.add(el)
+            out.push(el)
+          }
+        }
+        const rows = Array.from(document.querySelectorAll('[class*="' + HOST_CLS.actions + '"]'))
+        for (const r of rows) {
+          const block =
+            r.closest('[data-chat-flow-kind="user"]') ||
+            r.closest('[class*="_userRow"], [class*="_userStack"], [class*="_bubble"]') ||
+            r.parentElement
+          // 0.9.0：只按**稳定属性** + hash-immune 类名后缀判定，不再匹配 CSS-module
+          // 生成的前缀（`Sixlwa_*`）。dsh 0.2.0-rc.2 的哈希已变为 `EvIC1a_flowItem`，
+          // 旧前缀正则把所有块都滤掉 → anchors 为空 → 按钮拿不到 seq → 点击必失败。
+          //
+          // ⚠️ 不要把 `_flowItem` 当兜底：那是**通用**流块，官方把 branch 按钮��放在
+          // `data-chat-flow-kind="turn-tail"` 的 _flowItem 里（实测会把 turn-tail 当成
+          // 用户消息，给它挂上回滚按钮）。只用 user 属性 + user 类名后缀。
+          if (block) {
+            const flow = block.getAttribute('data-chat-flow-kind')
+            const isUser = flow === 'user' || /_userRow|_userStack|_bubble/.test(block.className || '')
+            if (isUser) add(block)
+          }
+        }
+        // 回退：属性锚点
+        for (const k of document.querySelectorAll('[data-chat-flow-kind="user"]')) add(k)
+        return out
+      }
+      // 0.9.0：把配对结果反映到按钮可用性上。
+      // 配不上（data-mops-unmatched）→ 禁用 + 说明原因，绝不留装饰按钮。
+      var syncEnabled = (block, btn) => {
+        if (!btn) return
+        // 0.18.0/0.20.0：两种按钮各有自己的提示文案（编辑按钮不能写 revert 的 hint）
+        // 0.21.0：回滚按钮统一用「带隐私提示」的 title —— syncEnabled 会在
+        // 注入后重设 title，若这里仍用 slot.revert 会覆盖掉 ensureBtn 里的隐私提示。
+        const isEdit = btn.classList.contains('mopsUserEdit')
+        const hintKey = isEdit ? 'slot.editHint' : 'slot.revertPrivacyHint'
+        const ok = block.getAttribute('data-mops-seq')
+        if (ok) {
+          // 🔴 0.26.0 红线：**铅笔任何时候都可点**。
+          //
+          // 打开浮层是纯读（GET /text），不需要 idle；真正会被服务端 409 拦住的是
+          // 「撤销并发送」，那一层已经由浮层里的发送按钮 disabled + edit.running 拦住。
+          // 所以这里绝不允许出于「会话运行中」把入口 disabled —— 那正是用户投诉
+          // 「运行时铅笔根本无法点击」的形态。
+          //
+          // 0.24~0.25 里这条路径本来就只改 title/attr、没动 disabled（已用真实浏览器
+          // 138 点采样 + 原生鼠标点击验证过：运行中 disabled=false、可点开）。
+          // 保留 running 字样是**告知**，不是禁用；视觉上只做轻微淡化，不再用
+          // 0.5 那样容易被读成「禁用」的透明度。
+          btn.disabled = false
+          const running = rowsCache.running === true
+          if (isEdit) {
+            btn.title = running ? __t('edit.running') : __t(hintKey)
+            // running 是「可点但发送要等」的信号：写进 aria 与 data-*，样式只做
+            // 非常轻的提示（0.82 仍清晰可辨，不像 disabled 的 0.4/0.5）
+            if (running) {
+              btn.setAttribute('data-mops-running', '1')
+              btn.setAttribute('aria-label', __t('edit.running'))
+            } else {
+              btn.removeAttribute('data-mops-running')
+              btn.setAttribute('aria-label', __t('slot.edit'))
+            }
+          } else {
+            btn.title = __t(hintKey)
+            btn.removeAttribute('data-mops-running')
+          }
+          btn.removeAttribute('data-mops-unmatched')
+        } else {
+          btn.disabled = true
+          btn.title = __t(isEdit ? 'slot.editUnmatched' : 'slot.revertUnmatched')
+          btn.setAttribute('data-mops-unmatched', '1')
+        }
+      }
+      /** 块内全部插件按钮一起同步（回滚 / 编辑 / 分叉同一动作行）。 */
+      var syncBlockButtons = block => {
+        if (!block || !block.querySelectorAll) return
+        for (const b of block.querySelectorAll('.mopsUserRevert, .mopsUserEdit')) syncEnabled(block, b)
+      }
+      var assignSeqs = (sid, cache, anchors) => {
+        const idx = cache && cache.idx
+        if (!idx) return
+        // 0.9.1：node-key 查表，替代旧的 40 字符前缀包含匹配（实测 4 条错 2 条）
+        for (const b of anchors || userAnchors()) {
+          b.removeAttribute('data-mops-seq')
+          b.removeAttribute('data-mops-unmatched')
+          const hit = seqOfNodeKey(b.getAttribute('data-chat-node-key'), idx)
+          const seq = hit === null ? null : hit.seq
+          if (seq === null || seq === undefined) {
+            b.setAttribute('data-mops-unmatched', '1')
+            syncBlockButtons(b)
+            continue
+          }
+          b.setAttribute('data-mops-seq', String(seq))
+          syncBlockButtons(b)
+        }
+      }
+      // 按钮可用性在 assignSeqs 内部**同步**更新（与打标同一次循环）——
+      // 之前放在 fetch 回调里做事后全局扫描，会与 DOM 注入/重排竞态，导致
+      // 块已打上 seq 而按钮仍是禁用态（实测：block seq=[8,54]，按钮 disabled=true）。
+      // 按钮可用性与 transcript 隐藏都在这里统一落地（同一批数据，避免竞态）
+      //
+      // 0.9.7（P2-1）三签名门控。scan **无条件**调 ensureAssign 是故意的
+      // （早先做成「只在没打标时刷」→ 界面停在旧状态），所以门控只放在
+      // assignSeqs 的全量 DOM 改写上，三者全等才跳过：
+      //   dataSig   —— idx.total / shadowed.size / visibleTurns.size（数据变了必须重算）
+      //   domSig    —— transcript 行数（行集合变了必须重算）
+      //   anchorSig —— 每个 user 块的 node-key + 打标状态（宿主重建块 / CHANGED
+      //               摘牌后 node-key 相同但打标为空，靠这里发现）
+      // 🔴 applySurfaceVisibility 仍然**无条件**执行，藏行判据与时机一字未改。
+      var assignSig = null
+      var anchorSigOf = anchors => {
+        let s = ''
+        for (let i = 0; i < anchors.length; i++) {
+          const b = anchors[i]
+          s +=
+            (b.getAttribute('data-chat-node-key') || '') +
+            '=' +
+            (b.getAttribute('data-mops-seq') || (b.hasAttribute('data-mops-unmatched') ? '?' : '-')) +
+            ','
+        }
+        return s
+      }
+      var sigOf = (sid, dataSig, rowsLen, anchors) => bareSessionId(sid) + '|' + dataSig + '|' + rowsLen + '|' + anchorSigOf(anchors)
+      var ensureAssign = sid =>
+        fetchRows(sid).then(cache => {
+          if (!cache || !cache.idx) return cache
+          const idx = cache.idx
+          const rows = document.querySelectorAll('[data-chat-node-key]')
+          const dataSig = idx.total + '/' + idx.shadowed.size + '/' + idx.visibleTurns.size
+          const anchors = userAnchors()
+          const before = sigOf(sid, dataSig, rows.length, anchors)
+          if (before !== assignSig) {
+            assignSeqs(sid, cache, anchors)
+            // 存**改写之后**的真实签名：下一次直接相等就跳过，不用跑两轮才收敛
+            assignSig = sigOf(sid, dataSig, rows.length, anchors)
+          }
+          applySurfaceVisibility(rows, idx)
+          return cache
+        })
+      // 0.7.0：点击时先**同步完成**配对（打标是异步 fetch 的结果，
+      // 早先点在未打标的按钮上会静默失败 = 用户反馈的"点了没用"）。
+      var runUserRevert = (btn, block) => {
+        const rawSid = __currentSessionId
+        if (!rawSid) return
+        btn.disabled = true
+        // 0.25.0（手感）：ensureAssign 内部第一件事就是 fetchRows，并把同一个
+        // cache 返回出来 —— 旧实现在它后面再 fetchRows(rawSid) 一次是纯重复
+        // （命中 8s 缓存只是空转，未命中时平白多打一次 GET /messages）。
+        // 复用返回值即可；只有 ensureAssign 彻底拿不到数据（网络失败 → null）
+        // 时才补一次，避免「一次抖动就让这次点击变成点了没用」。
+        Promise.resolve()
+          .then(() => ensureAssign(rawSid))
+          .then(cache => cache || fetchRows(rawSid))
+          .then(cache => {
+            const rows = cache && cache.rows
+            // 0.9.1：seq 来自 node-key 精确查表，**不再**做文本前缀匹配验证
+            // （旧的前缀包含匹配实测 4 条错 2 条 —— "继续" 命中 "继续，…"）。
+            const seq = Number(block.getAttribute('data-mops-seq'))
+            const row = rows && rows.find(r => r.seq === seq)
+            if (!row) {
+              ensureAssign(rawSid)
+              notifyDone(__t('errorPrefix') + __t('slot.revertUnmatched'), 'error')
+              return
+            }
+            btn.disabled = true
+            Promise.resolve()
+              .then(() =>
+                fetch('/api/message-ops/revert', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ sessionId: rawSid, seq: row.seq }),
+                }),
+              )
+              .then(async res => {
+                const r = await readOpsJson(res)
+                if (!r.ok) throw opsError(r.status, r.data)
+                // 0.23.0（深挖）：先回填再报成功，回填失败要让用户知道。
+                // 旧实现先 notifyDone(done.revert) 再 refillComposer 且丢弃返回值 →
+                // 用户看到「已回滚」却拿到空输入框（0.14.0 踩过的同一类静默失败）。
+                // 0.17.0（冲突 C2）：按钮路径原先漏了「立刻标遮蔽」，
+                // 导致刷新窗口内重复点击会拿已遮蔽的 seq 去 POST → 409。
+                markRowsShadowedFrom(row.seq)
+                // 收尾单点在 afterWrite（emitChanged / safeOpenSession / 重算隐藏）。
+                // 0.23.0：回填失败要让用户知道（旧实现报「已回滚」却给出空输入框）。
+                const filled = refillComposer(rawSid, row.seq)
+                afterWrite(rawSid, filled ? __t('done.revert') : __t('done.revertNoRefill'), filled ? undefined : 'warn')
+              })
+              .catch(reason => {
+                notifyDone(errText(reason, __t('errorPrefix')), 'error')
+              })
+              .finally(() => {
+                btn.disabled = false
+              })
+          })
+      }
+      /**
+       * 0.20.0 铅笔编辑按钮：与回滚**同一动作行**，插在回滚与分叉之间。
+       *
+       * 语义 = 在这条消息行里就地展开编辑区（0.28.0 起，不再是浮动层）；
+       * **点「撤销并发送」那一刻**才回撤并重发。点按钮本身零写操作。
+       *
+       * 与 0.19.0 删掉的行内编辑的区别：那版只是把原文**回填 composer**
+       * （`refillComposer`），跟回滚回填是同一件事，所以被判为重复入口而删除。
+       * 这一版是独立编辑框 + 延迟回撤，是用户明确要求的产品行为。
+       *
+       * 图标取官方 `edit-outline` 几何（16 viewBox，填充几何 —— 与分叉图标同族写法）。
+       */
+      /**
+       * 取得（必要时创建）本条消息的**插件动作行**，返回 `{ host, created }`。
+       *
+       * 审计 §3.2：`ensureBtn` / `ensureEditBtn` 原先是两段**逐字相同**的
+       * 「查宿主动作行 → 查不到就建一个 `mopsUserActionsRow`」。
+       * 合并成一个函数不是为了省 4 行，而是为了消灭一个真实风险：
+       * 若宿主将来只提供 `TS9iAW_actions`、不再有 `xzv4MW_actions`，两个工厂会
+       * **各自**建一行 → 同一条消息下出现**两个**插件动作行（回滚/铅笔分两排），
+       * 这正是 0.16.0「撑裂行高」事故的同一类形态。
+       *
+       * 现在只有这一处会建行：先到先得，后来的复用同一个 host。
+       */
+      var ensureActionsHost = block => {
+        // ① 宿主动作行（可见性跟随 hover 显隐，首选）
+        let host = block.querySelector('[class*="' + HOST_CLS.actions + '"]')
+        if (host) return { host: host, created: false }
+        // ② **我们上一轮建的兜底行**：必须一起查，否则第二个工厂查不到就再建一行
+        //    （原实现正是这样：`ensureBtn` 建了一行、`ensureEditBtn` 又建一行 →
+        //     同一条消息两排插件按钮，0.16.0「撑裂行高」事故的同一形态）。
+        host = block.querySelector('[class*="mopsUserActionsRow"]')
+        if (host) return { host: host, created: false }
+        host = document.createElement('div')
+        host.className = 'mopsUserActionsRow'
+        block.appendChild(host)
+        return { host: host, created: true }
+      }
+
+      var ensureEditBtn = block => {
+        const { host } = ensureActionsHost(block)
+        const existing = host.querySelector('.mopsUserEdit')
+        if (existing) return existing
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = 'mopsUserEdit'
+        btn.title = __t('slot.editHint')
+        btn.setAttribute('aria-label', __t('slot.edit'))
+        // 铅笔：官方 edit-outline 的几何（与分支图标同为 fill 几何，不用 stroke）
+        btn.innerHTML =
+          '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="none">' +
+          '<path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M11.9 1.4a1.6 1.6 0 0 1 2.3 0l.4.4a1.6 1.6 0 0 1 0 2.3l-1 1-2.7-2.7 1-1ZM9.8 3.5l2.7 2.7-6.9 6.9a1 1 0 0 1-.4.2l-2.6.7a.5.5 0 0 1-.6-.6l.7-2.6a1 1 0 0 1 .2-.4l6.9-6.9Z"/>' +
+          '</svg>'
+        btn.addEventListener('click', e => {
+          e.preventDefault()
+          e.stopPropagation()
+          if (btn.disabled) return
+          runUserEdit(btn, block)
+        })
+        host.appendChild(btn)
+        syncEnabled(block, btn)
+        return btn
+      }
+
+      /**
+       * 0.20.0 行内编辑入口：解析 seq → 在消息行里就地展开编辑区（0.28.0 起不再用浮层）。
+       *
+       * 这一步**纯读**：`ensureAssign` / `fetchRows` 只读 `/api/message-ops/messages`，
+       * 不发任何写请求、不改草稿。真正的写操作全在 `sendEditAndRevert` 里，
+       * 由用户在编辑框里点「发送并回撤」才触发。
+       */
+      var runUserEdit = (btn, block) => {
+        const sid = __currentSessionId
+        if (!sid) return
+        btn.disabled = true
+        Promise.resolve()
+          .then(() => ensureAssign(sid))
+          .then(() => fetchRows(sid))
+          .then(cache => {
+            const rows = cache && cache.rows
+            const seq = Number(block.getAttribute('data-mops-seq'))
+            const row = rows && rows.find(r => r.seq === seq)
+            if (!row) {
+              notifyDone(__t('errorPrefix') + __t('slot.editUnmatched'), 'error')
+              return
+            }
+            if (!Number.isSafeInteger(seq) || seq < 0) {
+              notifyDone(__t('slot.editUnmatched'), 'warn')
+              return
+            }
+            // 0.28.0：就地编辑 —— 不再派发事件/浮层，直接在这条消息行里挂编辑器。
+            // row.fullText 是 /messages 给出的全文（user 行本就是 messageTextFull），
+            // 不用 snippet、也不用再打一次 /text。
+            openInlineEdit(btn, block, row, sid)
+          })
+          .catch(reason => {
+            notifyDone(errText(reason, __t('errorPrefix')), 'error')
+          })
+          .finally(() => {
+            // 0.26.0：收尾交给 syncEnabled 而不是无条件 disabled=false ——
+            // 配对失败的块必须保持 disabled（抛 true 会让装饰按钮可点且点了报错）。
+            syncEnabled(block, btn)
+          })
+      }
+
+      // 三个按钮的顺序由 DOM 顺序决定：回滚在前（破坏性更高），编辑居中，分叉最后（非破坏）。
+      var ensureBtn = block => {
+        // 官方动作行（含 Copy）：把按钮放到这一行里，与 Copy 同级
+        const { host } = ensureActionsHost(block)
+        let btn = host.querySelector('.mopsUserRevert')
+        if (btn) return btn
+        btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = 'mopsUserRevert'
+        // 0.21.0：行内回滚按钮不经过面板确认框，隐私告知必须挂在这里（hover 可见）
+        btn.title = __t('slot.revertPrivacyHint')
+        btn.setAttribute('aria-label', __t('slot.revert'))
+        btn.innerHTML =
+          '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9" stroke="currentColor" stroke-width="1.2"/><path d="M2.2 2.8v3h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        btn.addEventListener('click', e => {
+          e.preventDefault()
+          e.stopPropagation()
+          if (btn.disabled) return
+          runUserRevert(btn, block)
+        })
+        host.appendChild(btn)
+        // 0.9.7（P2-1）：新按钮按块的**当前**打标状态立刻同步一次。
+        // 门控之后 assignSeqs 可能被跳过（签名未变），靠这里保证「宿主重建了
+        // 动作行 → 按钮重新挂上」这种情况仍然是 disabled/title 正确的。
+        syncEnabled(block, btn)
+        return btn
+      }
+
+      var ensureUserActions = block => {
+        // 0.20.0：铅笔回归，但语义变了 —— 独立编辑框 + 点「发送并回撤」才写，
+        // 不再是 0.18.0 那种「只回填 composer」的伪编辑。
+        // 0.23.0：行内 fork 按钮已删 —— dsh 官方在 AI 回合尾部已有
+        // sessions.fork（conversation.chat.assistant-actions / TurnTailNodeView）。
+        // 分叉能力统一由官方按钮 + 面板 branch（同样走官方 sessions.fork）承担。
+        ensureBtn(block)
+        ensureEditBtn(block)
+      }
+      // 0.9.7（P0-2 读合并）/ 0.25.0（手感）：写操作后的兜底刷新 = **一次**真网络请求。
+      //
+      // 历史：写操作后曾排 150/700/1600ms 三连调用，指望「DOM 重建在不同时刻完成，
+      // 多打几档总能补上」。而本函数自身有防抖（窗口内重复调用只留最后一次），
+      // 三连实际只跑一发 —— 但落点固定在 1500ms 后，用户点完回撤要**白等 1.6 秒**
+      // 才看到灰。0.25.0 改成：调用方写后**立即**调一次（本函数立刻按防抖排程），
+      // 防抖窗口 1500ms → **300ms**（尾随），既够宿主完成 openSession 的 DOM 重挂，
+      // 又不让用户干等。
+      // 🔴 红线：这一档是「视图重建后重算隐藏」的兜底，绝不能砍成 0 —— 300ms 是
+      // 「一帧/两帧 + 一次重挂预算」，宁可多 300ms 也不许没有。
+      // 调用当下立刻 rowsCache.at = 0 —— 紧随其后的 scan 因此能用
+      // 共享窗口里的新鲜载荷先把隐藏刷对，不必等兜底那一发。
+      var refreshTimer = null
+      var refreshDeadline = 0
+      __refreshSurface = sid => {
+        const id = sid || __currentSessionId
+        if (!id) return
+        if (rowsCache) rowsCache.at = 0 // 强制重取权威数据
+        const now = Date.now()
+        if (!refreshTimer) refreshDeadline = now + 300
+        clearTimeout(refreshTimer)
+        refreshTimer = setTimeout(
+          () => {
+            refreshTimer = null
+            try {
+              // 会话已切走就别把旧会话的 idx 刷到新会话的 DOM 上
+              if (bareSessionId(__currentSessionId) !== bareSessionId(id)) return
+              invalidateMessagesMemo() // 兜底档必须是真网络，不许吃缓存
+              if (rowsCache) rowsCache.at = 0
+              fetchRows(id)
+                .then(cache => {
+                  if (cache && cache.idx) applySurfaceVisibility(document, cache.idx)
+                })
+                .catch(() => {})
+            } catch {
+              /* noop */
+            }
+          },
+          Math.max(0, refreshDeadline - now),
+        )
+      }
+      var scan = () => {
+        try {
+          const sid = __currentSessionId
+          if (!sid) return
+          const blocks = userAnchors()
+          for (const b of blocks) {
+            ensureUserActions(b)
+            // 0.25.0：running 变了要立刻同步按钮 title（否则要等 8s 缓存过期）。
+            // 用缓存值，零额外请求。
+            syncBlockButtons(b)
+          }
+          // 0.28.0：宿主重建消息块后把就地编辑区挂回去（文本随元素保留）。
+          rehydrateInlineEdit()
+          // 0.9.1：**始终**刷新（原先只在按钮未打标时刷）——
+          // 打标后 transcript 再变化（openSession 重建 / 分页 / restore 重放）
+          // 就再也不会重算隐藏，导致「界面停在旧状态，必须重载页面才对」。
+          ensureAssign(sid)
+        } catch {
+          /* 注入失败不影响会话 */
+        }
+      }
+      // 触发：hover / 滚动 / DOM 变化 / 变更事件
+      document.addEventListener(
+        'mouseover',
+        e => {
+          try {
+            if (!e || !e.target || !e.target.closest) return
+            if (!__currentSessionId) return
+            // hash 单点：HOST_CLS.userRow 不硬编码在选择器里（见顶部常量块）。
+            // 稳定属性 `data-chat-flow-kind="user"` 在前 —— 宿主换 hash 也不会失配。
+            const block = e.target.closest('[class*="' + HOST_CLS.userRow + '"], [data-chat-flow-kind="user"]')
+            if (!block) return
+            ensureUserActions(block)
+            if (!block.hasAttribute('data-mops-seq')) ensureAssign(__currentSessionId)
+          } catch {
+            /* noop */
+          }
+        },
+        { passive: true },
+      )
+      // 0.25.0（手感）：滚动走 rAF 合并。
+      //
+      // 改前：`scroll` 上一次事件跑一次 `scan()`，而 scan 每次要做 **3 次全文档
+      // querySelectorAll**（userAnchors / data-chat-node-key / 块内动作行）。
+      // 滚动是每帧多次派发的高频事件 —— 长会话里肉眼可见地发涩。
+      // 改后：一帧内不管派发多少次，只跑一次 scan（rAF 合并，天然对齐宿主渲染节奏）。
+      // 不改成 MO 的 scheduleScan()（200ms 尾随）：那是为「宿主重建块」服务的防抖，
+      // 拿它接滚动会让藏行/打标慢半拍，手感更差。
+      var rafPending = false
+      var onScroll = () => {
+        if (rafPending) return
+        rafPending = true
+        var run = () => {
+          rafPending = false
+          scan()
+        }
+        // 老宿主/测试环境没有 rAF 时退回宏任务，语义仍是「合并到下一拍」
+        try {
+          if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(run)
+          else setTimeout(run, 16)
+        } catch {
+          rafPending = false
+          scan()
+        }
+      }
+      window.addEventListener('scroll', onScroll, { passive: true })
+      try {
+        // 0.9.7（P1-2）回调过滤 + maxWait。
+        // ① 过滤：整个 document.body 的 childList 海量 mutation（流式文本、
+        //    chunk 重排）里，绝大多数与「打标 / 藏行」无关。只认本插件真正
+        //    关心的四类节点。🔴 判据宁可**漏判放行**（多扫一次 ~0.4ms）也不可
+        //    误杀 —— 漏了就是「遮蔽行不更新」。新增子树可能是祖先容器，
+        //    matches() 与 querySelector() 两者都试；过滤自身抛错一律放行。
+        // ② 防抖 trailing 200ms + maxWait 1000ms：纯 trailing 在连续 mutation
+        //    下会**无限推迟**，流式输出时新挂载的遮蔽行会长时间保持可见 ——
+        //    这是正确性问题，不只是性能。
+        // ③ attributeFilter 只盯 data-chat-node-key：本插件不写该属性（写的是
+        //    data-mops-seq / hidden），所以不会被自己触发成环。
+        // ④ `data-chat-flow-kind` / `class*` 只认 **added/removed 节点**（attributeFilter
+        //    不含 className 与 flow-kind，见下方 observe 选项）；hash 单点见 HOST_CLS。
+        var MO_SEL =
+          '[data-chat-node-key],[data-chat-flow-kind="user"],[class*="' + HOST_CLS.actions + '"],[class*="_userRow"],[data-turn-tail]'
+        var scanPendingSince = 0
+        var scheduleScan = () => {
+          var now = Date.now()
+          if (!scan._t) {
+            scanPendingSince = now
+          } else if (now - scanPendingSince >= 1000) {
+            clearTimeout(scan._t)
+            scan._t = null
+            scanPendingSince = 0
+            scan()
+            return
+          }
+          clearTimeout(scan._t)
+          scan._t = setTimeout(() => {
+            scan._t = null
+            scanPendingSince = 0
+            scan()
+          }, 200)
+        }
+        var mo = new MutationObserver(records => {
+          try {
+            for (var i = 0; i < records.length; i++) {
+              var rec = records[i]
+              if (rec.type === 'attributes') {
+                var tgt = rec.target
+                if (tgt && tgt.nodeType === 1 && typeof tgt.matches === 'function' && tgt.matches(MO_SEL)) {
+                  scheduleScan()
+                  return
+                }
+                continue
+              }
+              var added = rec.addedNodes
+              for (var j = 0; j < added.length; j++) {
+                var n = added[j]
+                if (!n || n.nodeType !== 1) continue
+                if (
+                  (typeof n.matches === 'function' && n.matches(MO_SEL)) ||
+                  (typeof n.querySelector === 'function' && n.querySelector(MO_SEL))
+                ) {
+                  scheduleScan()
+                  return
+                }
+              }
+            }
+          } catch {
+            scheduleScan()
+          }
+        })
+        mo.observe(document.body, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['data-chat-node-key'],
+        })
+      } catch {
+        /* noop */
+      }
+      window.addEventListener(CHANGED_EVENT, () => {
+        try {
+          document.querySelectorAll('[data-mops-seq]').forEach(b => b.removeAttribute('data-mops-seq'))
+        } catch {
+          /* noop */
+        }
+      })
+      // 样式：与官方 action 按钮同款（28px、ghost），可见性继承宿主动作行
+      try {
+        if (!document.getElementById('dsh-message-ops-user-revert-style')) {
+          const tag = document.createElement('style')
+          tag.id = 'dsh-message-ops-user-revert-style'
+          tag.textContent = [
+            // 不再用 absolute + :hover：按钮作为宿主动作行的子元素，
+            // 由宿主 [data-actions-reveal] 统一控制显隐（触屏也跟着宿主走）。
+            // 0.16.0 视觉对齐 opencode（sst/opencode @82229fb7 实测规格）：
+            //   · 图标 14px / 描边 1.2（opencode IconButton size="small"）
+            //   · 颜色 #808080（--v2-icon-icon-muted，映射到 DSH 的 label-tertiary）
+            //   · 圆角 4px（opencode）而非宿主默认 6px —— 按钮本身是我们注入的，
+            //     radius 可自由设置；只有 28px 尺寸受宿主动作行高度物理约束
+            //     （宿主 .xzv4MW_actions 已定 height:28px，改小会撑裂行高）。
+            //   · 无淡入动画（opencode 源码注释明写 "Hover actions show and hide
+            //     at once, without a fade"）—— 显隐完全交给宿主 [data-actions-reveal]。
+            '.mopsUserRevert,.mopsUserEdit{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:none;border-radius:4px;background:transparent;color:var(--dsw-alias-label-tertiary,#808080);cursor:pointer;padding:0;flex:none}',
+            '.mopsUserRevert svg,.mopsUserEdit svg{width:14px;height:14px;display:block}',
+            '.mopsUserRevert:hover,.mopsUserEdit:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12));color:var(--dsw-alias-label-secondary,#6b6b70)}',
+            '.mopsUserRevert:disabled,.mopsUserEdit:disabled{opacity:.4;cursor:default;background:transparent}',
+            '.mopsUserEdit[data-mops-running="1"]{opacity:.82}',
+            '.mopsUserEdit[data-mops-running="1"]:hover{opacity:1}',
+            '.mopsUserRevert:focus-visible,.mopsUserEdit:focus-visible{outline:2px solid var(--dsw-alias-border-l2,#b8b8b8);outline-offset:1px}',
+            // 0.18.0：用户反馈「点时间图标也会回撤」——根因不是绑定错误，而是
+            // 我们的按钮被 appendChild 到宿主 .actions 行末尾，而该行在
+            // data-clock="start"（用户消息）时第一个子元素就是**时间文本**：
+            //   [时间文本 padding-right:12px] 8px [复制] 8px [回滚][编辑][分叉]
+            // 触屏上 28px 按钮的命中区紧贴时间文本，点时间很容易滑到回滚上。
+            // 修：给插件按钮组加一道**视觉与命中分隔**（左侧细线 + 额外间距），
+            // 让"消息元信息（时间/复制）"和"破坏性操作"在视觉上分成两组。
+            '.mopsUserRevert:first-of-type{margin-left:10px;position:relative}',
+            '.mopsUserRevert:first-of-type::before{content:"";position:absolute;left:-9px;top:50%;transform:translateY(-50%);width:1px;height:14px;background:var(--dsw-alias-border-l1,rgba(128,128,128,.28));pointer-events:none}',
+            '.mopsUserActionsRow{height:28px;display:flex;align-items:center;gap:8px;margin-left:-6px}',
+            '@media (hover:none){.mopsUserActionsRow{opacity:1}}',
+          ].join('')
+          document.head.appendChild(tag)
+        }
+      } catch {
+        /* style 注入失败不影响功能 */
+      }
+    }
+
+    function ensureSidebarOpsItem() {
+      var menu = document.querySelector('[role=menu]')
+      if (!menu) return
+      if (menu.querySelector('[data-dsh-message-ops]')) return
+      var row = findOpenSessionRow()
+      if (!row) return
+      var item = document.createElement('button')
+      item.type = 'button'
+      item.setAttribute('role', 'menuitem')
+      item.setAttribute('data-dsh-message-ops', '1')
+      item.style.cssText = [
+        'display:flex',
+        'align-items:center',
+        'gap:8px',
+        'width:100%',
+        'padding:6px 12px',
+        'border:none',
+        'background:transparent',
+        'color:var(--dsw-alias-label-primary,inherit)',
+        'font:inherit',
+        'font-size:13px',
+        'line-height:20px',
+        'text-align:left',
+        'border-radius:6px',
+        'cursor:pointer',
+      ].join(';')
+      item.innerHTML = branchIconMarkup(16) + '<span></span>'
+      item.querySelector('span').textContent = __t('menu.ops')
+      item.addEventListener('mouseenter', function () {
+        item.style.background = 'var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14))'
+      })
+      item.addEventListener('mouseleave', function () {
+        item.style.background = 'transparent'
+      })
+      item.addEventListener('click', function () {
+        var titleEl = row.querySelector('[class*=title]')
+        var title = titleEl ? String(titleEl.innerText || '').trim() : ''
+        if (!title) return
+        // 0.5.2（P1）：必须带 sessionId——否则对话框加载 effect 早退，永久卡「正在读取…」
+        var sid = ''
+        var rk = row.getAttribute && row.getAttribute('data-row-key')
+        if (rk && rk.indexOf('session:') === 0) sid = rk.slice(8)
+        window.dispatchEvent(new CustomEvent(EVENT, { detail: { title: title, sessionId: sid || undefined } }))
+      })
+      var sep = document.createElement('div')
+      sep.style.cssText = 'height:1px;margin:4px 8px;background:var(--dsw-alias-border-l1,rgba(128,128,128,.2))'
+      menu.appendChild(sep)
+      menu.appendChild(item)
+    }
+
+    function refreshSidebarOpsLabel() {
+      const items = document.querySelectorAll('[data-dsh-message-ops]')
+      for (let i = 0; i < items.length; i++) {
+        const span = items[i].querySelector('span')
+        if (span) span.textContent = __t('menu.ops')
+      }
+    }

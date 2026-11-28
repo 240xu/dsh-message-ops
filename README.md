@@ -1682,3 +1682,42 @@ dock 卸载/页面刷新后旧合成 turn 复活；现挂到取数路径（`fetc
 
 验证：**477 tests / 473 pass / 4 skip / 0 fail**；真机（预览 DSH + CDP）：
 折叠预览为消息内容、展开 1 行、Restore 后副本出现在末尾、`/undo` 正常回填。
+
+### 0.29.0 · 客户端模块化（4500 行单文件 → 11 个闭包片段）
+
+用户原话：「现在这屎山堆得太厉害了，可以重写」。0.28.0 删掉了浮层、0.28.1 修完了
+回撤/恢复语义，这一版动结构。
+
+**为什么不是打包器**：宿主 client-modules 只加载**一个**模块文件
+（`window.__ModuleLoader__.load({ id, factory })`），没有多文件入口。用 esbuild 要把
+`require('react')` 这类宿主注入的 require 保持为外部依赖，产物还得手工包回 factory ——
+为了「看起来现代」引入一个构建链，收益不抵风险。采用**闭包片段拼接**：
+
+```
+src/client/
+  00-core.js        常量 / 小工具 / 消息读缓存
+  10-i18n.js        zh / en 字典
+  20-host-state.js  locale / sessions / inputActions / __t / 面板样式
+  30-panel.js       操作面板（1279 行，最大一块）
+  40-edit.js        编辑并重发的官方发送面 + 编排
+  50-inline-edit.js 就地编辑
+  60-session.js     分叉 / 草稿 / safeOpenSession / 通知
+  70-revert.js      回撤目标 + 恢复贴条
+  80-inject.js      DOM 注入 / 可见性 / 扫描
+  85-sidebar.js     侧栏菜单注入
+  90-apply.js       装配 + __test
+```
+
+- 片段是**同一个 factory 闭包里的顺序代码**（无 import/export，共享作用域），
+  按文件名排序拼进 `src/client.js`；
+- `npm run build:client` 重建，`prepack` 自动执行，tarball 里同时带生成物与片段；
+- `test/client-build-sync.test.js` 锁「生成物 == 片段」，直接改生成物会立刻失败。
+
+**同轮收尾**：
+- 服务端恢复说明的停用文案抽成 `restoreDiscardText`，live 与磁盘路径共用（原先各写一份）；
+- `docs/DECISIONS.md` 新增 D-7（恢复贴条按轮累计、面板不造第二个恢复入口）与
+  D-8（marker / 恢复说明保持中文纯文本进模型上下文）。
+
+验证：**479 tests / 475 pass / 4 skip / 0 fail**；真机（预览 DSH + CDP）：
+拆分后客户端正常加载，5 个铅笔 / 5 个回撤按钮注入正常、贴条在、面板可打开、
+合成 turn 隐藏生效。

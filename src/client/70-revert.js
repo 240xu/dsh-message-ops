@@ -1,0 +1,492 @@
+    // ══ 70-revert · 回撤目标选择 + 恢复贴条（dock） ══
+     * 一行是否可作为回撤目标：当前 surface 上、未被遮蔽的**真实用户输入**。
+     *
+     * 不能只判 visible：回撤落盘后最后一条可见节点是 marker 自己（system/message），
+     * 注入行（runtime-context / tool-jobs …）也带 role:'user'。旧实现拿它们去 POST，
+     * 前者 409「is a revert/delete marker」，后者会把注入行当对话回撤。
+     */
+    function isRevertTarget(row) {
+      return (
+        !!row &&
+        row.seq != null &&
+        row.visible === true &&
+        row.shadowed !== true &&
+        row.role === 'user' &&
+        row.sourceKind === 'user'
+      )
+    }
+
+    /**
+     * `/messages` 响应 → 回撤目标 / 回填用的行表。
+     *
+     * 0.28.0：判据以服务端 `sourceKind` 为准（`kind !== 'user'` 一律不是"我发的消息"）。
+     * 旧实现只靠一条文本正则挡注入行，覆盖不到的形态会漏进来；更糟的是行表里
+     * **根本没有 sourceKind 字段**，而 0.27 的 `pickRevertTarget` 要求它等于 'user'
+     * —— 于是 /undo 在生产里永远选不到目标（单元测试用的是手造行，假绿）。
+     *
+     * @param {object} payload GET /api/message-ops/messages 的响应
+     * @returns {Array<object>} 按 seq 升序的用户消息行（含 sourceKind / fullText）
+     */
+    function revertRowsOf(payload) {
+      const norm = x => String(x || '').replace(/\s+/g, '')
+      // 兜底正则只服务「没有 sourceKind 的旧载荷」；有字段就按字段判。
+      const injected = raw =>
+        /^<system-reminder|current\s+runtime\s+context|^<system-Reminder|^background job\s+[\w-]+|^Background subagent\s+[0-9a-f]{8}-|^Agent\s+[0-9a-f]{8}-|^\[model changed:/i.test(
+          String(raw || ''),
+        )
+      return ((payload && payload.messages) || [])
+        .filter(m => m && m.role === 'user')
+        .map(m => ({
+          seq: m.seq,
+          role: 'user',
+          sourceKind: m.sourceKind == null ? null : String(m.sourceKind),
+          sn: norm(m.snippet),
+          raw: String(m.snippet == null ? '' : m.snippet),
+          fullText: m.fullText ?? null,
+          visible: m.visible !== false,
+          shadowed: m.shadowed === true,
+          turnStartSeq: m.turnStartSeq ?? null,
+        }))
+        .filter(r => r.sn && (r.sourceKind === null ? !injected(r.raw) : r.sourceKind === 'user'))
+        .sort((a, b) => a.seq - b.seq)
+    }
+
+    /** 从尾往头找最后一条可回撤的用户消息；没有返回 null。 */
+    function pickRevertTarget(rows) {
+      if (!Array.isArray(rows)) return null
+      for (let i = rows.length - 1; i >= 0; i--) if (isRevertTarget(rows[i])) return rows[i]
+      return null
+    }
+
+    /** dock 行标签：优先本轮 upTo（"恢复到哪"），整段行（无 upTo）才退回 marker seq。 */
+    function dockRowLabel(row) {
+      const at = row && row.upTo != null ? row.upTo : row && row.seq
+      return '#' + at
+    }
+
+    /**
+     * 折叠态预览：第一条待恢复轮的**纯内容**（不带行内的「(+n)」计数后缀）。
+     * @param {Array<{preview?:string,snippet?:string}>} rows dockRows
+     * @returns {string} 预览文本
+     */
+    function dockPreviewOf(rows) {
+      if (!Array.isArray(rows) || rows.length === 0) return ''
+      const first = rows[0]
+      return (first && (first.preview || first.snippet)) || ''
+    }
+
+    /**
+     * dock 行文案：`#13 · 第二条…`。
+     *
+     * 无文本可预览时服务端给的是 `'#' + turnSeq` —— 旧实现再拼一次前缀，出现
+     * 「#35 · #35」这种既重复又无信息的行（真机实测）。同值只显示一次。
+     */
+    function dockRowText(row) {
+      const label = dockRowLabel(row)
+      const snippet = row && row.snippet ? String(row.snippet) : ''
+      if (snippet === '' || snippet === label) return label
+      return label + ' · ' + snippet
+    }
+
+    function activeMarkers(msgs) {
+      // 0.8.0：活跃判定收敛到服务端权威字段 restoreComplete
+      // （按 restoredSourceSeqs 进度算；旧 notice 无该字段 → 服务端视为整段已恢复）。
+      // 旧的"行内 restoresSeq 集合"客户端判定已删除——按轮步进下部分恢复的标记
+      // 也带 restoresSeq，旧逻辑会把它们误杀（实测：第一轮恢复后整条消失）。
+      // 0.10.1：再排掉**已提交**的 marker —— 对齐 opencode
+      // （用户发出下一条真实消息后，opencode 在 Session.prompt 里自动
+      //  SessionRevert.commit() → revert:null → affordance 消失）。
+      // 我们是 append-only，marker 不会真消失，所以由服务端按
+      // 「marker 之后有无 source.kind==='user' 的真实输入」算出 committed。
+      // 0.27.0：再加 `shadowed` 闸（见 isActiveMarker 注释）—— 被后续回撤遮蔽的
+      // marker 已失效，恢复它就是绕过那次回撤。
+      return (
+        (msgs || [])
+          .filter(isActiveMarker)
+          // 0.14.0：排掉「自噬 marker」—— 它的 replace 区间恰好覆盖**另一条 marker**
+          // （典型是 `startSeq === endSeq === 前一条 marker 的 seq`，content 为空）。
+          // 这种记录不是用户做过的回滚，是旧版 dock 拿 marker 当目标留下的残迹；
+          // 列出来只会让用户点「恢复」再生成一条同样的垃圾。
+          .filter(m => {
+            const rng = m.range
+            if (!rng || !Number.isSafeInteger(rng.startSeq)) return true
+            if (rng.startSeq !== rng.endSeq) return true
+            const target = (msgs || []).find(x => x && x.seq === rng.startSeq)
+            return !(target && target.marker === true)
+          })
+      )
+    }
+
+    /**
+     * activity 信号 → 是否重拉的**纯决策**（0.10.6 · 测试性改造）。
+     *
+     * 为什么抽出来：三轮测试审计的结论是「客户端 F1 的锁全是形状锁」——整个
+     * useEffect 可以被注释掉而 164 条测试全绿（审计 W4 实测）。根因是判定逻辑
+     * 埋在 hook 里，node --test 无法执行。抽成纯函数后可用 `new Function` 抽出来
+     * **行为测试**（client-perf-locks.test.js:161 已有同款手法，零新依赖）。
+     *
+     * 语义（三态，返回「推进后的基线」让调用方无脑赋值）：
+     *   next == null        → 不动基线（宿主 store 还没就绪）
+     *   prev == undefined   → **建基线**。首帧渲染时 activityAt 常先是 null 再被
+     *                         填充（或经 lastPromptAt 投影折入），把这次「null→值」
+     *                         当成新活动会让开会话白拉一次（实测曾达 6 次 GET）
+     *   next <= prev        → 单调门，不动基线（refreshList 可能压低再抬高）
+     *   next >  prev        → 真活动：重拉并推进基线
+     */
+    function activityTransition(prev, next) {
+      if (next == null) return { reload: false, baseline: prev }
+      if (prev === undefined) return { reload: false, baseline: next }
+      if (next <= prev) return { reload: false, baseline: prev }
+      return { reload: true, baseline: next }
+    }
+
+    function RevertDock(props) {
+      const { sessionId, useSessions, inputActions } = props
+      if (sessionId) __currentSessionId = sessionId
+      const t = (props && props.t) || __t
+      useLocaleRevision()
+      // 0.24.0 P4：dock 也是 per-session 实例，登记时必须带 sessionId。
+      React.useEffect(() => {
+        rememberInputActions(sessionId, inputActions)
+        return () => forgetInputActions(sessionId, inputActions)
+      }, [sessionId, inputActions])
+      const sessions = useSessions ? useSessions(s => s) : undefined
+      const summary = sessions && sessions.byId ? sessions.byId[sessionId] : undefined
+      const running = summary ? summary.running === true : false
+      // F1 主路径：宿主 activity 信号（见下方 effect）；null = 无 useSessions 或尚无活动
+      const activityAt = summary && typeof summary.updatedAt === 'number' ? summary.updatedAt : null
+      const loadRef = useRef(() => {})
+      const lastActivityRef = useRef(undefined)
+      // R2（审计）：invalidateMessagesMemo() 只丢 memo 引用、**不取消在途 fetch**。
+      // 两个并发 load（mount + activity，或 CHANGED + activity）时慢的那个可能后落，
+      // setMarkers 会把已正确的 markers 覆盖回去 → dock 重新出现。
+      // 0.10.4 的 350/1400ms 延迟事实上起到了串行化作用，删除后重叠概率上升。
+      const reqSeqRef = useRef(0)
+      const sessRef = useRef(sessionId) // 真正的「切了会话」判据（R1 回归修复）
+      const landedSeqRef = useRef(0) // 已成功落地的最大请求序号（R2：失败不回滚）
+      const [open, setOpen] = useState(false)
+      const [markers, setMarkers] = useState(null) // 活跃回撤标记（已恢复的自动消失）
+      const [shadowCount, setShadowCount] = useState(0) // 标记 range 内被遮蔽消息数（标题口径）
+      const [restoring, setRestoring] = useState(null)
+      const [styleInjected, setStyleInjected] = useState(false)
+
+      // opencode SessionRevertDock 视觉（v2 布局，DSH 令牌等价映射）
+      useEffect(() => {
+        if (styleInjected || typeof document === 'undefined') return
+        if (document.getElementById('dsh-message-ops-dock-style')) {
+          setStyleInjected(true)
+          return
+        }
+        const tag = document.createElement('style')
+        tag.id = 'dsh-message-ops-dock-style'
+        tag.textContent = [
+          // 容器：rounded-xl + 0.5px 边框 + bg-layer-01（M1 修正令牌）
+          // 0.6.0 贴条（对齐 opencode）：宽度锁到输入卡片同源变量（uV2eYG_card 同款
+          // max-width），居中；margin-bottom:-5px 把 composerStack 的6px gap 压成
+          // **1px 视觉贴合**（实测基线 gap14→目标1）。
+          '.mopsRd{width:100%;max-width:var(--dsh-composer-card-max-width);margin-inline:auto;margin-bottom:-5px;overflow:hidden;border-radius:var(--dsw-radius-md,12px);border:.5px solid var(--dsw-alias-border-l1,rgba(128,128,128,.25));background:var(--dsw-alias-bg-layer-1,#1e1e20)}',
+          // 头部 42px：图标 + label + 折叠预览 + 旋转 chevron
+          '.mopsRdHead{display:flex;height:40px;align-items:center;gap:8px;padding-left:16px;padding-right:8px;cursor:pointer;user-select:none}',
+          '.mopsRdIcon{display:inline-flex;color:var(--dsw-alias-label-tertiary,#9a9aa0);flex:none}',
+          '.mopsRdLabel{font-size:13px;font-weight:500;line-height:20px;letter-spacing:-.04px;flex:none;cursor:default;color:var(--dsw-alias-label-primary,inherit)}',
+          '.mopsRdLabelCollapsed{color:var(--dsw-alias-label-secondary,#a8a8ae)}',
+          '.mopsRdPreview{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:400;line-height:20px;letter-spacing:-.04px;cursor:default;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
+          '.mopsRdChevron{margin-left:auto;flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:none;border-radius:999px;background:transparent;color:var(--dsw-alias-label-tertiary,#9a9aa0);cursor:pointer;transition:transform .15s ease}',
+          // 列表：24px 行 + neutral 小按钮（非文字链）
+          '.mopsRdList{display:flex;flex-direction:column;gap:8px;max-height:168px;overflow-y:auto;padding:1px 16px 12px}',
+          '.mopsRdRow{display:flex;height:24px;min-width:0;align-items:center;gap:8px}',
+          '.mopsRdRowText{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:400;line-height:20px;letter-spacing:-.04px;color:var(--dsw-alias-label-secondary,#a8a8ae)}',
+          '.mopsRdRestore{flex:none;font:inherit;font-size:12px;line-height:18px;padding:2px 10px;border-radius:6px;cursor:pointer;color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12));border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));opacity:1}',
+          '.mopsRdRestore:disabled{opacity:.45;cursor:default}',
+        ].join('')
+        document.head.appendChild(tag)
+        setStyleInjected(true)
+      }, [styleInjected])
+
+      useEffect(() => {
+        let alive = true
+        const onChange = () => load()
+        window.addEventListener(CHANGED_EVENT, onChange)
+        const load = () => {
+          const reqSeq = ++reqSeqRef.current // 发起序号（防慢响应覆盖快响应）
+          // R1（复审实测）：fetchMessagesJson 有 MSG_COALESCE_MS=1000 共用窗——
+          // 既有 scan 观察器在 T+200ms 已取到**落盘批窗(200ms)之前**的旧响应，
+          // 本路径若不先失效 memo，会原样复用它 → committed 仍是 false → 弹窗不清。
+          // emitChanged() 自己就是先 invalidate 再发事件，这里同款红线。
+          invalidateMessagesMemo()
+          return fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sessionId))
+            .then(data => {
+              if (!alive || !data || !data.ok) return
+              // R2：只有**最新发起且仍未被更新的请求**的结果才允许落地。
+              // 注意不能只看 reqSeq 是否等于当前发起序号 —— 后发请求若失败（fetchMessagesJson
+              // 对非 2xx / ok!==true 会 throw，被下面 catch 吞掉），它的序号已被占用，
+              // 先发那次**成功的**好响应就会被这里丢弃 → markers 停在旧值且无重试。
+              // 故另记一个「已落地序号」，失败不回滚它。
+              if (reqSeq !== reqSeqRef.current || reqSeq <= landedSeqRef.current) return
+              landedSeqRef.current = reqSeq
+              const msgs = data.messages || []
+              syncSyntheticTurnStyle(msgs)
+              const act = activeMarkers(msgs)
+              setMarkers(act)
+              // 0.5.2（P2）：标题口径 = 标记 range 内 visible=false 的去重 seq 数
+              const seen = new Set()
+              for (const mk of act) {
+                // 0.23.0（深挖 S-2）：服务端 buildDerived 用 readReplaceOp 把 range
+                // 覆盖成 {startSeq,endSeq}，而旧代码只读 {start,end} → 计数恒为 0。
+                // 两种形状都兼容，并防御旧缓存里仍是 {start,end} 的情况。
+                const rng = mk.range || {}
+                const start = Number.isSafeInteger(rng.startSeq) ? rng.startSeq : Number.isSafeInteger(rng.start) ? rng.start : mk.seq
+                const end = Number.isSafeInteger(rng.endSeq) ? rng.endSeq : Number.isSafeInteger(rng.end) ? rng.end : start
+                for (const m of msgs) {
+                  if (m && m.visible === false && typeof m.seq === 'number' && m.seq >= start && m.seq <= end) seen.add(m.seq)
+                }
+              }
+              setShadowCount(seen.size)
+            })
+            .catch(() => {})
+        }
+
+        // F1（复审后重做）：宿主在 user/message(source.kind==='user') 时会
+        // `ctx.emit("api-session/activity", id, event.time)`
+        // （$B/dsh-api-session-controller/lib/index.js:2890-2896），客户端
+        // :3624 收到后抬高 summary.updatedAt（:3002 case "activity"）——
+        // 这是与服务端 markCommitted **完全同判据**的一等信号。
+        //
+        // 第一版用 MutationObserver 盯 DOM 属性，复审判定为次优：
+        //  - 判据靠近似（data-chat-flow-kind / 13:input-message 会命中注入行）
+        //  - 多挂第三个 body-subtree 观察器
+        //  - ready 门控在首拉失败时永久失效
+        // 本组件本就经 useSessions 读 summary（running 同源依赖），零新增依赖。
+        loadRef.current = load
+        load()
+
+        return () => {
+          alive = false
+          loadRef.current = () => {}
+            window.removeEventListener(CHANGED_EVENT, onChange)
+        }
+      }, [sessionId])
+
+      // F1 主路径：宿主 activity 信号抬高 updatedAt → 重拉。
+      // lastActivityRef 让 mount 那次（与初始值相等）不触发，避免开会话双请求。
+      //
+      // R2（复审推翻原「闪一下」定性，实为**弹窗可能一直不消失**）：
+      //   宿主在 session.append 后**同步** emit api-session/activity
+      //   （$B/dsh-api-session-controller/lib/index.js:2890-2896），而落盘是
+      //   **异步批窗**（$B/dsh-session/lib/index.js:1406 "hot path never blocks
+      //   on I/O"；persistence-jsonl:187 buffered/batchTimer）。
+      //   我们的 GET 读磁盘 + derivedCache 按 mtimeMs+size 失效（index.js:376），
+      //   拉取链 ≈30-150ms **几乎必然早于落盘** → 服务端 markCommitted 看不到
+      //   新 user 消息 → committed 仍是 false。
+      //   而 updatedAt 每条消息只跳变一次、scan 走 fetchRows 碰不到 markers、
+      //   宿主输入也不发 CHANGED_EVENT —— **没有第二次触发**，弹窗会一直留到
+      //   下一条消息或一次插件写操作。这正是用户原话的病灶。
+      //   故：有界重试，直到 dock 清空或重试耗尽（每条消息最多 3 次 GET）。
+      // R1（审计）：原为 `= undefined`，但若切会话时 activityAt **不变**
+      // （同毫秒 createdAt / 都为 null 且新会话 summary 未进 store），
+      // 下游 effect 的依赖未变 → 不执行 → 基线永远停在 undefined →
+      // **用户切会话后的第一条消息撞上基线分支被吞，无任何 reload**（原 bug 上移一层）。
+      // 重置到「当前」值：变了则基线=B（下游 B<=B 直接 return，不多拉）；
+      // 没变则基线=null，下次真实跳变 `x <= null` 为 false → 正常 load。
+      // ⚠️ 必须**只有一个** effect。上一版拆成「重置 + 判定」两段、且重置段的依赖
+      // 带上了 activityAt —— 同一次 commit 里 React 按声明顺序 flush，重置先把基线
+      // 写成当前值，判定再拿到 T(B,B) → next <= prev → **活动信号被 100% 吃掉**，
+      // F1 主路径彻底哑火（第四轮架构复审实跑抓出）。判据必须是「sessionId 真的
+      // 变了」（sessRef），而不是「依赖数组里出现了 activityAt」。
+      //
+      // R1 原目标同样要达成：切会话时基线重置为**新会话当前值**（而非 undefined）——
+      // 置 undefined 时若 activityAt 不变，下游不执行、基线永远 undefined，
+      // 切会话后用户第一条消息撞上「建基线」分支被吞。
+      useEffect(() => {
+        if (sessRef.current !== sessionId) {
+          sessRef.current = sessionId
+          lastActivityRef.current = activityAt // 切会话：以新会话当前值为基线
+          return
+        }
+        const step = activityTransition(lastActivityRef.current, activityAt)
+        lastActivityRef.current = step.baseline
+        if (step.reload) loadRef.current()
+      }, [sessionId, activityAt])
+
+      // 0.19.0（spec §3.4）：去掉「markers 变化就自动折叠」。
+      // 用户反馈：点开 dock 后一操作就被收回去，很烦。折叠状态只由用户
+      // 点击 header / chevron 改变；恢复=重放的语义与文案保持不变。
+      // 注意：不能整个删掉这个 useEffect 的「早退之前」位置约束 —— 这里只是
+      // 不再写 setOpen(false)，Hooks 顺序不受影响（下方无其它 Hook 依赖它）。
+      if (!markers || !markers.length) return null
+
+      const restoreRow = row => {
+        if (restoring != null || running) return
+        setRestoring(rowKey(row))
+        Promise.resolve()
+          .then(() =>
+            fetch('/api/message-ops/restore', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              // 0.8.0：upToSeq 存在 → 按轮步进恢复（只重放到该 seq）
+              body: JSON.stringify(row.upTo != null ? { sessionId, seq: row.seq, upToSeq: row.upTo } : { sessionId, seq: row.seq }),
+            }),
+          )
+          .then(async res => {
+            const r = await readOpsJson(res)
+            if (!r.ok) throw opsError(r.status, r.data)
+            const data = r.data
+            notifyDone(
+              t('done.restore', {
+                n: String(data.restoredCount != null ? data.restoredCount : '?'),
+                s: String(data.skipped != null ? data.skipped : 0),
+              }),
+            )
+            setRestoring(null)
+            // 0.5.0：恢复后重建会话视图（重放消息立即可见）
+            // 0.26.0：统一走 safeOpenSession（失败 warn —— 审计 §2.3 指出的 6 处吞错之一）
+            safeOpenSession(sessionId, 'dock-restore')
+            // 0.9.1：重放的消息带**新 seq**，被恢复的行必须解除 hidden；dock 的
+            // marker 列表要按权威数据重算（restoreComplete 会变 true）后重拉。
+            emitChanged()
+            // 0.25.0（手感）：三连 [150,700,1600] 改成「立即一次」（__refreshSurface
+            // 自带 300ms 尾随防抖）。恢复是**重放**语义：重放出来的消息带新 seq，
+            // 被恢复的行必须解除 hidden —— 这条兜底路径必须留，只是不再让用户白等。
+            if (__refreshSurface) __refreshSurface(sessionId)
+            const fresh = await fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sessionId)).catch(() => null)
+            if (fresh && fresh.ok) setMarkers(activeMarkers(fresh.messages || []))
+          })
+          .catch(reason => {
+            notifyDone(errText(reason, t('errorPrefix')), 'error')
+            // 409（标记已被后续回撤取代 / 已恢复）时这一行已经失效：重拉列表把它摘掉，
+            // 否则用户会对着一个点了就报错的死按钮继续点。
+            emitChanged()
+          })
+          .finally(() => setRestoring(null))
+      }
+
+      // 0.5.2（P2）：标题报「被遮蔽消息数」而非标记数——一个 revert 可遮蔽数百条，
+      // 用标记数会严重低报（0.4.2 文案引入的错口径）；无 range 数据时回退标记数
+      const label = t('dock.title', { n: String(shadowCount || markers.length) })
+
+      // 0.8.0：行 = 待恢复"轮"（对齐 opencode 按轮步进）；无可重放轮的标记
+      // 保留旧式整段行（空区间 → 停用 notice 路径）。restoring 键区分同标记多轮。
+      const rowKey = row => (row.upTo != null ? row.seq + ':' + row.upTo : String(row.seq))
+      const rowEl = row =>
+        React.createElement(
+          'div',
+          { key: rowKey(row), className: 'mopsRdRow' },
+          React.createElement('span', { className: 'mopsRdRowText' }, dockRowText(row)),
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              className: 'mopsRdRestore',
+              disabled: restoring != null || running,
+              // 0.10.2 专家组评估结论：唯一「严重度=高」的真实缺口是 restore 为**重放**语义 ——
+              // 消息带新 seq 落到会话末尾，**不会回到原位**（引擎 SurfaceOp 只有 append/replace，
+              // 不存在解除遮蔽的原语）。用户点下去看到消息"搬家到底部"会以为出 bug，
+              // 所以把语义写在按钮上，别让人靠猜。
+              title: t('dock.restoreHint'),
+              onClick: () => restoreRow(row),
+            },
+            restoring === rowKey(row) ? t('dock.restoring') : t('dock.restore'),
+          ),
+        )
+      const dockRows = []
+      for (const mk of markers || []) {
+        // 0.14.0（dock 文案修复）：`mk.snippet` 是 **marker 自己**的正文 ——
+        // 也就是「[消息回滚] 已回滚到 seq N…」这句拼接文案本身。
+        // 用户看到「#3417 · [消息回滚] 已回滚到 seq 3410…」，点「恢复」后
+        // 日志里又落一条遮蔽 marker 自己的空 replace（实测 5 次）。
+        // 正确口径：这一行代表的是「被 marker 遮蔽的那段对话」，文案必须取自
+        // range 区间里的真实内容；区间取不到才显示序号。
+        const rng = mk.range && Number.isSafeInteger(mk.range.startSeq) ? mk.range : null
+        // 预览文案必须描述「被遮蔽的那段」，不能是 marker 自己的 notice 文本。
+        // 区间退化成单点且恰好是另一条 marker 时，这条 marker 是**冗余生成**的，
+        // 直接标出来，别让用户以为它是一轮真实对话。
+        const span = rng ? (rng.endSeq > rng.startSeq ? 'seq ' + rng.startSeq + '..' + rng.endSeq : '#' + rng.startSeq) : ''
+        const rangeSnippet = span
+        if (Array.isArray(mk.pendingTurns) && mk.pendingTurns.length > 0) {
+          for (const t of mk.pendingTurns) {
+            dockRows.push({
+              seq: mk.seq,
+              upTo: t.upTo,
+              preview: t.preview,
+              snippet: t.preview + (t.count > 1 ? ' (+' + (t.count - 1) + ')' : ''),
+            })
+          }
+        } else if (rng) {
+          dockRows.push({ seq: mk.seq, preview: rangeSnippet, snippet: rangeSnippet })
+        }
+      }
+
+      // 折叠态预览 = 第一条待恢复轮的内容（不是 marker 自己的「[消息回滚] …seq N」notice）。
+      const preview = dockPreviewOf(dockRows)
+
+      const chevron = React.createElement(
+        'button',
+        {
+          type: 'button',
+          'aria-label': open ? t('dock.collapse') : t('dock.expand'),
+          'aria-expanded': open,
+          className: 'mopsRdChevron',
+          onClick: e => {
+            e.stopPropagation()
+            setOpen(v => !v)
+          },
+        },
+        React.createElement(
+          'svg',
+          {
+            width: 14,
+            height: 14,
+            viewBox: '0 0 16 16',
+            fill: 'none',
+            style: { transform: open ? 'rotate(0deg)' : 'rotate(180deg)', transition: 'transform .15s ease' },
+          },
+          React.createElement('path', {
+            d: 'M4 6l4 4 4-4',
+            stroke: 'currentColor',
+            strokeWidth: 1.3,
+            strokeLinecap: 'round',
+            strokeLinejoin: 'round',
+          }),
+        ),
+      )
+
+      return React.createElement(
+        'div',
+        { className: 'mopsRd', role: 'region', 'aria-label': label },
+        React.createElement(
+          'div',
+          {
+            className: 'mopsRdHead',
+            // 交互控件是右侧的 chevron（aria-expanded）；头部只做鼠标点击区。
+            // 旧实现把头部也设成 role=button，里面再嵌一个 <button> —— 嵌套交互元素，
+            // 读屏器会把它念成两个按钮。
+            onClick: () => setOpen(v => !v),
+          },
+          React.createElement(
+            'span',
+            { className: 'mopsRdIcon' },
+            React.createElement(
+              'svg',
+              { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none' },
+              React.createElement('path', {
+                d: 'M2.5 8a5.5 5.5 0 1 0 1.6-3.9',
+                stroke: 'currentColor',
+                strokeWidth: 1.2,
+                strokeLinecap: 'round',
+              }),
+              React.createElement('path', {
+                d: 'M2.2 2.8v3h3',
+                stroke: 'currentColor',
+                strokeWidth: 1.2,
+                strokeLinecap: 'round',
+                strokeLinejoin: 'round',
+              }),
+            ),
+          ),
+          React.createElement('span', { className: 'mopsRdLabel' + (open ? '' : ' mopsRdLabelCollapsed') }, label),
+          open ? null : React.createElement('span', { className: 'mopsRdPreview' }, preview),
+          React.createElement('span', { style: { marginLeft: 'auto', flex: 'none' } }, chevron),
+        ),
+        open ? React.createElement('div', { className: 'mopsRdList' }, dockRows.map(rowEl)) : null,
+      )
+    }

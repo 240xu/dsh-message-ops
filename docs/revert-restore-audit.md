@@ -90,10 +90,16 @@
 - `syncSyntheticTurnStyle([])` 两处：导致旧合成 turn 复活，删除。
 - 假绿灯教训：`pickRevertTarget` 的单元测试用手造行（带 `sourceKind`），而生产行表没有该字段 —— 测试全绿、功能全坏。凡「选择器依赖行表字段」的改动，必须同时锁行表构建函数（本次补 `revertRowsOf` 真执行）。
 
-## 9. 仍未做（0.29 计划）
+## 9. 收尾（0.29.0 已落地 / 有意不做）
 
-1. `src/client.js` 模块化 + esbuild（当前 4500 行单文件）；先拆 `dock` / `panel` / `revert` / `edit`。
-2. 服务端回撤/恢复收成一个 service，live 与 disk 单一路径。
-3. dock 409 后刷新列表。
-4. 面板补恢复动作（或明确只由 dock 承担，并在面板里给出「去贴条恢复」的指引）。
-5. 恢复通知 marker 文案仍是中文 + `seq N`（模型可见），考虑改成结构化字段。
+1. **客户端模块化（已完成）**：`src/client/` 11 个有序片段 + `scripts/build-client.mjs`
+   拼接成 `src/client.js`；`test/client-build-sync.test.js` 防漂移；
+   `npm run build:client` / `prepack` 自动重建。选「闭包片段拼接」而不是打包器：
+   宿主只加载一个模块文件，片段共享同一 factory 作用域，零构建依赖、产物可逐字节复现。
+2. **服务端 live/disk 双路径**：说明文案（`restoreDiscardText`）、notice/replay 事件构造
+   已共用；剩余差异是 seq/time 分配与 turn 游标对齐 —— 收成一个 service 需要重排
+   `opsRestore` 的 150 行，排到下一轮（债务，不是缺陷）。
+3. dock 409 后刷新列表：已修（catch 里 `emitChanged()`）。
+4. 面板不补恢复动作：见 `docs/DECISIONS.md` D-7（恢复入口唯一，避免「选中一条 → 点按钮」
+   的语义分叉）。
+5. marker 文案保持中文纯文本：见 D-8（它解释上下文缺口，排障价值真实存在）。

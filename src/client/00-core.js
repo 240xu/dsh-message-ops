@@ -1,0 +1,221 @@
+    // ══ 00-core · 常量 / 小工具 / 消息读缓存 ══
+    const React = require('react')
+    const { useCallback, useEffect, useRef, useState } = React
+    const SLOT = 'conversation.session.header.actions'
+    const ROW_ID = 'message-ops'
+    const OVERLAY_SLOT = 'shell.overlay'
+    const INPUT_DOCK_SLOT = 'conversation.input.dock'
+    const INPUT_DOCK_ID = 'message-ops-revert-dock'
+    const DIALOG_ID = 'message-ops-dialog'
+    const EVENT = 'dsh-message-ops:open'
+    /**
+     * 宿主 CSS-module hash（**单点**，审计 §3.1）。
+     *
+     * ⚠️ 这是本插件跨版本最脆的一处依赖：这些类名是宿主 CSS module 编译产物，
+     * **每个版本都可能变**（README 事故：0.9.0 写死 `Sixlwa_*` 前缀 → 宿主换成
+     * `EvIC1a_*` → 锚点集为空 → 按钮拿不到 seq → 点击必失败；`_flowItem` 当兜底
+     * → 把官方 turn-tail 当用户消息挂回滚按钮）。现在写法已修正为
+     * 「**稳定属性 `data-chat-flow-kind` 优先 + hash-immune 后缀 `_userRow` 兜底**」，
+     * 全 hash 只在宿主确实提供、且无法用稳定属性表达的地方用。
+     *
+     * 新增候选**只加这里**，不许在各调用点各写一份 —— 否则宿主一升级，
+     * 4 处漏 1 处 = 「一半按钮挂得上、一半挂不上」。
+     * 只收录**真有消费点**的 hash：`Sixlwa_userStack`/`EvIC1a_flowItem`/`TS9iAW_*`
+     * 在本文件没有任何全 hash 消费（前两者靠 `_userStack`/`_flowItem` 后缀与稳定属性，
+     * 后者宿主换过一轮、我们根本没碰 TurnTailNodeView），收进来就是新的死配置。
+     */
+    const HOST_CLS = {
+      actions: 'xzv4MW_actions', // MessageIconActions.module.css（官方用户消息动作行）
+      userRow: 'Sixlwa_userRow', // MessageItem.module.css（用户消息容器）
+    }
+    // 0.5.2（P2）：回滚/恢复成功后广播 → RevertDock 重拉标记（否则 dock 只在切会话时刷新）
+    const CHANGED_EVENT = 'dsh-message-ops:changed'
+    // 0.9.7（P0-2 读合并）：一次写操作会同时触发「写后立即一次刷新」+
+    // RevertDock 的 CHANGED 重拉 + openSession 后 MO 调度的 scan（5~6 次 GET）。
+    // 同一会话在此窗口内的请求共享同一个 promise。
+    // 0.25.0（手感）：尾随兜底刷新由 __refreshSurface 的 300ms 防抖承担，且它拉取前
+    // 会先 invalidateMessagesMemo() 强制走真网络 —— 所以本窗口值不再与刷新时机挂钩。
+    const MSG_COALESCE_MS = 1000
+    var __messagesMemo = { url: null, at: 0, p: null, settled: false }
+    var invalidateMessagesMemo = () => {
+      __messagesMemo = { url: null, at: 0, p: null, settled: false }
+    }
+
+    /**
+     * 统一读 `/api/message-ops/*` 响应体（审计 §2.4 单点）。
+     *
+     * 改前有**三套**写法：`res.json().catch(() => null)`（6 处）、
+     * `.catch(() => ({}))`（2 处）、`try { ... } catch {}`（2 处）。其中
+     * `catch(() => null)` 把「服务端返回非 JSON 的 500 页面」与「返回了 JSON 但
+     * `ok:false`」压成同一个 `null` → 真正的 `data.error` 丢了 → 写操作
+     * （revert / restore）的用户可见文案坍缩成 `HTTP 500`，看不到「会话正在运行」
+     * 这类真原因。
+     *
+     * 本函数**只负责读**：恒返回对象（解析失败 / 空 body = `{}`），**绝不抛、绝不
+     * null** —— 调用方才能统一按 `data.error || 'HTTP ' + status` 拼文案。
+     * 成功判定统一走 `ok`（HTTP 2xx **且** 业务 `data.ok === true`，服务端所有
+     * 路由成功都回 `{ ok: true, ... }`）。
+     *
+     * ⚠️ 它**不**替代 fetch、不判 409、不碰 AbortController —— `setTarget(running:true)`
+     * 这类组件语义分支仍留在各调用点（审计 §6.1：万能 `fetchOpsJson` 不值得抽）。
+     *
+     * @returns {Promise<{ok: boolean, status: number, data: object}>}
+     */
+    var readOpsJson = async res => {
+      let data = null
+      try {
+        data = await res.json()
+      } catch {
+        /* 非 JSON 响应（网关 HTML 500 页 / 空 body）：按空对象处理，别丢 round-trip */
+      }
+      if (!data || typeof data !== 'object') data = {}
+      return { ok: res.ok === true && data.ok === true, status: Number(res.status) || 0, data }
+    }
+
+    /**
+     * 把任意 catch 值转成用户可读文案（审计 §3.4 单点：原先同一表达式写 13 遍）。
+     *
+     * @param reason - catch 到的任意值（Error / string / undefined）
+     * @param prefix - 前置文案（通常是 `t('errorPrefix')` / `t('panel.loadFail')`）
+     */
+    var errText = (reason, prefix) => String(prefix || '') + (reason && reason.message ? reason.message : String(reason))
+
+    /** 统一失败出口：服务端文案优先，退 `HTTP <status>`（`status` 为 0 时退 `?`）。 */
+    var opsError = (status, data) => new Error((data && data.error) || 'HTTP ' + (status || '?'))
+    const SYNTHETIC_TURN_STYLE_ID = 'dsh-message-ops-synthetic-turn-hide'
+    const syncSyntheticTurnStyle = messages => {
+      if (typeof document === 'undefined' || !document.head) return
+      const turns = new Set()
+      for (const m of messages || []) {
+        if (m && m.syntheticTurn === true && Number.isSafeInteger(m.turn)) turns.add(m.turn)
+      }
+      let tag = document.getElementById(SYNTHETIC_TURN_STYLE_ID)
+      if (turns.size === 0) {
+        if (tag) tag.remove()
+        return
+      }
+      if (!tag) {
+        tag = document.createElement('style')
+        tag.id = SYNTHETIC_TURN_STYLE_ID
+        document.head.appendChild(tag)
+      }
+      tag.textContent = Array.from(turns)
+        .map(turn => '[data-chat-flow-kind="turn-process"][data-chat-turn="' + turn + '"]{display:none!important}')
+        .join('\n')
+    }
+    /**
+     * 0.25.0（手感）面板全文取数层：缓存 + 尾随防抖 + 单飞。
+     *
+     * 改前：面板 `pick` 每选中一条就直连一次 `GET /api/message-ops/text`，
+     * 无缓存、无防抖 —— 用 ↑/↓ 连续划过列表时按条发请求（服务端每条都要
+     * 解析一次会话日志），而用户真正停下来看的只有最后那一条；回看同一
+     * seq 也照样重打一遍。
+     * 改后：① 命中过的 `sid|seq` 零请求；② 150ms 尾随防抖，快速划过时只发
+     * 停下来的那一条；③ 同 key 在途请求共享同一个 promise（不重复发）。
+     *
+     * 失效：`emitChanged()`（任何写操作后全文都可能变）清空整张表；缓存键
+     * 带 sessionId，切会话天然隔离。**只缓存成功拿到的非空全文** —— 失败
+     * 不缓存，否则一次网络抖动会把详情永久钉在 snippet 上（MED-5 红线：
+     * snippet 不许冒充原文，失败时由调用方回退并保持「这不是全文」的语义）。
+     */
+    const PANEL_TEXT_DEBOUNCE_MS = 150
+    var __panelTextCache = new Map()
+    var __panelTextInflight = new Map()
+    var __panelTextPending = null
+    const clearPanelTextCache = () => {
+      __panelTextCache.clear()
+      __panelTextInflight.clear()
+      if (__panelTextPending) {
+        clearTimeout(__panelTextPending.timer)
+        __panelTextPending.resolve(null)
+        __panelTextPending = null
+      }
+    }
+    var loadPanelText = (sessionId, seq) => {
+      const sid = String(sessionId == null ? '' : sessionId)
+      if (!sid || seq == null) return Promise.resolve(null)
+      const key = sid + '|' + String(seq)
+      const hit = __panelTextCache.get(key)
+      if (hit != null) return Promise.resolve(hit)
+      const inflight = __panelTextInflight.get(key)
+      if (inflight) return inflight
+      // 尾随防抖：被更新的一次选择取代时，上一次的 promise 以 null 收尾
+      // （调用方本来就按 detailReq 竞态序号丢弃过期结果）。
+      if (__panelTextPending) {
+        clearTimeout(__panelTextPending.timer)
+        __panelTextPending.resolve(null)
+        __panelTextPending = null
+      }
+      return new Promise(resolve => {
+        const timer = setTimeout(() => {
+          __panelTextPending = null
+          const url = '/api/message-ops/text?sessionId=' + encodeURIComponent(sid) + '&seq=' + encodeURIComponent(seq)
+          const started = fetch(url)
+            .then(readOpsJson)
+            .then(r => {
+              if (!r.ok) throw opsError(r.status, r.data)
+              const full = typeof r.data.text === 'string' && r.data.text !== '' ? r.data.text : null
+              if (full != null) __panelTextCache.set(key, full)
+              return full
+            })
+            .catch(() => null)
+          __panelTextInflight.set(
+            key,
+            started.then(text => {
+              __panelTextInflight.delete(key)
+              return text
+            }),
+          )
+          started.then(resolve)
+        }, PANEL_TEXT_DEBOUNCE_MS)
+        __panelTextPending = { key, timer, resolve }
+      })
+    }
+    const emitChanged = () => {
+      // 数据变了：连同本地缓存一起作废（否则 8s TTL 会让 openSession 后的
+      // scan 拿旧 payload 重算隐藏 = 「回滚了但界面没变」）。
+      clearPanelTextCache()
+      invalidateMessagesMemo()
+      if (__peekRowsCache) {
+        const c = __peekRowsCache()
+        if (c) c.at = 0
+      }
+      try {
+        window.dispatchEvent(new CustomEvent(CHANGED_EVENT))
+      } catch {
+        /* noop */
+      }
+    }
+    const NS = 'dsh-message-ops'
+
+    /**
+     * GET /api/message-ops/messages 的唯一出口（0.9.7 读合并）。
+     * - 并发调用共享同一个 promise；
+     * - 已结算的响应在 MSG_COALESCE_MS 内复用（一次写操作的 5~6 路重拉 → 1~2 次网络）；
+     * - 只在 `ok:true` 时才留窗口：失败/非 2xx 立刻作废，免得把后续重试也吃掉；
+     * - 尾随兜底刷新（`__refreshSurface` 的 300ms 防抖）自己先 `invalidateMessagesMemo()`
+     *   再拉，保证是真网络。
+     */
+    var fetchMessagesJson = rawUrl => {
+      // 归一 sessionId 写法：本文件有的调用方传 `session-xxx`（dock / 对话框），
+      // 有的传裸 uuid（fetchRows / /redo）。不归一就是两个缓存槽，合并直接失效。
+      // 服务端两种写法都认（index.js "uuid or session-<uuid> form"）。
+      const url = String(rawUrl).replace(/([?&]sessionId=)session-/, '$1')
+      const m = __messagesMemo
+      if (m.url === url && m.p && (!m.settled || Date.now() - m.at < MSG_COALESCE_MS)) return m.p
+      const entry = { url, at: Date.now(), p: null, settled: false }
+      entry.p = fetch(url)
+        .then(readOpsJson)
+        .then(r => {
+          if (!r.ok) throw opsError(r.status, r.data)
+          entry.settled = true
+          entry.at = Date.now()
+          return r.data
+        })
+        .catch(e => {
+          if (__messagesMemo === entry) invalidateMessagesMemo()
+          throw e
+        })
+      __messagesMemo = entry
+      return entry.p
+    }

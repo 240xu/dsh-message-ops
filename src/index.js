@@ -23,6 +23,7 @@ import {
 } from './session-file.js'
 import {
   restoreNoticeText,
+  restoreDiscardText,
   planRevertFromEvents,
   planDeleteFromEvents,
   nextSeqFrom,
@@ -1161,9 +1162,7 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
       time: noticeBase,
       turnStep: plan.turnStep,
       version,
-      text: plan.discard
-        ? `[消息操作] 回撤标记 seq ${plan.restoreSeq} 已停用（丢弃）：区间内容保持遮蔽、未重放；日志原文仍在，可搜索`
-        : restoreNoticeText(plan),
+      text: plan.discard ? restoreDiscardText(plan) : restoreNoticeText(plan),
       restoreSeq: plan.restoreSeq,
       discard: plan.discard === true,
       // 0.11.4：把本轮实际重放的源 seq 落进 notice，restoreProgress 才能累计进度、
