@@ -1,0 +1,40 @@
+/**
+ * 0.33.8 回归锁：客户端 hooks 契约（真机崩过的两类）。
+ *
+ * ① `useMemo` 用了但没从 React 解构 → `ReferenceError: useMemo is not defined`，
+ *    `shell.overlay` 整块崩、点「消息操作」无面板。
+ * ② ref 在 render 顶部被使用、但 `const xxx = useRef()` 声明在下面 → TDZ
+ *    `Cannot access 'xxx' before initialization`，dock 整块崩。
+ *
+ * 这类错误单元测试看不出来（组件函数不在 mini React 下执行），用源码结构锁兜住。
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readSource } from './_source.js'
+
+const src = readSource()
+const core = src.slice(0, src.indexOf('// ══ 10-i18n'))
+
+test('React hooks 必须全部解构：源码里用到的每个 use* 都在解构列表里', () => {
+  const m = /const \{([^}]+)\} = React/.exec(core)
+  assert.ok(m, '找不到 React hooks 解构')
+  const declared = new Set(m[1].split(',').map(s => s.trim()).filter(Boolean))
+  const used = new Set()
+  for (const hit of src.matchAll(/\b(use[A-Z][A-Za-z]*)\s*\(/g)) used.add(hit[1])
+  // 只认 React 官方 hooks（useState/useEffect/useRef/useCallback/useMemo/useLayoutEffect/useReducer）
+  const official = [...used].filter(h => ['useState', 'useEffect', 'useRef', 'useCallback', 'useMemo', 'useLayoutEffect', 'useReducer'].includes(h))
+  const missing = official.filter(h => !declared.has(h))
+  assert.deepEqual(missing, [], `这些 hook 被使用但未从 React 解构：${missing.join(', ')}`)
+})
+
+test('每个 ref 的首次使用必须晚于 useRef 声明（防 TDZ 崩组件）', () => {
+  const decls = [...src.matchAll(/const\s+([A-Za-z_$][\w$]*)\s*=\s*useRef\s*\(/g)].map(m => ({ name: m[1], at: m.index }))
+  assert.ok(decls.length > 0, '找不到任何 useRef 声明')
+  const bad = []
+  for (const d of decls) {
+    // `X.current` 或 `X.current =` 的首次出现
+    const use = new RegExp(`\\b${d.name}\\.current\\b`).exec(src)
+    if (use && use.index < d.at) bad.push(`${d.name}（首次使用 ${use.index} < 声明 ${d.at}）`)
+  }
+  assert.deepEqual(bad, [], `ref 在声明前被使用（TDZ）：${bad.join('; ')}`)
+})

@@ -13,7 +13,7 @@ window.__ModuleLoader__.load({
   factory: require => {
     // ══ 00-core · 常量 / 小工具 / 消息读缓存 ══
     const React = require('react')
-    const { useCallback, useEffect, useRef, useState } = React
+    const { useCallback, useEffect, useMemo, useRef, useState } = React
     const SLOT = 'conversation.session.header.actions'
     const ROW_ID = 'message-ops'
     const OVERLAY_SLOT = 'shell.overlay'
@@ -3290,16 +3290,6 @@ window.__ModuleLoader__.load({
     function RevertDock(props) {
       const { sessionId, useSessions, inputActions } = props
       if (sessionId) __currentSessionId = sessionId
-      // 0.33.3：把会话切换广播出去。面板是独立 slot（拿不到 sessionId），
-      // 没有这个信号就会一直展示旧会话的列表并对其执行写操作。
-      if (sessionId && announcedSidRef.current !== sessionId && typeof window !== 'undefined') {
-        announcedSidRef.current = sessionId
-        try {
-          window.dispatchEvent(new CustomEvent(SESSION_EVENT, { detail: { sessionId } }))
-        } catch {
-          /* CustomEvent 不可用（旧宿主/测试桩）时静默 */
-        }
-      }
       const t = (props && props.t) || __t
       useLocaleRevision()
       // 0.24.0 P4：dock 也是 per-session 实例，登记时必须带 sessionId。
@@ -3330,6 +3320,20 @@ window.__ModuleLoader__.load({
       const [restoring, setRestoring] = useState(null)
       const [note, setNote] = useState('')
       const [styleInjected, setStyleInjected] = useState(false)
+
+      // 0.33.3：把会话切换广播出去。面板是独立 slot（拿不到 sessionId），没有这个
+      // 信号就会一直展示旧会话的列表并对其执行写操作。必须放在 ref 声明之后的
+      // effect 里 —— 写在 render 顶部会在 `announcedSidRef` 初始化前访问它（TDZ）。
+      useEffect(() => {
+        if (!sessionId || typeof window === 'undefined') return
+        if (announcedSidRef.current === sessionId) return
+        announcedSidRef.current = sessionId
+        try {
+          window.dispatchEvent(new CustomEvent(SESSION_EVENT, { detail: { sessionId } }))
+        } catch {
+          /* CustomEvent 不可用（旧宿主/测试桩）时静默 */
+        }
+      }, [sessionId])
 
       // opencode SessionRevertDock 视觉（v2 布局，DSH 令牌等价映射）
       useEffect(() => {

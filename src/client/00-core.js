@@ -1,6 +1,6 @@
     // ══ 00-core · 常量 / 小工具 / 消息读缓存 ══
     const React = require('react')
-    const { useCallback, useEffect, useRef, useState } = React
+    const { useCallback, useEffect, useMemo, useRef, useState } = React
     const SLOT = 'conversation.session.header.actions'
     const ROW_ID = 'message-ops'
     const OVERLAY_SLOT = 'shell.overlay'
