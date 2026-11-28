@@ -664,6 +664,9 @@ export function planRestore(events, restoreSeq, upToSeq, excludeSeqs) {
 
 /**
  * applyRestore：把 planRestore 的重放计划落定到 live session。
+ *
+ * @deprecated 0.34.2 起运行时改用 `ops-write.applyScriptLive`（与磁盘路径共用
+ * 同一份语义脚本）。本函数只保留为 parity/旧行为基线与测试夹具，新代码不得调用。
  * 引擎不支持取消遮蔽（SurfaceOp 无该变体），故实现为重放：
  * 0.6.0：每条消息以原类型 append、**干净文本（无前缀，对齐 opencode 干净恢复）**；先 append 一条 system 说明。
  */

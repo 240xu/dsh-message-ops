@@ -1505,6 +1505,7 @@ export function createMessageOpsTool({ defineTool, ops, ctx, authorizeTarget = a
       },
       upToSeq: {
         type: 'integer',
+        description: 'restore only: replay up to this seq (per-turn step); omitted = replay all pending turns.',
       },
     },
     output: {
@@ -1536,7 +1537,8 @@ export function createMessageOpsTool({ defineTool, ops, ctx, authorizeTarget = a
             result = await ops.delete(ctx, sessionId, args.seq)
             break
           case 'restore':
-            result = await ops.restore(ctx, sessionId, args.seq)
+            // 0.36.0：upToSeq 是「按轮恢复」的唯一入口，旧实现声明了参数却没传。
+            result = await ops.restore(ctx, sessionId, args.seq, args.upToSeq)
             break
           default:
             throw new OpsError(`unknown action: ${action}`, 400)

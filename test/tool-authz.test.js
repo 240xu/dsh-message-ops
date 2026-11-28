@@ -111,3 +111,36 @@ test('HTTP 围栏：宿主 connection.requestRejection 优先（401/403 原样�
   assert.equal(await fence(ctx, req, res), true, '宿主放行时必须进入业务（trustedHosts 站点不再整站 403）')
   assert.equal(res.statusCode, 0)
 })
+
+test('工具 restore：upToSeq 必须透传给 ops.restore（按轮恢复）', async () => {
+  const calls = []
+  const ops = {
+    list: () => ({ session: { id: SESSION_A }, running: false, total: 0, visibleCount: 0, messages: [] }),
+    revert: () => ({}),
+    delete: () => ({}),
+    restore: (ctx, id, seq, upToSeq) => {
+      calls.push([id, seq, upToSeq])
+      return { restoredCount: 1, skipped: 0, range: { startSeq: 1, endSeq: 2 }, eventSeqs: [7] }
+    },
+  }
+  const tool = makeTool(ops)
+  const out = await tool.execute({ action: 'restore', sessionId: SESSION_A, seq: 2, upToSeq: 5 }, execFor('/workspace/a'))
+  assert.deepEqual(calls, [[SESSION_A, 2, 5]], 'restore 的 upToSeq 不得丢失')
+  assert.match(out, /restore ok/)
+})
+
+test('工具 revert/delete：把 seq 原样传给对应 ops，未知 action 返回 failed 文本', async () => {
+  const calls = []
+  const ops = {
+    list: () => ({ session: { id: SESSION_A }, running: false, total: 0, visibleCount: 0, messages: [] }),
+    revert: (ctx, id, seq) => { calls.push(['revert', id, seq]); return { mode: 'revert', seq, shadowedCount: 1, eventSeq: 9 } },
+    delete: (ctx, id, seq) => { calls.push(['delete', id, seq]); return { mode: 'delete', seq, shadowedCount: 1, eventSeq: 10 } },
+    restore: () => ({}),
+  }
+  const tool = makeTool(ops)
+  await tool.execute({ action: 'revert', sessionId: SESSION_A, seq: 3 }, execFor('/workspace/a'))
+  await tool.execute({ action: 'delete', sessionId: SESSION_A, seq: 4 }, execFor('/workspace/a'))
+  assert.deepEqual(calls, [['revert', SESSION_A, 3], ['delete', SESSION_A, 4]])
+  const bad = await tool.execute({ action: 'nuke', sessionId: SESSION_A }, execFor('/workspace/a'))
+  assert.match(bad, /^nuke failed: /, '未知动作必须显式失败，不得静默')
+})
