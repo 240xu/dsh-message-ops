@@ -24,7 +24,7 @@ const {
 
 const SID = 'session-55555555-6666-4777-8888-999999999999'
 
-function setup(t, { live = false, archiveFails = false } = {}) {
+function setup(t, { live = false, archiveFails = false, unarchiveRejects = false } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-trash-archive-'))
   const prev = process.env.DSH_HOME
   process.env.DSH_HOME = home
@@ -36,6 +36,10 @@ function setup(t, { live = false, archiveFails = false } = {}) {
   const workspaces = { w1: { path: '/tmp/project', sessionIds: [SID] } }
   const global = { initialized: true, archivedSessionIds: [], pinnedSessionIds: [SID] }
   const calls = { archive: [], unarchive: [], pin: [], workspacePuts: 0, globalSets: 0 }
+  // 真机宿主的 unarchiveSession 只接受一种 id 拼写，并且会先触发
+  // workspace/session-unarchiving（= assertUnarchiveAllowed）。这里按真实语义模拟：
+  // 只有裸 uuid 可识别；插件自己的放行集合必须覆盖全变体（0.35.4 P1）。
+  const canonicalId = SID.replace(/^session-/, '')
   const registry = {
     async archiveSession(id) {
       if (archiveFails) throw new Error('activity still running')
@@ -44,6 +48,8 @@ function setup(t, { live = false, archiveFails = false } = {}) {
       global.pinnedSessionIds = global.pinnedSessionIds.filter(x => x !== id)
     },
     async unarchiveSession(id) {
+      assertUnarchiveAllowed(id)
+      if (unarchiveRejects || id !== canonicalId) throw new Error('unknown session id: ' + id)
       calls.unarchive.push(id)
       global.archivedSessionIds = global.archivedSessionIds.filter(x => x !== id)
     },
@@ -113,7 +119,7 @@ test('live 会话：只 archive、不搬文件，restore 取消 archive 并恢�
 
   const restored = await restoreTrash(ctx, entries[0].trashId)
   assert.equal(restored.ok, true)
-  assert.deepEqual(calls.unarchive, [SID])
+  assert.deepEqual(calls.unarchive, [SID.replace(/^session-/, '')], '按宿主可识别的拼写取消归档')
   assert.deepEqual(calls.pin, [SID], 'archive 会清 pin，恢复时必须补回')
   assert.equal(fs.existsSync(dir), true)
 })
@@ -147,7 +153,7 @@ test('archive 模式下 restore：搬回文件 + 恢复投影 + unarchive + pin'
   assert.equal(out.ok, true)
   assert.equal(fs.existsSync(path.join(dir, 'session.v4.jsonl.zstd')), true)
   assert.equal(proj.has(SID), true, '投影行恢复')
-  assert.deepEqual(calls.unarchive, [SID])
+  assert.deepEqual(calls.unarchive, [SID.replace(/^session-/, '')])
   assert.deepEqual(calls.pin, [SID])
   assert.equal(fs.existsSync(path.join(trashRoot(), trashId)), false, 'manifest 清理')
 })
@@ -162,4 +168,15 @@ test('官方 Unarchive 不得放出回收站里的会话（插件自己的 resto
   await restoreTrash(ctx, trashId)
   assert.equal(findTrashBySession(SID), null)
   assert.doesNotThrow(() => assertUnarchiveAllowed(SID))
+})
+
+
+test('unarchive 两种拼写都被拒 → restore 明确失败（不得静默 200）', async (t) => {
+  const { ctx, global } = setup(t, { live: true, unarchiveRejects: true })
+  const { trashId } = await deleteSessionToTrash(ctx, SID, '会话标题')
+  await assert.rejects(
+    () => restoreTrash(ctx, trashId),
+    e => e instanceof OpsError && e.status === 500 && /unarchive failed/.test(e.message),
+  )
+  assert.equal(global.archivedSessionIds.includes(SID), true, '失败后不能假装已归档')
 })

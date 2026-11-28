@@ -363,17 +363,23 @@ export function findTrashBySession(sessionId) {
  * @throws {OpsError} 409 = 已在回收站，必须先恢复或永久删除
  */
 export function assertUnarchiveAllowed(sessionId) {
-  if (isSessionId(sessionId) && allowedUnarchive.has(sessionId)) return
+  // 0.35.4：宿主事件里的 id 拼写不一定等于 manifest 里的那一种（裸 uuid vs
+  // session-<uuid>）。允许集合与判断都按全变体归一，否则插件自己的 restore
+  // 会被自己的闸 409，随后 unarchive 被吞掉 → 侧栏永远不回来（真机 P1）。
+  if (isSessionId(sessionId) && sessionIdVariants(sessionId).some(v => allowedUnarchive.has(v))) return
   const hit = isSessionId(sessionId) ? findTrashBySession(sessionId) : null
   if (hit) {
     throw new OpsError('session is in message-ops trash; use its Restore action instead of unarchive', 409)
   }
 }
 
-/** 插件 restore 期间放行官方 unarchiving 事件。 */
+/** 插件 restore 期间放行官方 unarchiving 事件（按全变体登记）。 */
 function markUnarchiveAllowed(sessionId) {
-  allowedUnarchive.add(sessionId)
-  return () => allowedUnarchive.delete(sessionId)
+  const variants = sessionIdVariants(sessionId)
+  for (const variant of variants) allowedUnarchive.add(variant)
+  return () => {
+    for (const variant of variants) allowedUnarchive.delete(variant)
+  }
 }
 
 function readManifest(trashId) {
@@ -477,14 +483,18 @@ async function archiveByVariant(registry, sessionId) {
 }
 
 async function unarchiveByVariant(registry, sessionId) {
+  let lastError = null
   for (const variant of sessionIdVariants(sessionId)) {
     try {
       await registry.unarchiveSession(variant)
-      return
-    } catch {
-      /* try next */
+      return variant
+    } catch (err) {
+      lastError = err
     }
   }
+  // 0.35.4：静默吞掉会让 restore 返回 200 但侧栏行永远不回来（真机 P1）。
+  // 两种拼写都失败 → 明确报错，让用户/日志看到未归档状态。
+  throw new OpsError(`unarchive failed: ${lastError && lastError.message ? lastError.message : 'registry rejected both id variants'}`, 500)
 }
 
 /**
