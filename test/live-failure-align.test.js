@@ -141,17 +141,16 @@ test('restore 规划阶段失败：零 append、不得推进游标', async () =>
   assert.equal(h.phases.length, 0, '没开窗口就推进游标会让下一轮 turn 号错位')
 })
 
-test('agents 服务缺失：拒绝写合成 turn（游标推不动 = 下一轮重号）', async () => {
+test('agents 服务缺失：告警但照写（本机 profile 恒缺失，硬拒绝会堵死所有写操作）', async () => {
   const events = fixtureEvents()
   const h = ctxFor({ log: events, nodes: [2, 9, 14] })
-  // 去掉 agents 服务（模拟错误 composition / 老宿主）
+  // 去掉 agents 服务（模拟本机 profile / 老宿主）
   h.ctx.get = n => (n === 'sessions' ? h.ctx.sessions : undefined)
   delete h.ctx.agents
-  await assert.rejects(
-    () => opsCommit(h.ctx, 'delete', SID, 14),
-    e => e.status === 409 && /agents service is unavailable/.test(e.message),
-  )
-  assert.deepEqual(h.appended, [], '拒绝时不得写任何事件')
+  const out = await opsCommit(h.ctx, 'delete', SID, 14)
+  assert.equal(out.ok, true, 'agents 缺失不得阻断写路径')
+  assert.equal(out.turnAligned, false, '推不动游标要如实报告')
+  assert.ok(h.appended.some(e => e.type === 'turn/end'), '合成窗口仍要闭合')
 })
 
 test('restore 执行阶段失败：窗口闭合一次且游标推进', async () => {

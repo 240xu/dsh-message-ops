@@ -522,26 +522,37 @@ function withWriteLock(key, task) {
 }
 
 /**
- * live 合成 turn 前置闸：宿主的 agents 服务必须存在。
+ * live 合成 turn 的 agents 服务探测（**告警，不阻断**）。
  *
- * 0.33.5（sec/srv 审计）：没有 agents 服务时 `alignLiveTurnCursor` 必然返回 false，
- * 合成 turn 落盘后宿主游标推不动 → 下一轮 turn 重号 → 整份日志拒读。
- * 旧实现 fail-open（照写、只在响应里给 turnAligned:false，客户端零消费）。
+ * 0.33.5 曾在这里 fail-closed（409），真机证明本机 profile 的插件上下文根本拿不到
+ * `agents`（`sessions/sessionController/...` 也多为 undefined）—— 一旦阻断，所有
+ * 回撤/删除/恢复都不可用。宿主在加载/唤醒时会从日志重建生命周期，实测照写不会
+ * 让日志不可加载，因此恢复 fail-open，只在首次缺失时告警一次。
+ *
+ * 残留风险（文档化）：agents 缺失时既无法检测 maintenance 相位、也无法推进
+ * `lastTurn`；若宿主随后用旧游标开新 turn，可能出现重号。该风险在本机 profile
+ * 下不可消除（没有可用 seam），只能观察日志告警。
  * @param {object} ctx 插件上下文
  * @param {object} session 目标会话
  * @param {{synthetic?:boolean}} win 窗口规划
+ * @returns {boolean} agents 服务是否可见
  */
-function assertAgentsService(ctx, session, win) {
-  if (!win || win.synthetic !== true) return
+let agentsMissingWarned = false
+function agentsServiceVisible(ctx, session, win) {
+  if (!win || win.synthetic !== true) return true
   let agents = null
   try {
     agents = ctx && ctx.agents ? ctx.agents : ctx && typeof ctx.get === 'function' ? ctx.get('agents') : null
   } catch {
     agents = null
   }
-  if (!agents) {
-    throw new OpsError('host agents service is unavailable; refusing to write a synthetic turn (the turn cursor cannot be advanced)', 409)
+  if (!agents && !agentsMissingWarned) {
+    agentsMissingWarned = true
+    console.warn(
+      '[message-ops] host agents service is not visible to this plugin; synthetic turns are written without advancing the host turn cursor',
+    )
   }
+  return !!agents
 }
 
 /**
@@ -1155,12 +1166,8 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
       // 写完无法推进 lastTurn，宿主下一轮会重号，整份日志被拒读。
       const phaseErr = livePhaseError(targetCtx, session)
       if (phaseErr) throw withResolveDiag(phaseErr, diag)
-      // 0.33.5：agents 服务缺失时不能写合成窗口（游标推不动 = 下一轮重号）。
-      try {
-        assertAgentsService(targetCtx, session, win)
-      } catch (err) {
-        throw withResolveDiag(err, diag)
-      }
+      // 0.33.10：agents 缺失只告警（本机 profile 恒缺失，硬拒绝会堵死所有写操作）。
+      agentsServiceVisible(targetCtx, session, win)
       let closed = false
       let windowOpened = false
       const closeWindow = () => {
@@ -1348,8 +1355,8 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
       // 先读盘会把已存在的 marker 判成不存在 → 404）。
       const sourceEvents = liveEvents || (await readSessionFileAsync(logPath)).events
       ;({ win, plan } = buildPlan(sourceEvents))
-      // 0.33.5：agents 服务缺失 → 不写合成窗口（同 opsCommit）。
-      assertAgentsService(targetCtx, acq.session, win)
+      // 0.33.10：同 opsCommit —— agents 缺失只告警，不阻断。
+      agentsServiceVisible(targetCtx, acq.session, win)
       for (const pre of noticeWindowPreamble(win)) {
         acq.session.append(pre.kind, pre.data)
         if (pre.kind === 'turn/start') windowOpened = true
