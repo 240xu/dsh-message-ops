@@ -2943,7 +2943,6 @@ window.__ModuleLoader__.load({
       }, [styleInjected])
 
       useEffect(() => {
-        syncSyntheticTurnStyle([])
         let alive = true
         const onChange = () => load()
         window.addEventListener(CHANGED_EVENT, onChange)
@@ -3003,8 +3002,7 @@ window.__ModuleLoader__.load({
         return () => {
           alive = false
           loadRef.current = () => {}
-          syncSyntheticTurnStyle([])
-          window.removeEventListener(CHANGED_EVENT, onChange)
+            window.removeEventListener(CHANGED_EVENT, onChange)
         }
       }, [sessionId])
 
@@ -3094,6 +3092,9 @@ window.__ModuleLoader__.load({
           })
           .catch(reason => {
             notifyDone(errText(reason, t('errorPrefix')), 'error')
+            // 409（标记已被后续回撤取代 / 已恢复）时这一行已经失效：重拉列表把它摘掉，
+            // 否则用户会对着一个点了就报错的死按钮继续点。
+            emitChanged()
           })
           .finally(() => setRestoring(null))
       }
@@ -3263,6 +3264,10 @@ window.__ModuleLoader__.load({
             const idx = buildIndex(d)
             // 0.25.0：把服务端 isRunning 一起缓存 —— 注入器是纯 DOM 闭包，拿不到
             // useSessions，只能靠这里带出来的 running 给按钮做状态提示。
+            // 合成 turn 的宿主过程行（「Completed in 1s」）必须隐藏。0.28.x：这条
+            // 规则原先只挂在 dock 组件里 —— dock 卸载后旧合成 turn 又露出，且没有
+            // marker 时根本不隐藏。移到取数路径 = 每个会话首次取数就生效。
+            syncSyntheticTurnStyle((d && d.messages) || [])
             rowsCache = { sid: sid, rows: rows, idx: idx, at: Date.now(), running: d && d.running === true }
             return rowsCache
           })

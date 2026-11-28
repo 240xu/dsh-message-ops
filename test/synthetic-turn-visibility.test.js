@@ -39,6 +39,16 @@ function fakeDocument() {
   }
 }
 
+test('隐藏规则挂在取数路径（不依赖 dock 挂载）—— dock 卸载后旧合成 turn 不复活', () => {
+  // 0.28.x 审计：这条规则原先只在 dock 组件里调用，dock 卸载时还主动清空 style，
+  // 于是「刷新页面 / 标记已提交（dock 不渲染）」时旧合成 turn 的「Completed in 1s」又露出来。
+  const fetchStart = src.indexOf('var fetchRows = sidIn =>')
+  assert.ok(fetchStart >= 0, '找不到 fetchRows')
+  const fetchBlock = src.slice(fetchStart, src.indexOf('// ═══ 0.9.1', fetchStart))
+  assert.match(fetchBlock, /syncSyntheticTurnStyle\(/, 'fetchRows 必须应用合成 turn 隐藏')
+  assert.doesNotMatch(src, /syncSyntheticTurnStyle\(\[\]\)/, '不得在挂载/卸载时清空 style（会复活旧合成 turn）')
+})
+
 test('客户端按 syntheticTurn 隐藏旧/新合成 turn 的宿主过程行', () => {
   const doc = fakeDocument()
   const idLine = src.match(/const SYNTHETIC_TURN_STYLE_ID = '[^']+'/)[0]

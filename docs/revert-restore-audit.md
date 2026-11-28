@@ -1,0 +1,99 @@
+# 回撤 / 恢复 / 编辑并重发 —— 逐项功能↔代码矩阵（2026-11-28 审计）
+
+范围：`@240xu/dsh-message-ops` 0.28.x。本文件是审计记录，不是使用文档。
+判定口径：**正确** = 代码与产品语义一致且有真执行测试；**已修** = 本轮修掉并加了回归锁；
+**缺口** = 功能缺失或只覆盖一半；**债务** = 实现可用但结构不干净。
+
+## 1. 回撤
+
+| 功能 | 代码位置 | 判定 | 证据 / 说明 |
+| --- | --- | --- | --- |
+| 单条回撤（铅笔） | `src/client.js · runUserRevert` | 正确 | node-key → seq 精确查表；POST /revert；成功后标遮蔽 + 回填 + `afterWrite` |
+| 回撤目标必须是可见真实用户输入 | `pickRevertTarget` / `isRevertTarget` | 已修（0.27→0.28） | 0.27 要求 `row.sourceKind`，但行表没这个字段 → `/undo` 永不命中（假绿）；现由 `revertRowsOf` 单点构建行表 |
+| /undo | `runUndo` | 已修 | 与按钮共用 `afterWrite` 收尾；回填失败现在会 warn（原先静默） |
+| 重复点击 409 | `markRowsShadowedFrom` + `btn.disabled` | 正确 | 成功后立刻把该行及之后标 shadowed，刷新窗内再点选不到同一 seq |
+| 遮蔽集（不是数值区间） | `src/ops-core.js · planRevert` / `markerShadowedSeqs` | 正确 | 宿主按节点序 splice；数值区间会把早已遮蔽的历史一起算进来（AB6F 事故） |
+| 节点 0 护栏 | `planRevert` | 正确 | 回撤头节点（system prompt）本地先 409，不赌宿主 |
+| 回撤 marker 文案 | `src/ops-core.js · buildMarkerText` 等 | 债务 | 中文 + `seq N` 仍会进模型上下文（宿主把 marker 当 system 消息） |
+
+## 2. 恢复（重放）
+
+| 功能 | 代码位置 | 判定 | 证据 / 说明 |
+| --- | --- | --- | --- |
+| 恢复 = 重放 | `planRestore` / `applyRestore` | 正确 | 引擎无「取消遮蔽」原语；副本落在尾部、原区间保持遮蔽 |
+| 恢复候选 = 真实用户输入 + 助手回复 | `isReplayableMessage` | 已修 | 注入行（runtime-context / skill-catalog / time-context / compact-checkpoint）原先被当消息：一条回撤在 dock 里冒出 `#35/#36/#37` 垃圾行，且恢复会把 `<system-reminder>` 再发一遍 |
+| 候选 = marker 真正遮蔽的节点 | `markerShadowedSeqs` + `restoreProgress` | 正确 | 索引版与直算版同源（测试锁等价性） |
+| 按轮步进（upToSeq） | `planRestore` 的 `stepCap` | 正确 | 被 cap 挡住的候选不计 skipped（它们仍遮蔽，不是「跳过」） |
+| 空可重放区间 | `restoreNoticeText` / `complete` | 正确 | 0.5.6 语义：停用标记而不是 409 死按钮 |
+| 恢复副本可见性 | `replayEventData` / `userReplaySource` | 正确 | 副本 `source.kind='user'` + `replayedFrom`；真机验证副本作为用户气泡出现 |
+| 副本不算「已提交」 | `applyLiveCommitted` 的 `replayedFrom` 闸 | 正确 | 否则部分恢复后 dock 立刻消失、剩余轮无法再恢复 |
+| live / disk 双路径 | `src/index.js · opsRestore` | 债务 | 两条路径各写一遍 append 序列；行为靠测试对齐，容易漂移（0.29 收成一个 service） |
+
+## 3. 恢复 dock（展开框）
+
+| 功能 | 代码位置 | 判定 | 证据 / 说明 |
+| --- | --- | --- | --- |
+| 只显示活跃标记 | `activeMarkers` + `isActiveMarker` | 正确 | 排除已恢复、已提交、被后续回撤遮蔽、自噬 marker |
+| 标题计数 | `RevertDock` 的 `shadowCount` | 正确 | 统计 range 内 `visible:false` 的消息（去重）；恢复是重放，不改变「仍遮蔽」的条数 |
+| 折叠态预览 | `dockPreviewOf` | 已修 | 原显示 marker 自己的 notice（`[消息回滚] 已回滚到 seq 34…`）；现在显示第一条待恢复轮的内容，且不带 `(+n)` |
+| 行文案 | `dockRowText` | 已修 | 无文本轮原显示 `#35 · #35`；同值只显示一次 |
+| 行分组 | `groupPendingTurns` | 已修 | 原「user 就开新轮」会把一条消息后的助手回复拆开；改按 turn 号分组 |
+| 行顺序 / 嵌套 marker | `dockRows` | 正确 | 按 marker seq、轮 seq 升序；自噬 marker 前端过滤 |
+| 部分恢复后的状态 | `restoreRow` 重拉 + `restoreComplete` | 正确 | 已恢复的轮从列表消失，剩余轮仍可点 |
+| 展开态保持 | 0.19 决定 | 正确 | 只由用户点击改变，操作不再自动折叠 |
+| 恢复按钮可访问性 | 头部 | 已修 | 头部不再 `role=button` 套 `<button>`（嵌套交互元素） |
+| 409 后行不刷新 | `restoreRow` catch | 已修 | 恢复失败（标记已被后续回撤取代）时原先不重拉，坏行留成死按钮；现在 catch 里 `emitChanged()` 触发 dock 重算 |
+
+## 4. 编辑并重发
+
+| 功能 | 代码位置 | 判定 | 证据 / 说明 |
+| --- | --- | --- | --- |
+| 就地编辑（0.28.0） | `openInlineEdit` + `test/edit-inplace.test.js` | 正确 | 真 DOM 测试：挂载位置/预填全文/Enter/Esc/IME/运行态/失败语义/重建重挂 |
+| 官方发送面 | `promptEditedText` | 正确 | `sessions.using` + `prompt([{type:text}], 'queue')`，source 自报 `messageEdit` |
+| 失败语义 | `sendEditAndRevert` | 正确 | revert 失败保留编辑区与文本；send 失败把文本写回草稿并 warn |
+| 宿主重建后重挂 | `rehydrateInlineEdit` | 正确 | 按 `data-mops-seq` 挂回新块，文本随元素保留 |
+| 浮层残留 | — | 正确 | `EditResendOverlay` / `EDIT_EVENT` / `useAnchoredPosition` 依赖已删除（E1 回归锁） |
+
+## 5. 回填 composer
+
+| 功能 | 代码位置 | 判定 | 证据 / 说明 |
+| --- | --- | --- | --- |
+| 单点回填 | `refillComposer` | 正确 | 写宿主草稿键 + 尽力更新活编辑器；失败诚实返回 |
+| 行表判据 | `revertRowsOf` | 已修 | 以 `sourceKind` 为准（正则只兜无字段的旧载荷）；阴影行保留给配对/回填 |
+| 跨会话保护 | `inputActionsFor(rawSid)` | 正确 | 绝不把别的会话的编辑器当自己的 |
+| 回填失败提示 | `afterWrite(..., level)` | 已修 | `/undo` 原先静默；现在与按钮一致 warn |
+
+## 6. 面板（OpsPanel）
+
+| 功能 | 代码位置 | 判定 | 证据 / 说明 |
+| --- | --- | --- | --- |
+| 列表 / 全文预览 / 键盘 | `OpsPanel` | 正确 | 前几轮审计已修（全文走 /text 或 fullText，缓存 + 防抖） |
+| 面板回撤 | `runAction('revert')` | 债务 | 只对 user 行回填；对 assistant 行不回填（有意：该轮用户消息仍可见，回填会重复）；收尾是 emitChanged + 延迟重拉，与 `afterWrite` 两套 |
+| 面板删除 | `runAction('delete')` | 正确 | 单条遮蔽；头节点/marker 自身由服务端 409 |
+| 面板分叉 | `forkFromUserMessage` | 正确 | before 语义；原文回输入框 |
+| 面板恢复 | — | 缺口 | 恢复只在 dock；面板没有 restore 动作（标记行只能看不能恢复） |
+| 会话删除 | `deleteSession` | 正确 | 标题二次确认 + 409 运行中 |
+
+## 7. 可见性与收尾
+
+| 功能 | 代码位置 | 判定 | 证据 / 说明 |
+| --- | --- | --- | --- |
+| 遮蔽行隐藏 | `applySurfaceVisibility` | 正确 | 按 node-key ↔ seq 精确查表；append 语义下 DOM 仍有行，用 `hidden="until-found"` |
+| 合成 turn 的宿主壳 | `syncSyntheticTurnStyle` | 已修 | 原先只在 dock 里调用、dock 卸载时清空 → 刷新/标记已提交后旧合成 turn 的「Completed in 1s」复活；现挂到 `fetchRows` 取数路径 |
+| 写后收尾 | `afterWrite` | 已修 | 原 `runUserRevert` / `/undo` 各写一遍；现单点（notify → emitChanged → openSession → 重算隐藏） |
+
+## 8. 死代码 / 假绿灯（本轮清理）
+
+- `previewFirst`、`markerRange`：只写不读，已删。
+- `installUserRevertInjector` 里的 `norm` 闭包：行表迁到 `revertRowsOf` 后无引用，已删。
+- `runUserRevert` 里手写的 `rowsCache.at = 0`：`emitChanged` 已做，冗余删除。
+- `syncSyntheticTurnStyle([])` 两处：导致旧合成 turn 复活，删除。
+- 假绿灯教训：`pickRevertTarget` 的单元测试用手造行（带 `sourceKind`），而生产行表没有该字段 —— 测试全绿、功能全坏。凡「选择器依赖行表字段」的改动，必须同时锁行表构建函数（本次补 `revertRowsOf` 真执行）。
+
+## 9. 仍未做（0.29 计划）
+
+1. `src/client.js` 模块化 + esbuild（当前 4500 行单文件）；先拆 `dock` / `panel` / `revert` / `edit`。
+2. 服务端回撤/恢复收成一个 service，live 与 disk 单一路径。
+3. dock 409 后刷新列表。
+4. 面板补恢复动作（或明确只由 dock 承担，并在面板里给出「去贴条恢复」的指引）。
+5. 恢复通知 marker 文案仍是中文 + `seq N`（模型可见），考虑改成结构化字段。

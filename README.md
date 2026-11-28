@@ -1650,3 +1650,35 @@ DOM 注入；官方 `InlineEditor` primitive 存在（Enter 保存 / Shift+Enter
 - 真机（Chrome/CDP）：铅笔 → 编辑区出现在消息下方（截图见交接记录）、Esc 关闭零副作用、
   「Undo and send」→ 回撤 10 行 + 新消息入 transcript（本机未配模型，回合按
   `MISSING_CREDENTIAL` 失败，属预览环境预期）。
+
+### 0.28.1 · 回撤/恢复逐项审计：贴条垃圾行、折叠预览、`/undo` 假绿
+
+用户：「撤销了之后它会有一个恢复，但这个恢复明显有问题，就是那个恢复的展开框，
+还有那个撤销的逻辑相关的代码是否干净？仔细审计」。逐项矩阵见
+`docs/revert-restore-audit.md`。
+
+**真机复现的贴条问题**（回撤一条用户消息后，展开框出现 4 行）：
+
+| 现象 | 根因 | 修法 |
+|---|---|---|
+| `#35` / `#36` / `#37` 三行没有内容 | 恢复候选把注入行（`agent-instructions` / `skill-catalog` / `time-context` / `compact-checkpoint`）当消息 | 候选取「真实用户输入 + 助手回复」（`isReplayableMessage`），注入行计入 `skipped` |
+| 折叠态显示 `[消息回滚] 已回滚到 seq 34…` | 头部预览取了 marker 自己的 notice | 改取第一条待恢复轮的纯内容（`dockPreviewOf`），不带行内 `(+n)` |
+| 行文案 `#35 · #35` | 无文本轮的 preview 就是 `#seq`，又拼了一次前缀 | `dockRowText` 同值只显示一次 |
+| 一条消息的回复被拆到下一行 | 分组按「遇 user 就开新轮」 | 改按 turn 号分组（`groupPendingTurns`） |
+| 失败后坏行不消失 | 409 catch 里不重拉 | catch 里 `emitChanged()`，dock 重算活跃标记 |
+
+**`/undo` 的假绿灯**：0.27 的 `pickRevertTarget` 要求 `row.sourceKind === 'user'`，
+但 `fetchRows` 的行表**没有这个字段** → 生产环境 `/undo` 永远选不到目标，而单元测试
+用手造行（带字段）全绿。现在行表由 `revertRowsOf` 单点构建（带 `sourceKind`，
+以它为准过滤注入行），并补了「行表 → 选择器」的真执行锁。
+
+**收尾单点**：`runUserRevert` 与 `/undo` 原先各写一遍
+`mark → refill → notify → emitChanged → openSession → refresh`，且 `/undo` 回填失败静默。
+统一走 `afterWrite(rawSid, msg, level)`；回填失败两条路径都 warn。
+
+**合成 turn 的宿主壳**（「Completed in 1s」）：隐藏规则原先只挂在 dock 组件里，
+dock 卸载/页面刷新后旧合成 turn 复活；现挂到取数路径（`fetchRows`），
+真机刷新验证 4 个合成 turn 全部 `display:none`。
+
+验证：**477 tests / 473 pass / 4 skip / 0 fail**；真机（预览 DSH + CDP）：
+折叠预览为消息内容、展开 1 行、Restore 后副本出现在末尾、`/undo` 正常回填。

@@ -238,6 +238,16 @@ test('③ 生产链路：/messages 行表必须带 sourceKind，/undo 才选得�
   assert.equal(pick(rows).seq, 12, '/undo 必须选到最后一条可见真实用户输入')
 })
 
+test('③ 恢复失败（409 标记已失效）后必须重拉贴条，不留死按钮', () => {
+  const start = src.indexOf('const restoreRow = row =>')
+  assert.ok(start >= 0, '找不到 restoreRow')
+  const body = src.slice(start, src.indexOf('// 0.5.2（P2）', start))
+  const catchAt = body.indexOf('.catch(')
+  assert.ok(catchAt > 0, '找不到失败分支')
+  const tail = body.slice(catchAt)
+  assert.match(tail, /emitChanged\(\)/, '失败后必须 emitChanged 让 dock 重拉（否则坏行一直挂着）')
+})
+
 // ── ② dock 行标签 ─────────────────────────────────────────────────────────
 test('② dock 行标签用本轮 upTo，不用 marker 自身 seq（否则每行同号）', () => {
   const label = extractClientFn('dockRowLabel')
