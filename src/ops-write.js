@@ -23,6 +23,7 @@ import {
   buildMarkerEvent,
   buildRestoreNoticeEvent,
   buildReplayEvent,
+  applySurfaceReplace,
 } from './ops-core.js'
 
 /**
@@ -157,4 +158,88 @@ export function materializeDisk(script, { startSeq, baseTime, version = 4 }) {
   const endStep = script.kind === 'restore' ? script.finalStep : script.win.step
   for (const post of noticeWindowPostamble({ ...script.win, step: endStep })) push(post.kind, post.data)
   return { batch, markerSeq, endStep }
+}
+
+
+/**
+ * 把同一份语义脚本落到 live 引擎（0.34.2 M3）。
+ *
+ * 与 materializeDisk 的区别只有「怎么落地」：live 由引擎分配 seq/time，
+ * replace 必须走 applySurfaceReplace（写端 surfaceOp 拼写探测的唯一所有者），
+ * 其余步骤用 ops-core 的 builder 生成 data 再 `session.append`。
+ *
+ * 不变式：**要么没开窗口，要么窗口恰好闭合一次**。失败时内部先闭合再抛出，
+ * 调用方据 `state.windowOpened` 决定是否推进宿主 turn 游标。
+ * @param {object} session 宿主会话（append 接口）
+ * @param {object} script buildCommitScript / buildRestoreScript 的结果
+ * @param {{windowOpened?:boolean, closed?:boolean, emitted?:Array}} [state] 跨 catch 读取的落盘状态
+ * @returns {{windowOpened:boolean, closed:boolean, emitted:Array}} 状态（与入参同一对象）
+ */
+export function applyScriptLive(session, script, state = {}) {
+  if (!state || typeof state !== 'object') throw new TypeError('applyScriptLive: state must be an object')
+  if (!Array.isArray(state.emitted)) state.emitted = []
+  if (typeof state.windowOpened !== 'boolean') state.windowOpened = false
+  if (typeof state.closed !== 'boolean') state.closed = false
+  const emit = (kind, data, opts) => {
+    const event = session.append(kind, data, opts)
+    if (event) state.emitted.push(event)
+    return event
+  }
+  const closeWindow = () => {
+    if (state.closed) return
+    state.closed = true
+    const endStep = script.kind === 'restore' ? script.finalStep : script.win.step
+    for (const post of noticeWindowPostamble({ ...script.win, step: endStep })) {
+      try {
+        emit(post.kind, post.data)
+      } catch {
+        /* postamble 被引擎拒：不让它覆盖已经成功的核心写入 */
+      }
+    }
+  }
+  try {
+    for (const pre of noticeWindowPreamble(script.win)) {
+      emit(pre.kind, pre.data)
+      if (pre.kind === 'turn/start') state.windowOpened = true
+    }
+    for (const step of script.steps) {
+      switch (step.form) {
+        case 'replace': {
+          const event = applySurfaceReplace(session, step.startSeq, step.endSeq, step.shadowedSeqs, script.text, step.turnStep)
+          if (event) state.emitted.push(event)
+          break
+        }
+        case 'notice': {
+          const built = buildRestoreNoticeEvent({
+            seq: 0,
+            time: 0,
+            turnStep: step.turnStep,
+            version: 4,
+            text: step.text,
+            restoreSeq: step.restoreSeq,
+            discard: step.discard,
+            restoredSourceSeqs: step.restoredSourceSeqs,
+          })
+          emit(built.type, built.data, { surfaceOp: built.surfaceOp })
+          break
+        }
+        case 'advance':
+          emit('step/end', { turn: step.turn, step: step.fromStep })
+          emit('step/start', { turn: step.turn, step: step.toStep })
+          break
+        case 'replay': {
+          const built = buildReplayEvent({ seq: 0, time: 0, version: 4, item: step.item, turnStep: step.turnStep })
+          emit(built.type, built.data, { surfaceOp: built.surfaceOp })
+          break
+        }
+        default:
+          throw new Error(`applyScriptLive: unknown step form ${String(step.form)}`)
+      }
+    }
+    closeWindow()
+    return state
+  } catch (error) {
+    closeWindow()
+    throw error
+  }
 }

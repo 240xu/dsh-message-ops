@@ -37,7 +37,7 @@ import {
   buildMarkerEvent, buildRestoreNoticeEvent, buildReplayEvent, planRestore, restoreProgress,
   applySurfaceReplace, expandSourceSeqs, alignLiveTurnCursor,
 } from '../src/ops-core.js'
-import { buildRestoreScript } from '../src/ops-write.js'
+import { applyScriptLive, buildCommitScript, buildRestoreScript } from '../src/ops-write.js'
 
 const HEADER = { type: 'session', version: 4, id: 'contract-test', createdAt: 1, isSeeded: false, delegationDepth: 0 }
 
@@ -183,18 +183,35 @@ test('applySurfaceReplace：区间成员必须展开且保持首次出现顺序'
   assert.deepEqual(appended[0].sourceEventSeqs, [3, 4, 5, 6, 7])
 })
 
-test('postamble 必须幂等：成功路径闭合后 catch 不得再写第二遍', async () => {
-  // 复刻 0.11.2 的回归：postamble 在成功路径写入后，若随后 flush 抛错，
-  // 旧 catch 会再写一遍 → 日志出现 step/end,turn/end,step/end,turn/end，
-  // 宿主读盘判 `step/end does not match an open turn and step`，整份会话 corrupt。
-  const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
-  const start = src.indexOf('const closeWindow = () => {')
-  assert.ok(start > 0, '找不到 closeWindow 幂等闭合器')
-  const block = src.slice(start, src.indexOf('} finally {', start))
-  assert.ok(block.length > 0, '找不到 opsCommit 的窗口闭合代码')
-  const writes = (block.match(/session\.append\(post\.kind/g) || []).length
-  assert.equal(writes, 1, `postamble 落盘只能有一处，实测 ${writes} 处（多于 1 就会出现重复闭合）`)
-  assert.match(block, /if \(closed\) return/, '必须用幂等标志挡住第二次闭合')
+test('postamble 必须幂等：成功/失败路径都只闭合一次（0.34.2 真执行）', async () => {
+  // 复刻 0.11.2 的回归：postamble 在成功路径写入后若 catch 再写一遍，日志会出现
+  // step/end,turn/end,step/end,turn/end，宿主判 corrupt。0.34.2 起窗口闭合收敛到
+  // ops-write.applyScriptLive 一处；这里用真执行断言成功与失败路径都只写一次。
+  const win = { synthetic: true, turn: 5, step: 1 }
+  const plan = { startSeq: 3, endSeq: 3, shadowedSeqs: [3] }
+  const script = buildCommitScript({ mode: 'delete', seq: 3, win, plan })
+
+  const run = failOn => {
+    const types = []
+    const session = {
+      append(type) {
+        types.push(type)
+        if (failOn && failOn(type)) throw new Error('injected ' + type)
+        return { seq: types.length, type }
+      },
+    }
+    return { types, session }
+  }
+
+  const ok = run()
+  applyScriptLive(ok.session, script)
+  assert.deepEqual(ok.types, ['turn/start', 'step/start', 'system/message', 'step/end', 'turn/end'])
+
+  // 核心写入失败：内部 catch 仍闭合一次，且不会重复
+  const bad = run(type => type === 'system/message')
+  assert.throws(() => applyScriptLive(bad.session, script), /injected system\/message/)
+  assert.deepEqual(bad.types.filter(t => t === 'step/end').length, 1, 'step/end 只能尝试一次')
+  assert.deepEqual(bad.types.filter(t => t === 'turn/end').length, 1, 'turn/end 只能尝试一次')
 })
 
 test('alignLiveTurnCursor：inject 为空时 ctx.agents 属性不存在，必须走 ctx.get 兜底', async () => {

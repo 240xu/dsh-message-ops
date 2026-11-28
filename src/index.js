@@ -24,6 +24,7 @@ import {
   readReplaceOp,
 } from './session-file.js'
 import {
+  applyScriptLive,
   buildCommitScript,
   buildRestoreScript,
   materializeDisk,
@@ -33,8 +34,6 @@ import {
   planDeleteFromEvents,
   nextSeqFrom,
   planNoticeWindow,
-  noticeWindowPreamble,
-  noticeWindowPostamble,
   sessionLogOf,
   alignLiveTurnCursor,
   liveAgentOf,
@@ -44,8 +43,6 @@ import {
   planDelete,
   isMarkerEvent,
   planRestore,
-  applyRestore,
-  applySurfaceReplace,
   restoreProgress,
   pendingRestoreTurns,
   buildRestoreIndex,
@@ -1175,52 +1172,30 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
       if (phaseErr) throw withResolveDiag(phaseErr, diag)
       // 0.33.10：agents 缺失只告警（本机 profile 恒缺失，硬拒绝会堵死所有写操作）。
       agentsServiceVisible(targetCtx, session, win)
-      let closed = false
-      let windowOpened = false
-      const closeWindow = () => {
-        if (closed) return
-        closed = true
-        for (const post of noticeWindowPostamble(win)) {
-          try {
-            session.append(post.kind, post.data)
-          } catch {
-            /* 引擎拒：维持原错误/继续 */
-          }
-        }
-      }
+      // 0.34.2（M3）：live 与 disk 共用同一份语义脚本；落地方式由 applyScriptLive
+      // 负责（引擎分配 seq/time、replace 走 applySurfaceReplace 的拼写探测）。
+      const script = buildCommitScript({ mode, seq, win, plan })
+      const state = { windowOpened: false, closed: false, emitted: [] }
       try {
-        for (const pre of noticeWindowPreamble(win)) {
-          session.append(pre.kind, pre.data)
-          if (pre.kind === 'turn/start') windowOpened = true
-        }
-        const event = applySurfaceReplace(session, plan.startSeq, plan.endSeq, plan.shadowedSeqs, text, turnStep)
-        // 必须闭合：否则引擎内存里 turn 永远开着 → isRunning 恒真 → 后续操作全被 409
-        closeWindow()
+        applyScriptLive(session, script, state)
         const aligned = win.synthetic ? alignLiveTurnCursor(targetCtx, session, win.turn) : false
-        // 0.33.1：推不动游标时必须留日志线索。危害与 phase 闸拦掉的那类同源：
-        // 日志出现 turn N 而宿主 lastTurn 仍是 N-1 → 下一轮重号 → 整份日志拒读。
         if (win.synthetic && !aligned) {
           console.warn('[message-ops] synthetic turn written but agent cursor was not advanced', { session: sessionId, turn: win.turn })
         }
         await flushSessions(targetCtx, session)
+        const markerEvent = state.emitted.find(e => e && e.type === 'system/message')
         return {
           ok: true,
           mode,
           seq,
           syntheticTurn: win.synthetic === true,
-          // 0.11.4：暴露对齐结果。live 路径必须 true；disk 路径（store-miss）没有
-          // 内存 agent，false 属正常。若 live 也 false，下一条真实消息就会重号。
           turnAligned: aligned,
           shadowedCount: plan.shadowedSeqs.length,
-          eventSeq: event && event.seq != null ? event.seq : null,
+          eventSeq: markerEvent && markerEvent.seq != null ? markerEvent.seq : null,
         }
       } catch (err) {
-        // 只补闭合**尚未发生**的窗口；已闭合过就绝不再写第二遍。
-        closeWindow()
-        // 0.33.1 P0：失败路径也必须把宿主 turn 游标推到已落盘的合成 turn。
-        // 旧实现只闭合、不推进 → 宿主下一轮用旧 lastTurn 重号 → 整份日志拒读。
-        // 只有**真的写过 turn/start** 才推进（否则游标会跳到不存在的 turn）。
-        if (win.synthetic && windowOpened) {
+        // applyScriptLive 已在内部闭合窗口（至多一次）；失败路径仍要推进游标。
+        if (win.synthetic && state.windowOpened) {
           try {
             alignLiveTurnCursor(targetCtx, session, win.turn)
           } catch {
@@ -1325,50 +1300,31 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
       acq.release()
       throw withResolveDiag(phaseErr, diag)
     }
-    let postamble = []
-    let postWrote = 0
-    let closed = false
-    const closeWindow = () => {
-      if (closed) return
-      closed = true
-      for (let i = postWrote; i < postamble.length; i++) {
-        postWrote = i + 1 // 先占位：即使 append 抛错也绝不再写同一个事件
-        try {
-          acq.session.append(postamble[i].kind, postamble[i].data)
-        } catch {
-          /* postamble 被引擎拒：不让它覆盖已经成功的核心写入 */
-        }
-      }
-    }
-    let windowOpened = false
+    const state = { windowOpened: false, closed: false, emitted: [] }
     try {
       const liveEvents = sessionLogOf(acq.session)
-      // 0.33.1：live 面是权威；拿不到事件本体才读盘兜底（磁盘可能落后于落盘批窗，
-      // 先读盘会把已存在的 marker 判成不存在 → 404）。
+      // 0.33.1：live 面是权威；拿不到事件本体才读盘兜底。
       const sourceEvents = liveEvents || (await readSessionFileAsync(logPath)).events
       ;({ win, plan } = buildPlan(sourceEvents))
-      // 0.33.10：同 opsCommit —— agents 缺失只告警，不阻断。
+      // 0.33.10：agents 缺失只告警，不阻断。
       agentsServiceVisible(targetCtx, acq.session, win)
-      for (const pre of noticeWindowPreamble(win)) {
-        acq.session.append(pre.kind, pre.data)
-        if (pre.kind === 'turn/start') windowOpened = true
-      }
-      // flush 交给本层：必须在窗口闭合之后，否则落盘日志里会留下一个开着的合成 turn。
-      const result = applyRestore(acq.session, plan)
-      // 多条助手重放各占一个 step（否则 UI 只显示最后一条）→ postamble 必须闭合最后一个 step。
-      postamble = noticeWindowPostamble({ ...win, step: Number.isSafeInteger(plan.finalStep) ? plan.finalStep : win.step })
-      closeWindow()
+      // 0.34.2（M3）：与磁盘路径共用同一份语义脚本（notice / replay / advance / close）。
+      const script = buildRestoreScript({ win, plan })
+      applyScriptLive(acq.session, script, state)
       const aligned = win.synthetic ? alignLiveTurnCursor(targetCtx, acq.session, win.turn) : false
-      // 推不动游标时只告警、不把已成功的写入改成失败：phase 闸已经拦掉了唯一会
-      // 「宿主用旧 lastTurn 还原」的情形（maintenance）；其余 false 分支（没有 agent /
-      // 旧宿主没有 setPhase / lastTurn 已 >= turn）都不会造成重号。
       if (win.synthetic && !aligned) {
         console.warn('[message-ops] synthetic turn written but agent cursor was not advanced', { session: sessionId, turn: win.turn })
       }
       await flushSessions(targetCtx, acq.session)
+      // 与旧 applyRestore 的 eventSeqs 口径一致：只收 notice 与重放消息。
+      const eventSeqs = state.emitted
+        .filter(e => e && e.seq != null && (e.type === 'system/message' || e.type === 'user/message' || e.type === 'assistant/message'))
+        .map(e => e.seq)
       return {
         ok: true,
-        ...result,
+        restoredCount: plan.discard ? 0 : plan.replayable.length,
+        skipped: plan.skipped,
+        eventSeqs,
         turnAligned: aligned,
         discarded: plan.discard === true,
         upToSeq: plan.upToSeq,
@@ -1376,16 +1332,8 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
         range: { startSeq: plan.startSeq, endSeq: plan.endSeq },
       }
     } catch (err) {
-      // 规划阶段失败（buildPlan 抛 409/404）时 win/plan 仍是 null：没有窗口可闭合。
-      if (win && plan) {
-        postamble = noticeWindowPostamble({ ...win, step: Number.isSafeInteger(plan.finalStep) ? plan.finalStep : win.step })
-      }
-      closeWindow()
-      // 失败路径同样推进宿主 turn 游标：preamble 可能已经落盘，不推进就会重号。
-      // 0.33.1：只有真的写过 turn/start 才推进。旧实现无条件 align —— 规划阶段
-      // （replan 409 / preamble 第一条就抛）一个字都没落，却把游标跳到不存在的
-      // turn 号，宿主下一轮 turn/start 同样被关系闸拒绝。
-      if (win && win.synthetic && windowOpened) {
+      // 规划阶段失败时一个事件都没写；只有真的开过窗口才推进游标。
+      if (win && win.synthetic && state.windowOpened) {
         try {
           alignLiveTurnCursor(targetCtx, acq.session, win.turn)
         } catch {
