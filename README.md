@@ -1904,3 +1904,54 @@ use(Callback|Effect|Ref|State|Memo|LayoutEffect)」——这类错误以后在 `
 
 验证：513 tests / 509 pass / 4 skip / 0 fail；预览会话日志（95 事件）经宿主
 `restoreReleasedV4Artifact` 复验 **HOST ACCEPTS**。
+
+### 0.32.2 → 0.33.3 · 专家组第二轮（7 位并行）
+
+这一轮按「宿主契约 / 服务端 live / 磁盘 / 客户端 / 真机 UI / 安全 / 性能」七条线并行审计，
+落地了会**损坏会话文件**、**越权**、**模型上下文污染**的三类问题。
+
+**0.32.2 客户端**
+- `data-mops-busy` 只写不清（0.32.0 回归）：一次 409 就让该行回撤按钮永久禁用；
+  改为整条写链 `finally(release)` 同时摘 busy 并重算 enabled，补外层 catch。
+- `/undo` 不校验缓存会话：切会话后首次取数失败时会把 A 的 seq 写到 B；补 `cache.sid` 闸。
+- 就地编辑/行内回撤//undo//redo/dock 恢复全部补 15s 超时（原仅面板有）。
+- 面板详情在 `/text` 失败时用 `detailState='snippet'` 明示「只是前 160 字」。
+
+**0.33.0 说明正文退出模型上下文（D-8 修订）**
+- 宿主 `SystemPromptProjection` 把**每条** `system/message` 当系统提示节点：notice 会诱发
+  重复 prompt、marker 会被改写成空。marker/notice 的 `message.content` 改为 `[]`，
+  正文放 `data.text`（+ `data.opsMarker` 正向身份）；读侧回退 `data.text`。
+- marker 身份从「有 replace 就算」收紧为「opsMarker 或正文前缀」：宿主系统提示改写
+  （语料 227/234 条）、compaction checkpoint、user rewind 不再被误判（修掉必 409 的死行）。
+
+**0.33.1 磁盘与 live 写路径**
+- 撕裂尾后继续 append 会让残字节与新帧拼成非法帧界（整份日志不可加载）：写路径对
+  tornTail / 完整帧内撕裂行一律 409，读路径只丢真正不完整的半帧（完整帧后的 1–3 字节
+  残魔数不再连带丢掉最后一整帧）。
+- 磁盘 read→plan→append 进 per-logPath 串行队列并在锁内重读：并发写不再产生重复 seq。
+- v3 日志拒绝磁盘写（v3 要求 plugin source，写一次就让 v3 校验器拒绝整份日志）。
+- live 失败路径补 turn 游标对齐（commit 原先只闭合不推进 → 下一轮重号 → 整份日志拒读）；
+  restore 只在真的开过窗口时推进；`flushSessions` 改为 `await` + 吞 rejection
+  （fsync 失败原会变成 unhandled rejection 打死进程）。
+
+**0.33.2 恢复语义 + 安全 + DoS**
+- 恢复副本（`replayedFrom`）不再一律排除出候选：「回撤→恢复→再回撤→恢复」
+  不再丢掉用户提问（真机 P1：只剩 assistant 的孤儿回答）。
+- 零候选 marker（只遮蔽 tool/注入行）不再被 complete 闸 409，restore/discard 都能停用；
+  已全部恢复的 marker 仍允许 discard。
+- 损坏 marker 的数值回退受 `MAX_SPAN=1e6` 约束（原本可把 `/messages` 卡死 8s+）。
+- `message_ops` 工具新增与宿主 session 工具同口径的授权：调用者 cwd 必须等于目标会话
+  `header.cwd`，无 workspace 绑定 → 403（此前任何模型/子代理可跨 workspace 读改会话，
+  且 `node:fs` 写入绕过沙箱）。工具 `list` 不再回传 shadowed 原文。
+- HTTP 围栏优先复用宿主 `Connection.requestRejection`（trustedHosts/BrowserAuth 同一判据）：
+  经 `--trusted-host` 暴露的站点不再整站 403。`upToSeq` 严格整数；JSON 响应 `no-store`。
+
+**0.33.3 真机 UI（62 张截图审计）**
+- 面板随会话切换自动关闭（此前界面已是 B、面板仍对 A 执行写操作）。
+- 面板动作错误与加载错误分开：409 横幅不再被 1s 后的静默重查清掉。
+- 就地编辑超时走本地化文案；贴条标题改为「N 轮待恢复（共 M 条仍被回撤）」。
+- tabs 补齐 APG（`aria-controls`/`role=tabpanel`/roving tabindex/方向键）。
+
+验证：**539 tests / 535 pass / 4 skip / 0 fail**；新增磁盘硬化、live 失败对齐、
+恢复边界、工具授权、副本恢复五组真执行测试。已知限制：跨进程写同一会话仍依赖单宿主
+假设（插件不参与宿主 flock）；删除会话后的侧栏失效受宿主 session list 约束。

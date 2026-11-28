@@ -115,3 +115,32 @@
 
 仍未做：服务端 single-service（`src/ops-write.js` 的 `performWrite` + live/disk adapters）——已由
 `server-plan` 子代理给出 M0–M6 路线，排到下一轮；`eventSeqs` 的 live/disk 同名不同义待定。
+
+## 11. 第二轮专家组（0.32.2 → 0.33.3）状态
+
+七位只读专家（宿主契约 / 服务端 live / 磁盘 / 客户端 / 真机 UI / 安全 / 性能）并行审计，
+本轮判定与落地：
+
+| 领域 | 判定 | 关键证据 / 处理 |
+| --- | --- | --- |
+| marker/notice 正文进模型 | **缺陷（已修）** | 宿主 `SystemPromptProjection` 把每条 `system/message` 当系统提示节点；正文改 `data.text`、content `[]`（D-8 修订） |
+| marker 身份误判 | **缺陷（已修）** | 宿主系统提示改写 227/234 条被当自有 marker；改为 `data.opsMarker` / 正文前缀正向身份 |
+| 恢复副本候选 | **缺陷（已修）** | `replayedFrom` 一律排除导致「再回撤→恢复」丢用户提问（真机孤儿 assistant） |
+| 零候选 marker | **缺陷（已修）** | 只遮蔽 tool/注入行的 marker 曾 restore/discard 双 409，标记无法清除 |
+| 磁盘撕裂尾 | **缺陷（已修）** | 半帧后 append → 非法帧界 → 整份日志不可加载；写路径 409 |
+| 磁盘并发 | **缺陷（已修）** | 并发写重复 seq → 宿主判不 dense；per-logPath 串行 + 锁内重读 |
+| v3 磁盘写 | **缺陷（已修）** | v3 要求 plugin source，写一次就整份被拒；磁盘写只支持 v4 |
+| live 失败路径游标 | **缺陷（已修）** | commit 失败只闭合不推进 → 下一轮重号；按 `windowOpened` 对齐 |
+| flush 异步拒绝 | **缺陷（已修）** | 未 await 的 rejection 会打死 dsh 进程 |
+| 工具越权 | **缺陷（已修）** | `message_ops` 无 workspace 授权、绕过沙箱；与宿主 session 工具同口径 |
+| 工具回传 shadowed | **缺陷（已修）** | list 默认过滤已回滚内容 |
+| 围栏与宿主漂移 | **缺陷（已修）** | 自研围栏只认回环 Host，`--trusted-host` 站点整站 403；改用 Connection.requestRejection |
+| DoS 区间 | **缺陷（已修）** | 损坏 marker 数值回退可卡死 `/messages`；MAX_SPAN 上限 |
+| 面板串会话 | **缺陷（已修）** | 面板不随会话切换关闭，可对旧会话执行写；dock 广播 session-changed |
+| 贴条标题口径 | **债务（已修）** | 遮蔽数不随恢复减少；有 pending 时改为「N 轮待恢复（共 M 条）」 |
+| tabs APG | **债务（已修）** | 补 aria-controls/tabpanel/roving/方向键 |
+| 删除会话侧栏残留 | **缺口（宿主约束）** | 宿主内存 session list 无公开失效 seam（单独立项调研） |
+| 跨进程写互斥 | **已知限制** | 插件不参与宿主 flock；单宿主假设，文档化 |
+| 性能：marker O(n²) / 面板滚动 | **债务** | `events.find`×marker、面板每帧全量 filter+sort；已在性能报告量化，排后续 |
+
+测试基线：539 / 535 pass / 4 skip / 0 fail（新增五组真执行回归）。
