@@ -1372,20 +1372,29 @@
                               React.createElement(
                                 'div',
                                 { className: 'mopsTrashMeta' },
-                                item.sessionId +
+                                (item.sessionId || t('panel.trashManual')) +
                                   (item.expiresAt ? ' · ' + t('panel.expires') + ' ' + new Date(item.expiresAt).toLocaleDateString() : ''),
                               ),
                             ),
-                            React.createElement(
-                              'button',
-                              {
-                                type: 'button',
-                                className: 'mopsAction',
-                                disabled: !!busy,
-                                onClick: () => restoreEntry(item.trashId),
-                              },
-                              busy === 'restore:' + item.trashId ? t('panel.busy') : t('panel.restore'),
-                            ),
+                            // 0.42.0（srv-audit D9/D10）：异常态条目不提供 Restore ——
+                            // moving（删除中断、仅存副本留作人工恢复）与 corrupt（清单损坏）
+                            // 调用恢复只会拿到 409，摆一个必错按钮是坏交互。
+                            item.state === 'moving' || item.state === 'corrupt' || item.corrupt === true
+                              ? React.createElement(
+                                  'span',
+                                  { className: 'mopsTrashNote' },
+                                  item.state === 'corrupt' || item.corrupt === true ? t('panel.trashCorrupt') : t('panel.trashMoving'),
+                                )
+                              : React.createElement(
+                                  'button',
+                                  {
+                                    type: 'button',
+                                    className: 'mopsAction',
+                                    disabled: !!busy,
+                                    onClick: () => restoreEntry(item.trashId),
+                                  },
+                                  busy === 'restore:' + item.trashId ? t('panel.busy') : t('panel.restore'),
+                                ),
                             React.createElement(
                               'button',
                               {

@@ -28,6 +28,13 @@ import {
 
 export const TRASH_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
 const TRASH_ID_RE = /^\d{10,}-[0-9a-f]{8}$/
+/** `purgeExpired` 只自动清理这两种正常态；其余状态（尤其 moving）是人工恢复孤儿。 */
+const AUTO_PURGE_STATES = new Set(['trashed', 'pending-move'])
+/**
+ * trashId 前段是删除时的 epoch ms（`${now}-${uuid.slice(0, 8)}`）。损坏清单读不出
+ * deletedAt/expiresAt 时按它推算保留期；早于 2001-09 的前缀不是本插件写出的 id。
+ */
+const TRASH_ID_TIMESTAMP_FLOOR = 1e12
 
 function dshHome() {
   return process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
@@ -371,20 +378,51 @@ function assertTrashId(trashId) {
   if (typeof trashId !== 'string' || !TRASH_ID_RE.test(trashId)) throw new OpsError('invalid trashId', 400)
 }
 
-function readManifest(trashId) {
+/**
+ * 读一个回收站条目的清单，把「目录在、清单不可用」与「条目不存在」分开。
+ *
+ * srv-audit D10：旧实现 `readManifest` 对损坏清单抛 500，`listTrash` 却用 `continue`
+ * 吞掉 → 条目永久隐身且无法 purge；purge 自身也因 500 无法清理。三个调用方统一用
+ * `{ corrupt: true }` 分支处理损坏条目（按目录名可见 / 可清）。
+ * @param {string} trashId 回收站条目名（必须匹配 TRASH_ID_RE）
+ * @returns {{manifest: object} | {corrupt: true}} 清单，或「清单不可用」标记
+ * @throws {OpsError} 条目目录不存在时 404
+ */
+function readManifestEntry(trashId) {
   assertTrashId(trashId)
-  const file = path.join(trashRoot(), trashId, 'manifest.json')
+  const root = path.join(trashRoot(), trashId)
   let raw
   try {
-    raw = fs.readFileSync(file, 'utf8')
+    raw = fs.readFileSync(path.join(root, 'manifest.json'), 'utf8')
   } catch {
-    throw new OpsError('trash entry not found', 404)
+    let dirPresent = false
+    try {
+      dirPresent = fs.lstatSync(root).isDirectory()
+    } catch {
+      dirPresent = false
+    }
+    if (!dirPresent) throw new OpsError('trash entry not found', 404)
+    return { corrupt: true }
   }
   try {
-    return JSON.parse(raw)
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { manifest: parsed }
   } catch {
-    throw new OpsError('corrupt trash manifest', 500)
+    /* 落到损坏分支 */
   }
+  return { corrupt: true }
+}
+
+/**
+ * 损坏条目的年龄只能从目录名推算（前缀是删除时的 epoch ms）。
+ * 推算不出可信年龄时返回 null → 永久豁免自动清理（宁可留着也不误删唯一副本）。
+ * @param {string} trashId 回收站条目名
+ * @returns {{deletedAt: number|null, expiresAt: number|null}} 推算出的时间戳
+ */
+function corruptEntryTiming(trashId) {
+  const prefix = Number(trashId.slice(0, trashId.indexOf('-')))
+  if (!Number.isSafeInteger(prefix) || prefix < TRASH_ID_TIMESTAMP_FLOOR) return { deletedAt: null, expiresAt: null }
+  return { deletedAt: prefix, expiresAt: prefix + TRASH_RETENTION_MS }
 }
 
 function agentRunning(ctx, sessionId) {
@@ -549,6 +587,8 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
     dirs: [{ rel, originalSlug: dirs[0].slug, originalName: dirs[0].name }],
     ...meta,
   }
+  // srv-audit D9：state=moving 是「还没搬完」的中间态。回滚失败时 trash 里只剩这一份
+  // 副本，listTrash 的过期清理因此永不自动删除 moving 条目（需要人工 purge）。
   writeManifest(root, manifest)
 
   const source = dirs[0].dir
@@ -659,25 +699,68 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
   }
 }
 
+/**
+ * 列出回收站条目；`purgeExpired` 为真时顺带按保留期自动清理。
+ *
+ * 自动清理只删 `trashed` / `pending-move` 两种正常态：`moving` 是 delete 回滚失败
+ * 留下的孤儿（磁盘上唯一副本，留给人工恢复），过期也必须继续列出（srv-audit D9：
+ * 旧实现只看 expiresAt，7 天后把唯一副本静默删了）。清单损坏的条目按目录名以
+ * `corrupt: true` 列出（D10：旧实现直接 continue → 永久隐身），年龄从 trashId 前缀
+ * 推算，超过保留期后才自动清理；推算不出年龄则只列不删。
+ *
+ * @param {object} ctx 插件上下文（当前未用；保留 HTTP 层既有调用形态）
+ * @param {{purgeExpired?: boolean, now?: number}} [options] purgeExpired 为真才执行清理
+ * @returns {Promise<object[]>} 条目列表（state 区分 trashed / pending-move / moving / corrupt）
+ */
 export async function listTrash(ctx, { purgeExpired = false, now = Date.now() } = {}) {
-  let names = []
+  const root = trashRoot()
+  let names
   try {
-    names = fs.readdirSync(trashRoot(), { withFileTypes: true })
-  } catch {
-    return []
+    names = fs.readdirSync(root, { withFileTypes: true })
+  } catch (err) {
+    // 从未用过回收站（目录不存在）→ 空列表；其它读取失败必须报错，
+    // 不能像旧实现那样 200 [] 掩盖存储故障（srv-audit D10）。
+    if (err && err.code === 'ENOENT') return []
+    throw new OpsError(`trash directory is unreadable: ${err && err.message ? err.message : err}`, 500)
   }
   const entries = []
   for (const name of names) {
     if (!name.isDirectory() || !TRASH_ID_RE.test(name.name)) continue
-    let manifest
+    const entryPath = path.join(root, name.name)
+    let peek
     try {
-      manifest = readManifest(name.name)
+      peek = readManifestEntry(name.name)
     } catch {
+      // 目录在 readdir 与读取之间消失：不是损坏条目，跳过即可
       continue
     }
-    if (purgeExpired && typeof manifest.expiresAt === 'number' && manifest.expiresAt <= now) {
+    if (peek.corrupt) {
+      const timing = corruptEntryTiming(name.name)
+      if (purgeExpired && timing.expiresAt !== null && timing.expiresAt <= now) {
+        try {
+          fs.rmSync(entryPath, { recursive: true, force: true })
+        } catch {
+          /* retry next time */
+        }
+        continue
+      }
+      entries.push({
+        trashId: name.name,
+        corrupt: true,
+        state: 'corrupt',
+        sessionId: null,
+        title: null,
+        deletedAt: timing.deletedAt,
+        expiresAt: timing.expiresAt,
+        workspaceIds: [],
+      })
+      continue
+    }
+    const manifest = peek.manifest
+    const state = typeof manifest.state === 'string' && manifest.state ? manifest.state : 'trashed'
+    if (purgeExpired && AUTO_PURGE_STATES.has(state) && typeof manifest.expiresAt === 'number' && manifest.expiresAt <= now) {
       try {
-        fs.rmSync(path.join(trashRoot(), name.name), { recursive: true, force: true })
+        fs.rmSync(entryPath, { recursive: true, force: true })
       } catch {
         /* retry next time */
       }
@@ -687,7 +770,7 @@ export async function listTrash(ctx, { purgeExpired = false, now = Date.now() } 
       trashId: name.name,
       sessionId: manifest.sessionId,
       title: manifest.title || null,
-      state: manifest.state || 'trashed',
+      state,
       deletedAt: manifest.deletedAt || null,
       expiresAt: manifest.expiresAt || null,
       workspaceIds: Array.isArray(manifest.workspaceIds) ? manifest.workspaceIds : [],
@@ -724,15 +807,27 @@ function restoreTarget(manifest) {
 }
 
 export async function restoreTrash(ctx, trashId) {
+  const peek = readManifestEntry(trashId)
+  // D10：清单损坏时恢复无从下手，但必须给明确出口（旧实现是 500「corrupt trash manifest」）。
+  if (peek.corrupt) throw new OpsError('trash entry is corrupt (unreadable manifest); purge it by id instead of restoring', 409)
   // 先读清单拿到 sessionId，再进锁（清单本身在锁外读一次是安全的：trashId 唯一）
-  const peek = readManifest(trashId)
-  return withSessionLock(peek.sessionId, () => restoreTrashUnderLock(ctx, trashId, peek))
+  return withSessionLock(peek.manifest.sessionId, () => restoreTrashUnderLock(ctx, trashId, peek.manifest))
 }
 
 async function restoreTrashUnderLock(ctx, trashId, peek) {
   const manifest = peek
   const root = path.join(trashRoot(), trashId)
   const registry = workspaceRegistry(ctx)
+
+  // srv-audit D9：state=moving 是 delete 回滚失败的孤儿 —— 磁盘上可能只剩 trash 里的
+  // 那份副本，manifest 的 dirs/metadata 也可能只写了一半。明确拒绝自动恢复（旧实现
+  // 会把它当普通 trashed 搬回 sessions/，制造半个删除），交给人工恢复或显式 purge。
+  if (manifest.state === 'moving') {
+    throw new OpsError(
+      'trash entry is an incomplete delete (state=moving); its only copy is kept for manual recovery — purge it explicitly instead of restoring',
+      409,
+    )
+  }
 
   // 0.33.11：live 会话删除只做了 archive（文件没搬）→ 恢复 = 取消 archive + 恢复 pin。
   if (manifest.state === 'pending-move') {
@@ -809,8 +904,14 @@ async function restoreTrashUnderLock(ctx, trashId, peek) {
 
 export async function purgeTrash(ctx, trashId) {
   assertTrashId(trashId)
-  const peek = readManifest(trashId)
-  return withSessionLock(peek.sessionId, () => purgeTrashUnderLock(ctx, trashId, peek))
+  const peek = readManifestEntry(trashId)
+  // D10：清单损坏时 sessionId 不可知（也就不可能再有会话锁）；按目录名删除是唯一能让
+  // 损坏条目退出回收站的方式（旧实现读清单 500，条目永远清不掉）。
+  if (peek.corrupt) {
+    fs.rmSync(path.join(trashRoot(), trashId), { recursive: true, force: true })
+    return { ok: true, trashId, corrupt: true }
+  }
+  return withSessionLock(peek.manifest.sessionId, () => purgeTrashUnderLock(ctx, trashId, peek.manifest))
 }
 
 async function purgeTrashUnderLock(ctx, trashId, peek) {

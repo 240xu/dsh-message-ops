@@ -383,6 +383,10 @@ window.__ModuleLoader__.load({
       'panel.untitled': '未命名会话',
       'panel.restore': '恢复',
       'panel.purge': '永久删除',
+      // 0.42.0（srv-audit D9/D10）：回收站条目异常态（moving=删除中断留孤本；corrupt=清单损坏）
+      'panel.trashMoving': '删除中断，仅存副本留作人工恢复',
+      'panel.trashCorrupt': '清单损坏，只能永久删除',
+      'panel.trashManual': '需人工处理',
       'panel.purgeConfirm': '再点一次永久删除',
       'panel.restored': '会话已恢复',
       'panel.purged': '回收站条目已永久删除',
@@ -505,6 +509,9 @@ window.__ModuleLoader__.load({
       'panel.untitled': 'Untitled session',
       'panel.restore': 'Restore',
       'panel.purge': 'Delete forever',
+      'panel.trashMoving': 'Delete was interrupted; the only copy is kept for manual recovery',
+      'panel.trashCorrupt': 'Manifest is corrupt; only deleting forever is possible',
+      'panel.trashManual': 'Needs manual handling',
       'panel.purgeConfirm': 'Click again to delete forever',
       'panel.restored': 'Session restored',
       'panel.purged': 'Trash entry permanently deleted',
@@ -815,6 +822,8 @@ window.__ModuleLoader__.load({
           '.mopsTrashMain{flex:1;min-width:0}',
           '.mopsTrashTitle{font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
           '.mopsTrashMeta{font-size:10px;color:var(--dsw-alias-label-tertiary,#8a8a8e);margin-top:2px}',
+          // 0.42.0：异常态条目（moving / corrupt）不提供 Restore，改显一行说明
+          '.mopsTrashNote{flex:none;max-width:150px;font-size:10px;line-height:1.4;text-align:right;color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
           '@media(max-width:760px){.mopsPanelScrim{padding:0}.mopsPanel{width:100%;height:100%;max-width:100%;max-height:100%;border:0}.mopsDetail{max-height:42%}}',
         ].join('')
         document.head.appendChild(tag)
@@ -2197,20 +2206,29 @@ window.__ModuleLoader__.load({
                               React.createElement(
                                 'div',
                                 { className: 'mopsTrashMeta' },
-                                item.sessionId +
+                                (item.sessionId || t('panel.trashManual')) +
                                   (item.expiresAt ? ' · ' + t('panel.expires') + ' ' + new Date(item.expiresAt).toLocaleDateString() : ''),
                               ),
                             ),
-                            React.createElement(
-                              'button',
-                              {
-                                type: 'button',
-                                className: 'mopsAction',
-                                disabled: !!busy,
-                                onClick: () => restoreEntry(item.trashId),
-                              },
-                              busy === 'restore:' + item.trashId ? t('panel.busy') : t('panel.restore'),
-                            ),
+                            // 0.42.0（srv-audit D9/D10）：异常态条目不提供 Restore ——
+                            // moving（删除中断、仅存副本留作人工恢复）与 corrupt（清单损坏）
+                            // 调用恢复只会拿到 409，摆一个必错按钮是坏交互。
+                            item.state === 'moving' || item.state === 'corrupt' || item.corrupt === true
+                              ? React.createElement(
+                                  'span',
+                                  { className: 'mopsTrashNote' },
+                                  item.state === 'corrupt' || item.corrupt === true ? t('panel.trashCorrupt') : t('panel.trashMoving'),
+                                )
+                              : React.createElement(
+                                  'button',
+                                  {
+                                    type: 'button',
+                                    className: 'mopsAction',
+                                    disabled: !!busy,
+                                    onClick: () => restoreEntry(item.trashId),
+                                  },
+                                  busy === 'restore:' + item.trashId ? t('panel.busy') : t('panel.restore'),
+                                ),
                             React.createElement(
                               'button',
                               {
