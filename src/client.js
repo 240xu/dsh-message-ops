@@ -97,7 +97,15 @@ window.__ModuleLoader__.load({
     var errText = (reason, prefix) => String(prefix || '') + (reason && reason.message ? reason.message : String(reason))
 
     /** 统一失败出口：服务端文案优先，退 `HTTP <status>`（`status` 为 0 时退 `?`）。 */
-    var opsError = (status, data) => new Error((data && data.error) || 'HTTP ' + (status || '?'))
+    // 0.38.0：必须把 HTTP 状态挂在错误对象上 —— 调用方（dock 的 409/404 分支）
+    // 靠 `reason.status` 判别「标记已失效 / 会话已不存在」。旧实现只留 message，
+    // 于是 0.36.2 的「404 摘行并隐藏」永远走不到（实测：dock 留着一个点了就报错的死行）。
+    var opsError = (status, data) => {
+      const err = new Error((data && data.error) || 'HTTP ' + (status || '?'))
+      if (Number.isFinite(status)) err.status = status
+      if (data && typeof data === 'object') err.data = data
+      return err
+    }
     const SYNTHETIC_TURN_STYLE_ID = 'dsh-message-ops-synthetic-turn-hide'
     // 0.32.2：turn 号每个会话都从 1 起，旧的全局规则没有会话维度 —— 切会话后
     // 在新会话首次取数前，旧规则会把 B 的同号 turn-process 行误藏。sid 变化即
