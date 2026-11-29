@@ -376,13 +376,20 @@ export function livePhaseError(ctx, session) {
   return null
 }
 
-export function alignLiveTurnCursor(ctx, session, turn) {
+export function alignLiveTurnCursor(ctx, session, turn, agentsOverride) {
   if (!Number.isSafeInteger(turn) || turn < 1 || !session || typeof session.id !== 'string') return false
   // 0.11.4：插件 `inject` 故意留空（tools 是可选增强），因此 `ctx.agents`
   // **属性访问恒为 undefined** —— 旧实现只写 `ctx.agents`，这条对齐从来没执行过。
   // 实测 `ctx.get("agents")` 在 HTTP 请求期可解析（同 resolveSession 的取法），
   // 故属性优先、ctx.get 兜底。
+  // 0.37.4：宿主 0.2.3 上首两种取法都可能拿不到（fiber 隔离），调用方可通过
+  // `ctx.inject(['agents'])` 预捕获服务并从这里传入。
   let agents = null
+  try {
+    if (agentsOverride) agents = agentsOverride
+  } catch {
+    /* override getter threw */
+  }
   try {
     if (ctx && ctx.agents) agents = ctx.agents
   } catch {

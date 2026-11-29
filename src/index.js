@@ -163,6 +163,43 @@ async function readFencedBody(req, res) {
  *   （只在需要把原因拼进错误信息的失败路径上传，成功路径零字符串开销）。
  * @returns live SessionFace，或 `undefined`（未命中）
  */
+// 0.37.4：宿主 0.2.3 的 fiber 隔离让 `ctx.get('agents'|'sessions')` 在插件 fiber 上
+// 可能恒为 undefined（真机日志：boot 期全 undefined，写合成 turn 时 agents 仍不可见）。
+// cordis 的 `ctx.inject(deps, fn)` 回调拿到的是**注入命名空间**，服务一定在其同名属性
+// 上 —— 用它把两个关键服务捕获一次，供 resolveSession / alignLiveTurnCursor 复用。
+const __captured = { sessions: null, agents: null }
+
+function captureServices(ctx) {
+  const take = scope => {
+    if (!scope) return
+    let sessions = null
+    let agents = null
+    try {
+      sessions = typeof scope.get === 'function' ? scope.get('sessions') : scope.sessions
+      agents = typeof scope.get === 'function' ? scope.get('agents') : scope.agents
+    } catch {
+      /* 隔离上下文里 get 可能抛 */
+    }
+    if (sessions && typeof sessions.get === 'function' && __captured.sessions !== sessions) {
+      __captured.sessions = sessions
+      console.log('[message-ops] service captured: sessions')
+    }
+    if (agents && typeof agents.get === 'function' && __captured.agents !== agents) {
+      __captured.agents = agents
+      console.log('[message-ops] service captured: agents')
+    }
+  }
+  take(ctx)
+  for (const name of ['sessions', 'agents']) {
+    try {
+      ctx.inject([name], sub => take(sub))
+    } catch {
+      /* 老宿主没有该服务 */
+    }
+  }
+  return __captured
+}
+
 function resolveSession(ctx, sessionId, diag) {
   // 宿主自己的取法是 `this.ctx.sessions.get(id)`（api-session-controller 同款）；
   // 实测 `ctx.get("sessions")` 在 inject 子 fiber 下解析到的注册表**查不到视图已
@@ -174,6 +211,7 @@ function resolveSession(ctx, sessionId, diag) {
   const note = msg => {
     if (diag) diag.why = msg
   }
+  if (__captured.sessions) candidates.push(['captured', __captured.sessions])
   try {
     if (ctx && ctx.sessions) candidates.push(['prop', ctx.sessions])
   } catch {
@@ -1164,7 +1202,7 @@ async function runLiveScript(targetCtx, session, sessionId, win, script, diag) {
   const state = { windowOpened: false, closed: false, emitted: [] }
   try {
     applyScriptLive(session, script, state)
-    const aligned = win.synthetic ? alignLiveTurnCursor(targetCtx, session, win.turn) : false
+    const aligned = win.synthetic ? alignLiveTurnCursor(targetCtx, session, win.turn, __captured.agents) : false
     if (win.synthetic && !aligned) {
       console.warn('[message-ops] synthetic turn written but agent cursor was not advanced', { session: sessionId, turn: win.turn })
     }
@@ -1173,7 +1211,7 @@ async function runLiveScript(targetCtx, session, sessionId, win, script, diag) {
   } catch (err) {
     if (win && win.synthetic && state.windowOpened) {
       try {
-        alignLiveTurnCursor(targetCtx, session, win.turn)
+        alignLiveTurnCursor(targetCtx, session, win.turn, __captured.agents)
       } catch {
         /* 尽力而为：对齐失败不覆盖原始错误 */
       }
@@ -1678,6 +1716,13 @@ export function apply(ctx) {
   } catch (e) {
     console.log('[message-ops] probe failed: ' + e)
   }
+  try {
+    const captured = captureServices(ctx)
+    console.log('[message-ops] captured services: sessions=' + !!captured.sessions + ' agents=' + !!captured.agents)
+  } catch (e) {
+    console.log('[message-ops] capture failed: ' + e)
+  }
+
   function registerHttp(host, targetCtx) {
     // --- GET /api/message-ops/messages：消息列表（只读） ---------------------
     targetCtx.effect(

@@ -274,3 +274,26 @@ test('磁盘 restore 路径把 plan.replayable 的 seq 传给 notice（0.34.0 �
   const discardScript = buildRestoreScript({ win: { synthetic: true, turn: 3, step: 1 }, plan: { ...plan, discard: true } })
   assert.deepEqual(discardScript.steps[0].restoredSourceSeqs, [], 'discard 不写重放来源')
 })
+
+test('alignLiveTurnCursor：注入捕获的 agents 优先于 ctx（新宿主 fiber 隔离）', () => {
+  // 0.2.3 上插件 fiber 里 ctx.get('agents') 可能恒 undefined（真机日志已证），
+  // 调用方用 ctx.inject 预捕获后通过第 4 参传入；有它就不该再走 ctx。
+  const setPhases = []
+  const capturedAgent = { status: 'idle', phase: { kind: 'idle', lastTurn: 4 }, setPhase: n => setPhases.push(n) }
+  const capturedAgents = { get: id => (id === 's-target' ? capturedAgent : undefined) }
+  const ctxTouched = []
+  const ctx = {
+    get: name => {
+      ctxTouched.push(name)
+      return undefined
+    },
+  }
+  const session = { id: 's-target' }
+  assert.equal(alignLiveTurnCursor(ctx, session, 9, capturedAgents), true, '捕获的 agents 必须被使用')
+  assert.deepEqual(setPhases, [{ kind: 'idle', lastTurn: 9 }], '游标应推进到 turn 9')
+  assert.deepEqual(ctxTouched, [], '已有捕获时不该再碰 ctx.get')
+
+  // 无捕获时保持旧的 ctx.get 兜底
+  const viaCtx = { get: () => ({ get: () => ({ status: 'idle', phase: { kind: 'idle', lastTurn: 1 }, setPhase: () => {} }) }) }
+  assert.equal(alignLiveTurnCursor(viaCtx, session, 5), true)
+})

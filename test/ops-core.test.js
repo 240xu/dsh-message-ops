@@ -201,7 +201,8 @@ function mockCtx({ tools, webServer } = {}) {
 test('apply：无 webServer、无 tools 时走 inject 等待，不抛错', () => {
   const ctx = mockCtx()
   assert.doesNotThrow(() => apply(ctx))
-  assert.deepEqual(ctx.injects.map((i) => i[0]), [['webServer'], ['tools']])
+  // 0.37.4：新增会话/agents 服务预捕获（inject 命名空间是唯一可靠取法）
+  assert.deepEqual(ctx.injects.map((i) => i[0]), [['sessions'], ['agents'], ['webServer'], ['tools']])
   assert.equal(ctx.registrations.length, 0)
 })
 
