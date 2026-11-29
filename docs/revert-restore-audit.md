@@ -259,3 +259,18 @@ empty-replay-recovery），并保留 ui-live3 的真机 6/6 PASS 记录（0.35.0
 | `connection.requestRejection` | 0.2.2-rc.2 起已移除（改为 `admit` + WebServer `auth`）。插件围栏自动退回 `isTrustedApiRequest` + 自有 cookie 校验（`dsh-auth-<sha256(authority)>` 语义早已对齐）：无 cookie → 401，带 `?token=` 登录后的 cookie → 200 |
 | 真机（headless API） | 新宿主 0.2.3-alpha.3：revert 200（shadowed 16）→ 逐轮 restore 200 → 整段 restore 200；日志 dense、turn 8/8、step 18/18 全闭合，宿主校验器 `foldSurface` 通过 |
 | 工具注册（0.37.3 修复） | 新宿主 apply 期 `sessions/agents/...` 全是 undefined，工具走「等 tools 出现」的 inject 分支；旧代码在该分支 `sub.get('tools')` 会抛 `targetCtx.get is not a function`。修复后真机日志出现 `[message-ops] tool registered: message_ops`，server.log 无 error |
+
+### 11.12 0.37.5 · 新宿主真机复验（ui-0233，0.2.3-alpha.3）
+
+8/8 PASS：启动面 + 三路由鉴权（无 cookie 401 / 带 cookie 200）、行内回撤→dock
+（`3 pending (6 still rolled back)` 与 API 一致）、按轮恢复（3×200，pending 3→2→1→0，
+9 条 assistant 各自独占 step 不折叠）、面板/计数/Trash/切会话关闭、面板单条删除 200、
+三层宿主契约（97 行 dense、15 turn / 15 step 闭合、marker replace 合法）、
+全新 Chrome console 全 0。
+
+宿主差异（新 0.2.3）：
+- boot 期 `ctx.get('sessions'/'agents')` 全 undefined（老宿主 sessions=object）→ 已在
+  0.37.4 用 `ctx.inject` 预捕获解决，重启日志出现 `service captured: sessions/agents`，
+  「agents not visible」警告消失。
+- trash/unarchive 在老宿主的 `gateway/internal` 失败**未复现**（删除→回收站→恢复
+  200、`archivedSessionIds` 清空、侧栏行回归），判断宿主侧已修。
