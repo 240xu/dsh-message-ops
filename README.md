@@ -2030,4 +2030,11 @@ use(Callback|Effect|Ref|State|Memo|LayoutEffect)」——这类错误以后在 `
 | 0.43.2 | 错误体不泄露内部信息（500 只说 internal error；剥掉 `[resolve: …]` 诊断） |
 | 0.44.0 | **写盘后增量接管派生缓存**：写后 `/messages` 零读盘（137MB 会话 19.5s → 毫秒级），与全量重建逐字段等价；不可等价输入 fail-closed 退回全量 |
 
-当前规模：**737 tests / 732 pass / 4 skip / 1 todo / 0 fail**（`npm test`）。
+### 0.45.0 · 写入单点不变量
+
+会话写入只允许两条入口（磁盘 `runDiskWrite → diskAppend`、live `runLiveScript →
+applyScriptLive`），replace 语义由 `applySurfaceReplace` 唯一拥有。旧 parity 基线
+`ops-core.applyRestore`（第三条直写路径、生产 0 调用）已迁到 `test/_legacy-apply-restore.js`；
+新增静态门 `test/write-entry-invariant.test.js` 锁住「谁可以写」的白名单。
+
+当前规模：**740 tests / 735 pass / 4 skip / 1 todo / 0 fail**（`npm test`）。

@@ -349,3 +349,19 @@ discard 入口（确认条 N 与 API 遮蔽数一致 4/4、13/13；取消零 POS
 | 0.44.0 (D6) | 写盘后缓存失效 → 下一次 GET 全量重读（137MB 会话 19.5s） | 新增 `src/derived-incremental.js`：写批次增量并入派生并替换缓存条目；20k 事件批次 1.3–2.6ms、写后 GET **零读盘**，与全量重建逐字段等价；不可等价输入 fail-closed 退回全量 |
 
 验收（2026-12-01 前最后一轮）：**737 tests / 732 pass / 4 skip / 1 todo / 0 fail**。
+
+### 11.19 0.45.0 · 写入单点不变量（D25/D26）
+
+生产代码的 session 写入只经两条入口：磁盘 `runDiskWrite → diskAppend`（index.js）、
+live `runLiveScript → applyScriptLive`（ops-write.js），replace 语义由
+`applySurfaceReplace`（ops-core.js）唯一拥有。旧实现 `ops-core.applyRestore` 是第三条
+直写路径（生产 0 调用、仅 parity 基线）—— 0.45.0 迁到 `test/_legacy-apply-restore.js`
+作为测试资产，并新增 `test/write-entry-invariant.test.js` 静态门：
+
+| 检查 | 允许清单 | 违规示例 |
+| --- | --- | --- |
+| `.append(` 调用 | index.js / ops-write.js / ops-core.js（replace 唯一所有者） | 新增第三个直写模块 |
+| `applyRestore` 导出 | 不得从 src/ops-core.js 导出 | 旧基线被复制回 src |
+| writeFileSync / appendFileSync / createWriteStream | index.js（diskAppend）/ session-file.js（编码器）/ session-trash.js（回收站 manifest） | 在别处直接写日志字节 |
+
+白名单是显式契约：新增写入面必须修改清单并说明理由（提交里写清楚）。
