@@ -153,3 +153,63 @@ test('live 路径：宿主 compaction checkpoint（user/message + replace）不�
     e => e.status === 409 && /host surface rewrite/.test(e.message),
   )
 })
+
+test('重复同一 upToSeq（已恢复过一段、后续仍 pending）→ 409 且不写事件（srv-audit D11）', async () => {
+  // 需要「多个可重放候选」的 marker：先按第一轮 upTo 恢复，再重复同一 upTo。
+  const SID_MULTI = 'session-55555555-6666-4777-8888-999999999999'
+  const dir = path.join(process.env.DSH_HOME, 'sessions', 'proj-edge', SID_MULTI)
+  fs.mkdirSync(dir, { recursive: true })
+  const e = (seq, type, data, extra) => ({ type, seq, time: 1790000000000 + seq, data, ...(extra || {}) })
+  const events = [
+    e(0, 'turn/start', { turn: 1 }),
+    e(1, 'step/start', { turn: 1, step: 1 }),
+    e(2, 'user/message', { id: 'u2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '第一轮问题' }] }, { surfaceOp: 'append' }),
+    e(3, 'assistant/message', { turn: 1, step: 1, message: { id: 'a3', role: 'assistant', source: { kind: 'model', provider: 'p', model: 'm' }, content: [{ type: 'text', text: '第一轮回答' }] } }, { surfaceOp: 'append' }),
+    e(4, 'step/end', { turn: 1, step: 1 }),
+    e(5, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+    e(6, 'turn/start', { turn: 2 }),
+    e(7, 'step/start', { turn: 2, step: 1 }),
+    e(8, 'user/message', { id: 'u8', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '第二轮问题' }] }, { surfaceOp: 'append' }),
+    e(9, 'turn/end', { turn: 2, reason: { kind: 'completed' } }),
+    e(10, 'turn/start', { turn: 3, reason: 'message-ops' }),
+    e(11, 'step/start', { turn: 3, step: 1 }),
+    e(
+      12,
+      'system/message',
+      {
+        turn: 3,
+        step: 1,
+        opsMarker: 'message-ops/v1',
+        text: '[消息回滚] 已回滚到 seq 2',
+        message: { id: 'mk2', role: 'system', source: { kind: 'system-prompt' }, content: [] },
+      },
+      { sourceEventSeqs: [2, 3, 8], surfaceOp: { op: 'replace', startSeq: 2, endSeq: 9 } },
+    ),
+  ]
+  fs.writeFileSync(path.join(dir, 'session.v4.jsonl.zstd'), encodeSessionFile({ type: 'session', version: 4, id: SID_MULTI, createdAt: 1, cwd: '/tmp/edge', delegationDepth: 0 }, events))
+  const ctx = { get: () => undefined }
+  // 第一轮：upTo=3 → 只重放 seq 2/3，seq 8 仍 pending
+  const first = await opsRestore(ctx, SID_MULTI, 12, 3)
+  assert.equal(first.ok, true)
+  assert.deepEqual(first.restoredSourceSeqs, [2, 3])
+  const { events: afterFirst } = await (await import('../src/session-file.js')).readSessionFileAsync(path.join(dir, 'session.v4.jsonl.zstd'))
+  // 同一请求再来一次：旧实现 200 + 「区间无可重放…就此停用」的误导 notice
+  await assert.rejects(() => opsRestore(ctx, SID_MULTI, 12, 3), err => err && err.status === 409, '必须 409')
+  const { events: afterSecond } = await (await import('../src/session-file.js')).readSessionFileAsync(path.join(dir, 'session.v4.jsonl.zstd'))
+  assert.equal(afterSecond.length, afterFirst.length, '被拒的重复请求不得写任何事件')
+  // 剩余轮仍可继续恢复（用各自的 upToSeq）
+  const rest = await opsRestore(ctx, SID_MULTI, 12, 8)
+  assert.equal(rest.ok, true)
+  assert.deepEqual(rest.restoredSourceSeqs, [8], '剩余一轮必须能单独恢复')
+})
+
+test('discard 幂等：重复丢弃 → 409，不叠加 notice（srv-audit D12）', async () => {
+  const log = baseEvents()
+  const { ctx, appended } = ctxFor(log)
+  const first = await opsRestore(ctx, SID, 9, undefined, true)
+  assert.equal(first.ok, true)
+  assert.equal(first.discarded, true)
+  const noticesAfterFirst = appended.filter(e => e.data && e.data.restoresSeq === 9).length
+  await assert.rejects(() => opsRestore(ctx, SID, 9, undefined, true), err => err && err.status === 409, '第二次必须 409')
+  assert.equal(appended.filter(e => e.data && e.data.restoresSeq === 9).length, noticesAfterFirst, '不得追加 notice')
+})

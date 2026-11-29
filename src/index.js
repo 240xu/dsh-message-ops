@@ -1437,12 +1437,32 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
     if (progress && progress.complete && (progress.candidateCount ?? 0) > 0 && !discard) {
       throw new OpsError('restore: this marker has already been restored (no pending turns)', 409)
     }
+    // 0.39.7（srv-audit D12）：discard 此前不幂等 —— 每次重试都追加一个合成 turn + notice
+    // （实测连续 5 次 = 5 条）。已丢弃过就明确 409，不写事件。
+    if (discard && progress && progress.discarded) {
+      throw new OpsError('restore: this marker was already discarded', 409)
+    }
     const restorePlan = planRestore(sourceEvents, restoreSeq, upToSeq, progress ? progress.restoredSeqs : null)
     restorePlan.turnStep = { turn: window.turn, step: window.step }
     if (discard) restorePlan.discard = true
-    if (restorePlan.replayable.length === 0 && progress && !progress.complete && progress.pendingSeqs.length > 0) {
-      // 请求的 upTo 之前已全部重放过 → 只补一条进度 notice（不重复重放）
-      restorePlan.upToSeq = upToSeq != null ? Math.min(upToSeq, restorePlan.endSeq) : restorePlan.endSeq
+    // 0.39.7（srv-audit D11）：请求的 upTo 之前已全部重放过、但后续轮仍 pending 时，
+    // 旧实现「只补一条进度 notice」——文案却是「区间无可重放…该回撤标记就此停用」，
+    // 与事实（marker 仍 pending）矛盾，还白白写一个合成 turn。改为 409 并指明出路。
+    // 注意与「upTo 早于候选」区分：那种情况 progress.restoredSeqs 为空，写一条
+    // `restoredSourceSeqs: []` 的 notice 是**有意**的（否则进度判 legacy → 永久 409，
+    // 见 test/empty-replay-recovery.test.js）。这里只挡「已经恢复过、再要同一段」。
+    if (
+      !discard &&
+      restorePlan.replayable.length === 0 &&
+      progress &&
+      !progress.complete &&
+      progress.pendingSeqs.length > 0 &&
+      progress.restoredSeqs.length > 0
+    ) {
+      throw new OpsError(
+        'restore: nothing to replay up to this point (already restored); restore the remaining turns by their own upToSeq, or use discard to stop restoring',
+        409,
+      )
     }
     return { win: window, plan: restorePlan }
   }
