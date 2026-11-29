@@ -180,19 +180,31 @@ async function fence(targetCtx, req, res) {
   // `admit(request)`（返回 `{rejection?:number}` 或 `{peer}`）。旧实现直接退回
   // 「只认回环 Host」的自研围栏 → 经 `--trusted-host` 暴露的站点整站 403
   // （README 承诺的 trustedHosts 复用失效）。
+  //
+  // 0.46.1（P0）：宿主 0.2.3 的 cordis 服务隔离会在 **admit 内部**读
+  // `connection.authentication` 时按调用方 fiber 校验 inject —— 本插件 `inject` 为空
+  // （tools 是可选增强，不能声明硬依赖），于是 admit 抛
+  // `cannot get property "connection.authentication" without inject`。
+  // 旧实现把这个异常当 `{rejection:401}` → **全站 401（GET 也挂）**。
+  // 现在：admit 抛错（非业务拒绝）时**降级**到静态围栏，不把内部异常翻译成拒绝；
+  // 真拒绝仍走 `{rejection}` 正常映射。
   if (connection && typeof connection.admit === 'function' && typeof connection.requestRejection !== 'function') {
     let admission = null
+    let admitFailed = false
     try {
       admission = connection.admit({ headers: req.headers, method: req.method, url: req.url })
-    } catch {
-      admission = { rejection: 401 }
+    } catch (err) {
+      admitFailed = true
+      noteAdmitFallback(err)
     }
-    if (admission && admission.rejection !== undefined && admission.rejection !== null) {
-      const status = typeof admission.rejection === 'number' ? admission.rejection : 403
-      sendJson(res, status, { ok: false, error: status === 401 ? 'unauthorized' : 'untrusted request origin (host connection rejected)' })
-      return false
+    if (!admitFailed) {
+      if (admission && admission.rejection !== undefined && admission.rejection !== null) {
+        const status = typeof admission.rejection === 'number' ? admission.rejection : 403
+        sendJson(res, status, { ok: false, error: status === 401 ? 'unauthorized' : 'untrusted request origin (host connection rejected)' })
+        return false
+      }
+      return true
     }
-    return true
   }
   if (connection && typeof connection.requestRejection === 'function') {
     let rejection
@@ -221,6 +233,22 @@ async function fence(targetCtx, req, res) {
     return false
   }
   return true
+}
+
+/**
+ * admit 不可用（宿主服务隔离未声明 inject）时的降级告警（进程内只告警一次）。
+ * @param {unknown} err 原始异常
+ * @returns {void}
+ */
+function noteAdmitFallback(err) {
+  if (__admitFallbackWarned) return
+  __admitFallbackWarned = true
+  console.warn(
+    '[message-ops] connection.admit unavailable to this plugin fiber (' +
+      String((err && err.message) || err) +
+      '); falling back to the loopback/same-origin fence. --trusted-host sites may need the host to ' +
+      'admit this plugin (see README compatibility notes).',
+  )
 }
 
 /** 写操作围栏：入口信任 + Content-Type 必须 application/json（CSRF 纵深）。 */
@@ -418,6 +446,8 @@ async function acquireSession(ctx, sessionId, diag) {
 }
 
 let __runningSource = null // 诊断：最近一次 isRunning 的判定来源
+/** admit 降级告警只打一次（0.46.1 P0：0.2.3 服务隔离下 admit 会抛）。 */
+let __admitFallbackWarned = false
 /**
  * 用**宿主内存日志**补算 marker's committed（0.10.5 · R2 的根治）。
  *

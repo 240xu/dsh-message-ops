@@ -236,3 +236,48 @@ test('路由级：宿主只剩 admit（0.2.2+）时 trusted-host 放行、拒绝
   assert.match(res3.body, /unauthorized/)
   void handler
 })
+
+test('宿主服务隔离下 admit 抛错 → 降级静态围栏，绝不全站 401（0.46.1 P0）', async () => {
+  // 0.2.3 cordis：admit 内部读 connection.authentication 时按调用方 fiber 校验
+  // inject，本插件 inject 为空 → 抛 "without inject"。旧实现把异常当 {rejection:401}
+  // → 全站 401（GET 也挂）。必须降级到静态围栏（回环 Host 放行），不是拒绝。
+  const warns = []
+  const origWarn = console.warn
+  console.warn = (...a) => warns.push(a.join(' '))
+  const build = admitImpl => {
+    const localRoutes = new Map()
+    const ctx = {
+      get(k) {
+        if (k === 'webServer') return { register: r => localRoutes.set(r.path, r.handler) }
+        if (k === 'connection') return { admit: admitImpl, isTrustedRequest: () => true }
+        return undefined
+      },
+      inject() {},
+      effect(fn) { return fn() },
+    }
+    apply(ctx)
+    return localRoutes.get('/api/message-ops/messages')
+  }
+  try {
+    const handler = build(() => {
+      throw new Error('cannot get property "connection.authentication" without inject')
+    })
+    const res = mockRes()
+    await handler(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: '127.0.0.1' } }), res)
+    assert.notEqual(res.status, 401, 'admit 抛隔离错误时不得回 401（实际: ' + res.status + ' ' + res.body + '）')
+    assert.equal(res.status, 400, '回环 Host + 空 sessionId → 走到业务层 400')
+    assert.ok(warns.some(l => l.includes('connection.admit unavailable')), '必须告警一次降级原因')
+    // 非回环 Host 仍然被静态围栏挡住（降级不等于放行任意源）
+    const res2 = mockRes()
+    await handler(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: 'evil.com' } }), res2)
+    assert.equal(res2.status, 403)
+  } finally {
+    console.warn = origWarn
+  }
+  // 真拒绝（{rejection:403}）仍按宿主判定拒绝，不降级
+  const handler2 = (() => { const localRoutes = new Map(); const ctx = { get(k) { if (k === 'webServer') return { register: r => localRoutes.set(r.path, r.handler) }; if (k === 'connection') return { admit: () => ({ rejection: 403 }) }; return undefined }, inject() {}, effect(fn){return fn()} }; apply(ctx); return localRoutes.get('/api/message-ops/messages') })()
+  const res3 = mockRes()
+  await handler2(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: '127.0.0.1' } }), res3)
+  assert.equal(res3.status, 403)
+  assert.match(res3.body, /host connection rejected/)
+})
