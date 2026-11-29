@@ -53,7 +53,7 @@ import {
   isJsonContentType,
   webAuthGate,
 } from './ops-core.js'
-import { captureServices, serviceOf } from './host-services.js'
+import { captureServices, serviceOf, resetCapturedServicesForTests } from './host-services.js'
 import { withSessionLock, withWriteLock } from './write-lock.js'
 import { deleteSessionToTrash, listTrash, restoreTrash, purgeTrash, resolveSessionTitle } from './session-trash.js'
 
@@ -460,6 +460,9 @@ function isRunning(ctx, sessionId) {
   //   running: this.ctx.agents.get(session.id)?.status === "running"
   // 原实现把「agents 注册表有条目」直接当 running —— 会话仅在视图中打开
   // 就有条目 → 打开即 409 锁死所有变更操作。必须再比对 status。
+  // 0.42.1（srv-audit D21）：诊断变量是进程级的，旧实现不复位 → 一次请求的诊断会
+  // 串到下一次（跨会话运行中判定看似随机）。每个请求入口先清空。
+  __runningSource = ''
   try {
     const candidates = []
     const fromCaptured = serviceOf(ctx, 'agents')
@@ -1346,6 +1349,8 @@ async function runDiskWrite({ logPath, diag, plannedOf, scriptOf, resultOf }) {
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
 export const _internals = {
   errorStatusOf,
+  runningSourceOf: () => __runningSource,
+  resetCapturedServicesForTests,
   registerToolTolerantly,
   runLiveScript,
   serviceOf,

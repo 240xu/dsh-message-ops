@@ -50,6 +50,15 @@ export function captureServices(ctx) {
 }
 
 /**
+ * 清空捕获（仅供测试：真实运行期捕获一旦成立就不该丢失）。
+ * @returns {void}
+ */
+export function resetCapturedServicesForTests() {
+  captured.sessions = null
+  captured.agents = null
+}
+
+/**
  * 取宿主服务：捕获实例优先，其次 ctx.get，最后属性访问。
  * @param {object} ctx 宿主 ctx
  * @param {'sessions'|'agents'} name 服务名

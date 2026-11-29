@@ -93,3 +93,24 @@ test('回收站：服务只经 inject 可见时 live 会话必须走 pending-mov
   assert.equal(out.archived, true)
   assert.ok(fs.existsSync(path.join(dir, 'session.v4.jsonl.zstd')), 'pending-move 不得搬文件')
 })
+
+test('runningSource 诊断不得跨请求串值（srv-audit D21）', () => {
+  // 进程级诊断变量旧实现不复位：一次「running」判定的来源会留在下一次请求上，
+  // 让 /messages 的 runningSource 看起来与事实无关。
+  // 清掉前面用例捕获的服务（真实运行期不清，测试需要按 ctx 隔离）。
+  _internals.resetCapturedServicesForTests()
+  const agentsRunning = fakeAgents({ [SID]: { status: 'running', phase: { kind: 'running' } } })
+  const ctxRunning = { get: n => (n === 'agents' ? agentsRunning : undefined), inject: () => {}, on: () => () => {} }
+  assert.equal(_internals.isRunning(ctxRunning, SID), true)
+  assert.equal(_internals.runningSourceOf(), 'agent-status-running')
+
+  // 换一个没有任何 agent 的 ctx：诊断必须重置为 no-agent-entry / no-agents-service，
+  // 绝不能还是上一次的 agent-status-running
+  const ctxEmpty = { get: () => undefined, inject: () => {}, on: () => () => {} }
+  assert.equal(_internals.isRunning(ctxEmpty, SID), false)
+  const source = _internals.runningSourceOf()
+  // ctx 完全没有 agents 面 → 诊断是 no-agents-service；关键是**不复用**上一次的
+  // agent-status-running（那才是「串值」的表现）。
+  assert.notEqual(source, 'agent-status-running', '诊断不得沿用上一次请求的结果')
+  assert.equal(source, 'no-agents-service')
+})
