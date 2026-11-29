@@ -179,3 +179,60 @@ test('computeShadowed：双拼写（startSeq/endSeq 与 start/end）都能推导
   assert.ok([0, 1, 2, 3].every((s) => shadowed.has(s)))
   assert.ok(!shadowed.has(4))
 })
+
+test('路由级：宿主只剩 admit（0.2.2+）时 trusted-host 放行、拒绝映射为 403/401（srv-audit D16）', async () => {
+  // 0.2.3 的 connection 没有 requestRejection，只有 admit(request) →
+  // {peer} 或 {rejection:status}。旧实现退回「只认回环 Host」→ --trusted-host 整站 403。
+  const routes = new Map()
+  const admitted = []
+  const ctx = {
+    get(k) {
+      if (k !== 'webServer') return undefined
+      return { register: r => routes.set(r.path, r.handler) }
+    },
+    inject() {},
+    effect(fn) { return fn() },
+  }
+  // 先 apply 一次拿路由，再单独驱动 handler（把 connection 塞进 handler 用的 ctx）
+  apply(ctx)
+  const handler = routes.get('/api/message-ops/messages')
+  const withConn = (admitImpl) => {
+    const localRoutes = new Map()
+    const ctx2 = {
+      get(k) {
+        if (k === 'webServer') return { register: r => localRoutes.set(r.path, r.handler) }
+        if (k === 'connection') return { admit: admitImpl, isTrustedRequest: () => true }
+        return undefined
+      },
+      inject() {},
+      effect(fn) { return fn() },
+    }
+    apply(ctx2)
+    return localRoutes.get('/api/message-ops/messages')
+  }
+
+  // ① trusted host：admit 返回 peer（无 rejection）→ 放行到业务层（此处会 400/404，不是 403）
+  const okHandler = withConn(request => {
+    admitted.push(request.headers.host)
+    return { peer: { id: 'p' } }
+  })
+  const res1 = mockRes()
+  await okHandler(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: 'trusted.example.com' } }), res1)
+  assert.notEqual(res1.status, 403, 'trusted host 不得被围栏拒绝（实际: ' + res1.status + ' ' + res1.body + '）')
+  assert.deepEqual(admitted, ['trusted.example.com'], '围栏必须把请求交给 host admit')
+
+  // ② admit 拒绝 403 → 围栏 403 且文案是 host rejected
+  const deny403 = withConn(() => ({ rejection: 403 }))
+  const res2 = mockRes()
+  await deny403(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: 'evil.com' } }), res2)
+  assert.equal(res2.status, 403)
+  assert.match(res2.body, /host connection rejected/)
+
+  // ③ admit 拒绝 401 → 围栏 401 且文案 unauthorized
+  const deny401 = withConn(() => ({ rejection: 401 }))
+  const res3 = mockRes()
+  await deny401(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: '127.0.0.1' } }), res3)
+  assert.equal(res3.status, 401)
+  assert.match(res3.body, /unauthorized/)
+  void handler
+})

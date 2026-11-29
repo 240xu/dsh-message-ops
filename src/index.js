@@ -133,6 +133,24 @@ async function fence(targetCtx, req, res) {
   } catch {
     connection = null
   }
+  // 0.41.1（srv-audit D16）：宿主 0.2.2-rc.2 起移除了 `requestRejection`，改为
+  // `admit(request)`（返回 `{rejection?:number}` 或 `{peer}`）。旧实现直接退回
+  // 「只认回环 Host」的自研围栏 → 经 `--trusted-host` 暴露的站点整站 403
+  // （README 承诺的 trustedHosts 复用失效）。
+  if (connection && typeof connection.admit === 'function' && typeof connection.requestRejection !== 'function') {
+    let admission = null
+    try {
+      admission = connection.admit({ headers: req.headers, method: req.method, url: req.url })
+    } catch {
+      admission = { rejection: 401 }
+    }
+    if (admission && admission.rejection !== undefined && admission.rejection !== null) {
+      const status = typeof admission.rejection === 'number' ? admission.rejection : 403
+      sendJson(res, status, { ok: false, error: status === 401 ? 'unauthorized' : 'untrusted request origin (host connection rejected)' })
+      return false
+    }
+    return true
+  }
   if (connection && typeof connection.requestRejection === 'function') {
     let rejection
     try {
