@@ -1985,3 +1985,21 @@ use(Callback|Effect|Ref|State|Memo|LayoutEffect)」——这类错误以后在 `
   宿主拒绝的 `step/end`，整份日志不可加载。
 - 窗口未打开时不再写任何闭合事件。
 - 空重放通知非 discard 恒写 `restoredSourceSeqs: []`，避免 restoreProgress 判 legacy 后永久 409。
+
+### 0.35.3–0.39.7 · 真机迭代（逐条证据见 `docs/revert-restore-audit.md` §11）
+
+| 版本 | 变更 |
+| --- | --- |
+| 0.35.3 | 磁盘写入统一编排 `runDiskWrite`（锁内重读 → 断言 → 规划 → 物化 → 追加） |
+| 0.35.4–0.35.6 | 回收站恢复的 unarchive 三连修：精确 id 才能 unarchive、宿主 `unarchiveSession` 对未知拼写静默 no-op、最终走「先查 archived 集合再校验」并移除会打死宿主 RPC 的 `workspace/session-unarchiving` 监听 |
+| 0.36.0 | `message_ops` 工具支持 `upToSeq`（按轮恢复） |
+| 0.36.1 | 10 条路由契约测试（405/415/400/404/响应头/空回收站） |
+| 0.36.2 | 贴条恢复遇 404 摘行并隐藏（会话被外部删除后不留死按钮） |
+| 0.37.0 | 客户端组件真执行测试基建 `test/_render.js`（极小 hooks 运行时，dock/面板可 mount、点按、断言） |
+| 0.37.1–0.37.2 | 宿主 0.2.3-alpha.3 兼容：校验器路径自动探测、peer 范围、重放形状真执行校验、headless 真机 revert/restore 全通过 |
+| 0.37.3–0.37.4 | 工具注册容错路径修复（inject 命名空间无 `.get`）；services 经 inject 预捕获（`service captured: sessions/agents`） |
+| 0.37.5 | 未打开会话的确认/回收站标题退回「首条用户消息」 |
+| 0.38.0 | `opsError` 挂 HTTP 状态（0.36.2 的 404 分支此前是死代码）；头栏按钮/折叠/404/409 真执行用例 |
+| 0.39.0–0.39.7 | 贴条 discard 入口、404 闸门用 `reason.status`、标题兜底只读前缀、读路径统一超时、host-services 收敛（D1）、闭合失败上报（D2）、引擎拒绝映射 409、restore/discard 幂等 |
+
+当前规模：**678 tests / 673 pass / 4 skip / 1 todo / 0 fail**（`npm test`）。
