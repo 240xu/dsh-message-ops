@@ -298,8 +298,7 @@ D11/D12 幂等、D13/D16/D17 错误映射、D14 格式准入、D18–D24 P3 小�
 | 轮次 | 缺陷 | 修法 |
 | --- | --- | --- |
 | 0.40.0 (D3) | 恢复「先写 notice 后重放」：中途失败后 notice 已按计划记账 → 进度 complete=true → 剩余消息永久 409（数据丢失） | notice 移到脚本**最后**；失败路径按 `state.replayedSeqs` 补记账 notice（记账本身失败则记 accountingFailed） |
-| 0.40.1 (D4 第一层) | live 分支无锁，规划回退读盘时两个并发 restore 双写副本 | live 分支与磁盘共用 per-logPath 串行队列 |
-| 0.40.2 (D4 第二层) | 宿主 live append 异步批窗落盘 → 同批窗内二次读盘看不到刚写事件 | `pendingLiveWrites`（按 logPath，TTL 30s）读盘时按 seq 合并 |
+| 0.40.2 (D4) | live 分支无锁 → 两个并发 restore 双写副本；且宿主 live append 是异步批窗落盘，同批窗内二次读盘看不到刚写事件 | ① live 与磁盘共用 per-logPath 串行队列；② `pendingLiveWrites`（按 logPath，TTL 30s）读盘时按 seq 合并（读自己刚写的） |
 | 0.40.3 (D7/D8) | 回收站模块无锁：并发双 delete 回滚掉成功方 archive 墓碑 + ghost 条目；delete 与 revert 并发丢写 | 新增 `src/write-lock.js`（session 锁 + log 锁，先 session 后 log）；commit/restore/trash delete/restore/purge 全部进锁 |
 | 0.40.4 (D22/D23) | `partial` 计算了无人消费（大日志无提示）；撕裂尾每次读盘 warn | `/messages` 回 `frames`/`partial`（原地扩展保住文本索引 WeakMap）；warn 按文件去重 |
 

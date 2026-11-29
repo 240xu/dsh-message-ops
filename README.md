@@ -2002,4 +2002,13 @@ use(Callback|Effect|Ref|State|Memo|LayoutEffect)」——这类错误以后在 `
 | 0.38.0 | `opsError` 挂 HTTP 状态（0.36.2 的 404 分支此前是死代码）；头栏按钮/折叠/404/409 真执行用例 |
 | 0.39.0–0.39.7 | 贴条 discard 入口、404 闸门用 `reason.status`、标题兜底只读前缀、读路径统一超时、host-services 收敛（D1）、闭合失败上报（D2）、引擎拒绝映射 409、restore/discard 幂等 |
 
-当前规模：**678 tests / 673 pass / 4 skip / 1 todo / 0 fail**（`npm test`）。
+### 0.40.0–0.40.4 · 服务端审计 P1/P2 修复
+
+| 版本 | 变更 |
+| --- | --- |
+| 0.40.0 | 恢复改为「先重放、成功后才记账」：中途失败不再谎报全部恢复（旧行为会让剩余消息永久 409） |
+| 0.40.2 | live 写路径串行化 + 进程内「读自己刚写的」：并发 restore 不再双写副本 |
+| 0.40.3 | 按会话写锁：回收站 delete/restore/purge 与 commit/restore 互斥（并发双 delete 不再回滚对方 archive 墓碑、不留 ghost 条目） |
+| 0.40.4 | `/messages` 回 `frames`/`partial`（大日志可提示读取成本）；撕裂尾告警按文件去重 |
+
+当前规模：**685 tests / 680 pass / 4 skip / 1 todo / 0 fail**（`npm test`）。
