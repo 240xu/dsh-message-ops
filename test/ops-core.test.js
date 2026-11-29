@@ -6,7 +6,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-const { OpsError, planRestore, applyRestore, messageText, restoreProgress, pendingRestoreTurns, buildRestoreIndex, restoreProgressFromIndex, pendingRestoreTurnsFromIndex } =
+const { applyRestore } = await import('./_legacy-apply-restore.js')
+const { OpsError, planRestore, messageText, restoreProgress, pendingRestoreTurns, buildRestoreIndex, restoreProgressFromIndex, pendingRestoreTurnsFromIndex } =
   await import('../src/ops-core.js')
 const { createMessageOpsTool, apply } = await import('../src/index.js')
 
@@ -109,7 +110,7 @@ test('索引化恢复进度与逐标记语义一致（含部分恢复 notice）'
   assert.equal(restoreProgressFromIndex(index, 5).complete, false)
 })
 
-test('applyRestore：重放 append 干净文本（0.6.0 无前缀）+ system 说明，flush 被调用', () => {
+test('旧 applyRestore 基线：重放 append 干净文本（0.6.0 无前缀）+ system 说明，flush 被调用', () => {
   const appended = []
   let seq = 10
   const session = {
@@ -274,7 +275,7 @@ test('工具 execute：async ops 被 await（list/revert/delete/restore 全路�
 // ── 0.5.4 P0 回归：system/message 必须带正 turn/step（0.2.0 v4 准入收紧，
 //    缺字段 → 持久层 encodeEventBatch 未捕获 → **整个 dsh 进程 exit=1**）────
 test('applySurfaceReplace/applyRestore 附带正整数 turn/step（v4 准入）', async () => {
-  const { applySurfaceReplace, applyRestore, deriveTurnStep } = await import('../src/ops-core.js');
+  const { applySurfaceReplace, deriveTurnStep } = await import('../src/ops-core.js');
   const appended = [];
   const fakeSession = { append: (type, data, opts) => { appended.push({ type, data, opts }); return { seq: 999 }; } };
   // 1) deriveTurnStep：尾部回溯 / 兜底
@@ -304,8 +305,8 @@ test('applySurfaceReplace/applyRestore 附带正整数 turn/step（v4 准入）'
 });
 
 // 0.5.6 回归：空可重放区间 → 优雅停用而非 409（dock 死按钮修复）
-test('planRestore 空可重放区间返回空计划；applyRestore 发停用 notice', async () => {
-  const { planRestore, applyRestore } = await import('../src/ops-core.js');
+test('planRestore 空可重放区间返回空计划；旧基线发停用 notice', async () => {
+  const { planRestore } = await import('../src/ops-core.js');
   // 事件流：startSeq..endSeq 内只有一条 tool 事件（非 user/assistant）
   const events = [
     { seq: 1, type: 'system/message', data: { turn: 1, step: 1, message: {} } },

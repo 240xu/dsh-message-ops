@@ -3,7 +3,7 @@
  *
  * 覆盖：空 replayable、discard + 非空 replayable、单助手、user-only 轮、
  * 连续 3 条助手、upTo 截断、非合成窗口、空 shadowedSeqs，以及**旧 applyRestore**
- * 与新磁盘物化的逐事件对照（0.34.2 把 live 从 applyRestore 切到脚本层）。
+ *（0.45.0 起迁到 test/_legacy-apply-restore.js 作测试资产）与新磁盘物化的逐事件对照。
  *
  * 归一化：去掉引擎/构造器各自生成的 seq/time/message.id/rpcId，其余逐字段深等。
  */
@@ -11,13 +11,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   _resetReplaceShape,
-  applyRestore,
   noticeWindowPreamble,
   noticeWindowPostamble,
   planNoticeWindow,
   planRestore,
   planRevertFromEvents,
 } from '../src/ops-core.js'
+import { applyRestore } from './_legacy-apply-restore.js'
 import { applyScriptLive, buildCommitScript, buildRestoreScript, materializeDisk } from '../src/ops-write.js'
 
 const BASE = 1790000000000

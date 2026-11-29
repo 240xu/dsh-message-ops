@@ -121,7 +121,7 @@ test('尾部撕裂帧：读取时丢弃最后一帧而不是整份 500', () => {
 })
 
 test('重放多条助手回答：每条单独占一个 step（否则 UI 只显示最后一条）', async () => {
-  const { applyRestore } = await import('../src/ops-core.js')
+  const { applyRestore } = await import('./_legacy-apply-restore.js')
   const appended = []
   const session = { append: (type, data) => { appended.push({ type, data }); return { seq: appended.length - 1 } } }
   const plan = {

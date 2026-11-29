@@ -1,0 +1,71 @@
+/**
+ * 0.45.0（srv-audit D25/D26）：写入单点不变量。
+ *
+ * 插件对宿主会话的写入必须只经两条入口：
+ *   - 磁盘：`runDiskWrite` → `diskAppend`（src/index.js）
+ *   - live：`runLiveScript` → `applyScriptLive`（src/ops-write.js）
+ * `session.append(...)` 只允许出现在这两个模块里。旧实现 `ops-core.applyRestore`
+ * 是第三条直写路径（生产 0 调用、仅 parity 基线），0.45.0 已迁到
+ * test/_legacy-apply-restore.js（测试资产），本用例防止它复活或新增别的直写点。
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+
+const SRC_DIR = new URL('../src/', import.meta.url)
+// ops-core.applySurfaceReplace 是 replace 语义的唯一所有者（只被 ops-write 调用），
+// 与两条入口并列白名单；新增任何别的 .append 调用都必须改写本清单。
+const ALLOWED = new Set(['index.js', 'ops-write.js', 'ops-core.js'])
+
+function sourceFiles(dir) {
+  const out = []
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      // client/*.js 是浏览器侧代码（不接触宿主 session），单独排除
+      if (entry.name === 'client') continue
+      out.push(...sourceFiles(path.join(dir, entry.name)))
+      continue
+    }
+    if (entry.name.endsWith('.js')) out.push(path.join(dir, entry.name))
+  }
+  return out
+}
+
+test('session.append 只允许出现在白名单模块（两条写入口 + replace 唯一所有者）', () => {
+  const offenders = []
+  for (const file of sourceFiles(SRC_DIR.pathname)) {
+    const rel = path.basename(file)
+    const text = fs.readFileSync(file, 'utf8')
+    // 排除注释里的提及（行首 `//` 或 `*`）
+    const hits = text
+      .split('\n')
+      .filter(line => !/^\s*(?:\/\/|\*)/.test(line))
+      .filter(line => /\.append\s*\(/.test(line))
+    if (hits.length > 0 && !ALLOWED.has(rel)) offenders.push(`${rel}: ${hits.length} 处 → ${hits[0].trim().slice(0, 80)}`)
+  }
+  assert.deepEqual(offenders, [], '直写入口只能有两个，发现额外入口: ' + offenders.join(' | '))
+})
+
+test('ops-core 不再导出 applyRestore（旧直写基线已迁到 test/）', async () => {
+  const { applyRestore, ...rest } = await import('../src/ops-core.js')
+  assert.equal(applyRestore, undefined, 'src/ops-core.js 不得再导出 applyRestore')
+  assert.ok(Object.keys(rest).length > 0, '模块本身仍有导出（防误读空模块）')
+})
+
+test('磁盘写唯一入口是 diskAppend：不得在 index.js 之外直接写日志字节', () => {
+  // 写字节的可疑形态：writeFileSync/writeSync 指向 session 日志；只允许 index.js 的磁盘写函数族。
+  const offenders = []
+  for (const file of sourceFiles(SRC_DIR.pathname)) {
+    const rel = path.basename(file)
+    if (rel === 'index.js' || rel === 'session-file.js') continue // 编码器本身 + 唯一写入口
+    if (rel === 'session-trash.js') continue // 回收站目录/清单的搬移与 manifest 写，不是会话日志字节
+    const text = fs.readFileSync(file, 'utf8')
+    const hits = text
+      .split('\n')
+      .filter(line => !/^\s*(?:\/\/|\*)/.test(line))
+      .filter(line => /writeFileSync|appendFileSync|createWriteStream/.test(line))
+    if (hits.length > 0) offenders.push(`${rel}: ${hits[0].trim().slice(0, 80)}`)
+  }
+  assert.deepEqual(offenders, [], '发现额外的磁盘写入口: ' + offenders.join(' | '))
+})

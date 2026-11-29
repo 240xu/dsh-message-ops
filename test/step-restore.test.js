@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { planRestore, applyRestore, restoreProgress, pendingRestoreTurns } from "../src/ops-core.js";
+import { planRestore, restoreProgress, pendingRestoreTurns } from "../src/ops-core.js";
+import { applyRestore } from "./_legacy-apply-restore.js";
 
 // 构造：标记(20) 遮蔽 11..15；其中 11(user) 12(assistant) 13(user) 14(assistant) 15(tool)
 function fixtures() {

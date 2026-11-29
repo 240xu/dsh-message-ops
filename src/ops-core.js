@@ -673,7 +673,7 @@ export function planRestore(events, restoreSeq, upToSeq, excludeSeqs) {
   }
   // 0.5.6：区间无可重放消息（如只遮蔽了 tool/system 事件）不再 409 ——
   // dock 会为这类标记常驻显示恢复按钮，409 死按钮 = 永远清不掉（实测 8 连 409）。
-  // 改为返回空计划：applyRestore 仍追加说明 notice（含 restoresSeq）→ 标记停用、
+  // 改为返回空计划：ops-write 的脚本仍会追加说明 notice（含 restoresSeq）→ 标记停用、
   // dock 计数递减；语义如实：0 条重放 + 文案说明区间无 user/assistant 内容。
   const top = Math.max(startSeq, endSeq)
   const effectiveUpTo = stepCap === null ? top : Math.min(stepCap, top)
@@ -681,16 +681,8 @@ export function planRestore(events, restoreSeq, upToSeq, excludeSeqs) {
 }
 
 /**
- * applyRestore：把 planRestore 的重放计划落定到 live session。
- *
- * @deprecated 0.34.2 起运行时改用 `ops-write.applyScriptLive`（与磁盘路径共用
- * 同一份语义脚本）。本函数只保留为 parity/旧行为基线与测试夹具，新代码不得调用。
- * 引擎不支持取消遮蔽（SurfaceOp 无该变体），故实现为重放：
- * 0.6.0：每条消息以原类型 append、**干净文本（无前缀，对齐 opencode 干净恢复）**；先 append 一条 system 说明。
- */
-/**
  * 停用（discard）文案：live append 与磁盘路径共用，避免两处各写一份、改一处漏一处。
- * @param {object} plan applyRestore / disk 批次的计划
+ * @param {object} plan 恢复计划（planRestore 的返回值）
  * @returns {string} 说明文本
  */
 export function restoreDiscardText(plan) {
@@ -709,59 +701,6 @@ export function restoreNoticeText(plan) {
         (plan.upToSeq != null && plan.upToSeq < plan.endSeq ? `（按轮步进：seq ${plan.upToSeq + 1}..${plan.endSeq} 仍遮蔽）` : '') +
         (plan.skipped > 0 ? `（另有 ${plan.skipped} 条不可重放事件已跳过）` : '') +
         `；原区间仍处于遮蔽状态，恢复为重放而非解除遮蔽`
-}
-
-export function applyRestore(session, plan, { flush } = {}) {
-  const eventSeqs = []
-  const notice = plan.discard ? restoreDiscardText(plan) : restoreNoticeText(plan)
-  // 0.4.2：notice 事件携带 restoresSeq —— dock 据此把被恢复的标记从「活跃回撤」
-  // 中移除（对齐 opencode clear 语义：恢复后不再显示为待恢复项）。
-  const ts = plan.turnStep && Number.isSafeInteger(plan.turnStep.turn) && plan.turnStep.turn > 0 ? plan.turnStep : { turn: 1, step: 1 }
-  // 0.40.0（srv-audit D3）：记账 notice 最后写（先重放、全部成功才记账）。此处是
-  // 已废弃的直写基线（生产 0 调用，仅 parity 测试对照），口径与 ops-write 脚本同步。
-  // 0.32.0（宿主契约）：UI 用 `(turn, step)` 作为 assistant 消息的 id，同一步只保留
-  // **最后一条** assistant/message（后到的整体覆写）。所以重放多条助手回答时必须
-  // 每条单独占一个 step，否则用户看到的恢复只有最后一条（静默丢显）。
-  let step = ts.step
-  let assistantInStep = false
-  const advanceStep = () => {
-    session.append('step/end', { turn: ts.turn, step })
-    step += 1
-    session.append('step/start', { turn: ts.turn, step })
-    assistantInStep = false
-    plan.finalStep = step
-  }
-  for (const item of plan.discard ? [] : plan.replayable) {
-    if (item.role === 'assistant' && assistantInStep) advanceStep()
-    const event = session.append(item.type, replayEventData(item, { turn: ts.turn, step }), { surfaceOp: 'append' })
-    if (event && event.seq != null) eventSeqs.push(event.seq)
-    if (item.role === 'assistant') assistantInStep = true
-  }
-  plan.finalStep = step
-  const noticeEvent = session.append(
-    'system/message',
-    {
-      turn: ts.turn,
-      step,
-      // 同 applySurfaceReplace：正文放 data.text（模型不可见），content 必须为空。
-      message: { id: randomUUID(), role: 'system', source: messageSource('system', 4), content: [] },
-      text: notice,
-      opsMarker: 'message-ops/v1',
-      restoresSeq: plan.restoreSeq,
-      restoredSourceSeqs: plan.discard ? [] : plan.replayable.map(i => i.seq),
-      ...(plan.discard ? { discarded: true } : {}),
-    },
-    { surfaceOp: 'append' },
-  )
-  if (noticeEvent && noticeEvent.seq != null) eventSeqs.push(noticeEvent.seq)
-  if (flush) {
-    try {
-      flush()
-    } catch {
-      /* flush 失败不回滚已接受的事件 */
-    }
-  }
-  return { restoredCount: plan.discard ? 0 : plan.replayable.length, skipped: plan.skipped, eventSeqs }
 }
 
 /**
