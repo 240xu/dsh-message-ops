@@ -14,6 +14,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { serviceOf } from './host-services.js'
 import {
   OpsError,
   isSessionId,
@@ -386,12 +387,9 @@ function readManifest(trashId) {
 }
 
 function agentRunning(ctx, sessionId) {
-  let agents
-  try {
-    agents = ctx && typeof ctx.get === 'function' ? ctx.get('agents') : undefined
-  } catch {
-    return false
-  }
+  // 0.39.4：与 index.js 同口径（捕获实例优先）—— 隔离 fiber 下 ctx.get 恒 undefined
+  // 会把「运行中的会话」误判成非 running，进而搬走正在写的日志目录（srv-audit D1）。
+  const agents = serviceOf(ctx, 'agents')
   if (!agents || typeof agents.get !== 'function') return false
   for (const variant of sessionIdVariants(sessionId)) {
     const agent = agents.get(variant)
@@ -430,19 +428,7 @@ function workspaceRegistry(ctx) {
 
 /** 会话是否仍被宿主持有（live）。live 时绝不能搬目录：宿主 fd 会指向 trash inode。 */
 function liveSessionId(ctx, sessionId) {
-  let sessions
-  try {
-    sessions = ctx && ctx.sessions
-  } catch {
-    sessions = undefined
-  }
-  if (sessions === undefined) {
-    try {
-      sessions = ctx && typeof ctx.get === 'function' ? ctx.get('sessions') : undefined
-    } catch {
-      sessions = undefined
-    }
-  }
+  const sessions = serviceOf(ctx, 'sessions')
   if (!sessions || typeof sessions.get !== 'function') return null
   for (const variant of sessionIdVariants(sessionId)) {
     try {
@@ -579,6 +565,12 @@ export async function deleteSessionToTrash(ctx, sessionId, confirmTitle) {
     }
   }
   const live = liveSessionId(ctx, sessionId)
+  if (live !== null && !registry) {
+    // 0.39.4（srv-audit D5 同源发现）：会话仍在宿主里打开、但 workspace 服务不可见，
+    // 拿不到 archive 墓碑也没法 detach —— 搬走日志目录会让宿主 fd 指向被搬走/删除的
+    // 文件（后续写入丢失、ENOENT）。这里 fail loud，让用户先重启宿主。
+    throw new OpsError('session is live and the workspace service is unavailable; restart the host, then delete', 409)
+  }
   if (registry && live !== null) {
     // live 会话不能搬目录（没有公开 detach API）：只 archive，文件留到宿主重启后
     // 再由 purge 清理。restore 只需 unarchive。
@@ -731,6 +723,11 @@ export async function restoreTrash(ctx, trashId) {
 
   // 0.33.11：live 会话删除只做了 archive（文件没搬）→ 恢复 = 取消 archive + 恢复 pin。
   if (manifest.state === 'pending-move') {
+    if (!registry) {
+      // 0.39.4（srv-audit D5）：无 registry 时不能假装恢复成功 —— 会话仍在 archived，
+      // 删掉清单会让用户再也无法重试。保留清单并明确报错。
+      throw new OpsError('cannot cancel the archive: workspace service is unavailable; retry after the host reloads', 409)
+    }
     if (registry) {
       await unarchiveByVariant(registry, manifest.sessionId)
       if (manifest.pinned) {

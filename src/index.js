@@ -53,6 +53,7 @@ import {
   isJsonContentType,
   webAuthGate,
 } from './ops-core.js'
+import { captureServices, serviceOf } from './host-services.js'
 import { deleteSessionToTrash, listTrash, restoreTrash, purgeTrash, resolveSessionTitle } from './session-trash.js'
 
 export const name = 'dsh-message-ops'
@@ -167,39 +168,6 @@ async function readFencedBody(req, res) {
 // 可能恒为 undefined（真机日志：boot 期全 undefined，写合成 turn 时 agents 仍不可见）。
 // cordis 的 `ctx.inject(deps, fn)` 回调拿到的是**注入命名空间**，服务一定在其同名属性
 // 上 —— 用它把两个关键服务捕获一次，供 resolveSession / alignLiveTurnCursor 复用。
-const __captured = { sessions: null, agents: null }
-
-function captureServices(ctx) {
-  const take = scope => {
-    if (!scope) return
-    let sessions = null
-    let agents = null
-    try {
-      sessions = typeof scope.get === 'function' ? scope.get('sessions') : scope.sessions
-      agents = typeof scope.get === 'function' ? scope.get('agents') : scope.agents
-    } catch {
-      /* 隔离上下文里 get 可能抛 */
-    }
-    if (sessions && typeof sessions.get === 'function' && __captured.sessions !== sessions) {
-      __captured.sessions = sessions
-      console.log('[message-ops] service captured: sessions')
-    }
-    if (agents && typeof agents.get === 'function' && __captured.agents !== agents) {
-      __captured.agents = agents
-      console.log('[message-ops] service captured: agents')
-    }
-  }
-  take(ctx)
-  for (const name of ['sessions', 'agents']) {
-    try {
-      ctx.inject([name], sub => take(sub))
-    } catch {
-      /* 老宿主没有该服务 */
-    }
-  }
-  return __captured
-}
-
 function resolveSession(ctx, sessionId, diag) {
   // 宿主自己的取法是 `this.ctx.sessions.get(id)`（api-session-controller 同款）；
   // 实测 `ctx.get("sessions")` 在 inject 子 fiber 下解析到的注册表**查不到视图已
@@ -211,7 +179,8 @@ function resolveSession(ctx, sessionId, diag) {
   const note = msg => {
     if (diag) diag.why = msg
   }
-  if (__captured.sessions) candidates.push(['captured', __captured.sessions])
+  const capturedSessions = serviceOf(ctx, 'sessions')
+  if (capturedSessions) candidates.push(['captured', capturedSessions])
   try {
     if (ctx && ctx.sessions) candidates.push(['prop', ctx.sessions])
   } catch {
@@ -432,6 +401,8 @@ function isRunning(ctx, sessionId) {
   // 就有条目 → 打开即 409 锁死所有变更操作。必须再比对 status。
   try {
     const candidates = []
+    const fromCaptured = serviceOf(ctx, 'agents')
+    if (fromCaptured) candidates.push(fromCaptured)
     try {
       if (ctx && ctx.agents) candidates.push(ctx.agents)
     } catch {
@@ -522,8 +493,16 @@ async function diskAppend(logPath, newEvents) {
  * @returns {Promise<void>} 无返回值；失败只告警
  */
 async function flushSessions(ctx, session) {
-  const sessions = ctx.get('sessions')
-  if (!sessions || typeof sessions.flush !== 'function') return
+  const sessions = serviceOf(ctx, 'sessions')
+  if (!sessions || typeof sessions.flush !== 'function') {
+    // 0.39.4：服务不可见时 flush 不会执行 —— 事件只留在内存（崩溃即丢 marker）。
+    // 原来是静默 return，现在留一行诊断（同 agents 的一次性警告口径）。
+    if (!flushMissingWarned) {
+      flushMissingWarned = true
+      console.warn('[message-ops] host sessions service is not visible to this plugin; writes are not flushed to the persist layer')
+    }
+    return
+  }
   try {
     await sessions.flush(session)
   } catch (error) {
@@ -573,14 +552,10 @@ function withWriteLock(key, task) {
  * @returns {boolean} agents 服务是否可见
  */
 let agentsMissingWarned = false
+let flushMissingWarned = false
 function agentsServiceVisible(ctx, session, win) {
   if (!win || win.synthetic !== true) return true
-  let agents = null
-  try {
-    agents = ctx && ctx.agents ? ctx.agents : ctx && typeof ctx.get === 'function' ? ctx.get('agents') : null
-  } catch {
-    agents = null
-  }
+  const agents = serviceOf(ctx, 'agents')
   if (!agents && !agentsMissingWarned) {
     agentsMissingWarned = true
     console.warn(
@@ -1202,7 +1177,7 @@ async function runLiveScript(targetCtx, session, sessionId, win, script, diag) {
   const state = { windowOpened: false, closed: false, emitted: [] }
   try {
     applyScriptLive(session, script, state)
-    const aligned = win.synthetic ? alignLiveTurnCursor(targetCtx, session, win.turn, __captured.agents) : false
+    const aligned = win.synthetic ? alignLiveTurnCursor(targetCtx, session, win.turn, serviceOf(targetCtx, 'agents')) : false
     if (win.synthetic && !aligned) {
       console.warn('[message-ops] synthetic turn written but agent cursor was not advanced', { session: sessionId, turn: win.turn })
     }
@@ -1211,7 +1186,7 @@ async function runLiveScript(targetCtx, session, sessionId, win, script, diag) {
   } catch (err) {
     if (win && win.synthetic && state.windowOpened) {
       try {
-        alignLiveTurnCursor(targetCtx, session, win.turn, __captured.agents)
+        alignLiveTurnCursor(targetCtx, session, win.turn, serviceOf(targetCtx, 'agents'))
       } catch {
         /* 尽力而为：对齐失败不覆盖原始错误 */
       }
@@ -1257,6 +1232,9 @@ async function runDiskWrite({ logPath, diag, plannedOf, scriptOf, resultOf }) {
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
 export const _internals = {
   registerToolTolerantly,
+  serviceOf,
+  isRunning,
+  captureServices,
   opsList,
   opsSearch,
   opsText,
@@ -1345,7 +1323,7 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
       // （实测 session-5b49db5b seq 806-809）。用 closed 标志保证闭环只发生一次。
       // P0（0.32.0）：宿主动机不在 idle（maintenance 也算 status 空闲）时禁止写合成窗口——
       // 写完无法推进 lastTurn，宿主下一轮会重号，整份日志被拒读。
-      const phaseErr = livePhaseError(targetCtx, session)
+      const phaseErr = livePhaseError(targetCtx, session, serviceOf(targetCtx, 'agents'))
       if (phaseErr) throw withResolveDiag(phaseErr, diag)
       // 0.33.10：agents 缺失只告警（本机 profile 恒缺失，硬拒绝会堵死所有写操作）。
       agentsServiceVisible(targetCtx, session, win)
@@ -1446,7 +1424,7 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
     // `step/end does not match an open turn and step`，整份会话 corrupt。
     // 注意：closeWindow 必须声明在 try 之外 —— catch 也要用它。
     // P0（0.32.0）：与 opsCommit 同款前置闸 —— 非 idle phase 写合成窗口 = 重号风险。
-    const phaseErr = livePhaseError(targetCtx, acq.session)
+    const phaseErr = livePhaseError(targetCtx, acq.session, serviceOf(targetCtx, 'agents'))
     if (phaseErr) {
       acq.release()
       throw withResolveDiag(phaseErr, diag)

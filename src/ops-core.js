@@ -337,11 +337,17 @@ export function deriveTurnStep(events) {
  */
 /** 合成 turn 落盘后，把宿主 idle agent 的 turn 游标对齐到该 turn（否则下一条真实消息会重号）。 */
 /** 取 live 会话对应的宿主动机（属性优先、ctx.get 兜底；两者都没有返回 null）。 */
-export function liveAgentOf(ctx, session) {
+export function liveAgentOf(ctx, session, agentsOverride) {
   if (!session || typeof session.id !== 'string') return null
+  // 0.39.4：宿主 0.2.3 的 fiber 隔离下插件 fiber 里 `ctx.get('agents')` 可能恒
+  // undefined；调用方用 `ctx.inject` 预捕获后从第 3 参传入（与
+  // alignLiveTurnCursor 同口径）。srv-audit D1：运行中闸门曾因此在真机形态下失效。
   let agents = null
+  if (agentsOverride && typeof agentsOverride.get === 'function') agents = agentsOverride
   try {
-    if (ctx && ctx.agents) agents = ctx.agents
+    if (agents) {
+      /* 已用捕获实例 */
+    } else if (ctx && ctx.agents) agents = ctx.agents
   } catch {
     /* getter threw */
   }
@@ -367,8 +373,8 @@ export function liveAgentOf(ctx, session) {
  * turn/start(N) 就会和宿主下一轮使用的 N 重号，加载端关系闸拒绝整份日志
  * （`turn/start does not open the expected turn`）→ 会话直接打不开。
  */
-export function livePhaseError(ctx, session) {
-  const agent = liveAgentOf(ctx, session)
+export function livePhaseError(ctx, session, agentsOverride) {
+  const agent = liveAgentOf(ctx, session, agentsOverride)
   if (!agent) return null
   const phase = agent.phase
   const kind = phase && typeof phase.kind === 'string' ? phase.kind : null
