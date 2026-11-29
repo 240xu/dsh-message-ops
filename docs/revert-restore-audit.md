@@ -249,3 +249,12 @@ empty-replay-recovery），并保留 ui-live3 的真机 6/6 PASS 记录（0.35.0
 
 - dock Restore 遇 404（会话日志已不存在）原先只在 dock 内报错并留下死行；
   现在与 409 同分支摘行并隐藏 dock（toast 保留错误）。
+
+### 11.11 0.37.1–0.37.2 · 宿主 0.2.3-alpha.3 兼容
+
+| 项 | 结论 |
+| --- | --- |
+| 会话格式 | 仍为 v4；`assertV4RowAdmission` / `restoreReleasedV4Artifact` / `foldSurface` 导出不变，真实宿主校验器对拆旧夹具 14/14 PASS |
+| 消息形状（新收紧） | `assertMessageEventShape`：`user/message` 的消息本体就是 `data`，必须有非空 `id`/`role`/`source.kind`/`content`；`assistant/message` 需 `data.message` 且 model source 带 provider/model。插件重放副本已全部合规（新增真执行用例用宿主校验器验证） |
+| `connection.requestRejection` | 0.2.2-rc.2 起已移除（改为 `admit` + WebServer `auth`）。插件围栏自动退回 `isTrustedApiRequest` + 自有 cookie 校验（`dsh-auth-<sha256(authority)>` 语义早已对齐）：无 cookie → 401，带 `?token=` 登录后的 cookie → 200 |
+| 真机（headless API） | 新宿主 0.2.3-alpha.3：revert 200（shadowed 16）→ 逐轮 restore 200 → 整段 restore 200；日志 dense、turn 8/8、step 18/18 全闭合，宿主校验器 `foldSurface` 通过 |

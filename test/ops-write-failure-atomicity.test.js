@@ -236,3 +236,28 @@ test('失败路径只闭合到实际打开的 step（0.35.2 回归）', { skip: 
   const { log } = run(script, (type, data) => type === 'system/message' && data && data.restoresSeq === 20)
   assert.doesNotThrow(() => validateAppended(log))
 })
+
+test('新宿主契约（0.2.3）：重放的 user/assistant 事件必须被 adoptSessionEvent 接受', { skip: hostSkip }, () => {
+  // 0.2.3-alpha.3 收紧 assertMessageEventShape：user/message 的消息本体就是 data，
+  // 必须有 id/role/source/content；assistant 需 model source + provider/model。
+  // 重放副本由 buildReplayEvent 生成，这里用真实宿主校验整条链路（含 id）。
+  const script = buildRestoreScript({ win: WIN, plan: restorePlan() })
+  const emitted = []
+  const session = {
+    append(type, data, opts) {
+      const event = { type, seq: 100 + emitted.length, time: 3000 + emitted.length, data }
+      if (opts && opts.surfaceOp !== undefined) event.surfaceOp = opts.surfaceOp
+      if (opts && opts.sourceEventSeqs !== undefined) event.sourceEventSeqs = opts.sourceEventSeqs
+      emitted.push(event)
+      return event
+    },
+  }
+  applyScriptLive(session, script)
+  const f = () => validateAppended(emitted)
+  assert.doesNotThrow(f, '宿主必须接受重放副本（id/role/source/content 齐全）')
+  const replayIds = emitted
+    .filter(e => e.type === 'user/message' || e.type === 'assistant/message')
+    .map(e => (e.type === 'user/message' ? e.data.id : e.data.message && e.data.message.id))
+  assert.equal(replayIds.length, script.steps.filter(x => x.form === 'replay').length, '每条 replay 一步')
+  assert.ok(replayIds.every(id => typeof id === 'string' && id.length > 0), '每条重放副本都必须带非空 message id')
+})
