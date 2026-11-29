@@ -118,3 +118,49 @@ test('findSessionDirs：v4 文件名优先发现；同目录 v4 压过 v3/legacy
   assert.match(dirs[0].logPath, /session\.v4\.jsonl\.zstd$/)
 })
 
+
+test('磁盘写：无 version / 字符串 version 的日志一律 409（srv-audit D14）', async (t) => {
+  // 旧实现只挡「整数且 ≠4」→ header 无 version 或 "4" 会被放行，并按 v3 形状写出
+  // marker（正文进 message.content、无 opsMarker）—— v4 宿主会当系统提示注入模型。
+  const { _internals } = await import('../src/index.js')
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-format-admission-'))
+  process.env.DSH_HOME = home
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+
+  const write = (version, id) => {
+    const dir = path.join(home, 'sessions', 'proj-legacy', id)
+    fs.mkdirSync(dir, { recursive: true })
+    const header = { type: 'session', id, createdAt: 1, cwd: '/tmp/x', ...(version === 'absent' ? {} : { version }) }
+    const events = [
+      { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } },
+      { type: 'step/start', seq: 1, time: 2, data: { turn: 1, step: 1 } },
+      { type: 'user/message', seq: 2, time: 3, data: { id: 'u2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'q' }] }, surfaceOp: 'append' },
+      { type: 'step/end', seq: 3, time: 4, data: { turn: 1, step: 1 } },
+      { type: 'turn/end', seq: 4, time: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+    ]
+    fs.writeFileSync(path.join(dir, 'session.v4.jsonl.zstd'), encodeSessionFile(header, events))
+    return id
+  }
+
+  const ctx = { get: () => undefined }
+  const CASES = [
+    ['无 version', 'absent', 'session-44444444-5555-4666-8777-888899990001'],
+    ['字符串 "4"', '4', 'session-44444444-5555-4666-8777-888899990002'],
+    ['字符串 "3"', '3', 'session-44444444-5555-4666-8777-888899990003'],
+  ]
+  for (const [label, version, id] of CASES) {
+    write(version, id)
+    await assert.rejects(
+      () => _internals.opsCommit(ctx, 'delete', id, 2),
+      err => err && err.status === 409 && /numeric format version|format v/.test(String(err.message)),
+      label + ' 必须被拒绝（否则会写出 v3 形状的 marker）',
+    )
+    assert.equal(fs.existsSync(path.join(home, 'sessions', 'proj-legacy', id, 'session.v4.jsonl.zstd')), true, '拒绝时不得改文件')
+  }
+
+  // 数值 v4 仍可写（不得误伤）
+  const okId = write(4, 'session-55555555-6666-4777-8888-999900001111')
+  const out = await _internals.opsCommit(ctx, 'delete', okId, 2)
+  assert.equal(out.ok, true)
+  assert.equal(out.disk, true)
+})

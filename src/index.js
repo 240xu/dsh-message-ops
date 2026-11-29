@@ -625,8 +625,19 @@ function agentsServiceVisible(ctx, session, win) {
  * @param {string} logPath 会话日志路径（仅用于报错）
  */
 function assertWritableSessionLog(read, logPath) {
-  const version = read && read.header ? read.header.version : 4
-  if (Number.isSafeInteger(version) && version !== 4) {
+  const raw = read && read.header ? read.header.version : undefined
+  // 0.41.0（srv-audit D14）：旧实现只挡「整数且 ≠4」。header 无 version（旧单帧格式）
+  // 或 version 是字符串 "4" 时会被放行，并按「v3 形状」写出 marker（正文进
+  // message.content、无 opsMarker）—— 在 v4 宿主里会被当成系统提示注入模型。
+  // 磁盘写只接受**明确的数值 v4**；其它一律 409 并给出修复指引。
+  if (raw === undefined) {
+    throw new OpsError(
+      `session log ${logPath} has no numeric format version; disk writes only support v4 — open the session once in the host so it migrates, then retry`,
+      409,
+    )
+  }
+  const version = Number.isSafeInteger(raw) ? raw : Number.NaN
+  if (!Number.isSafeInteger(version) || version !== 4) {
     throw new OpsError(
       `session log ${logPath} is format v${version}; disk writes only support v4 (v3 requires a plugin source shape). Open the session once in the host so it migrates, then retry`,
       409,
