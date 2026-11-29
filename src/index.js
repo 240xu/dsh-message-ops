@@ -170,6 +170,41 @@ async function readJsonBody(req) {
 }
 
 /**
+ * 判定请求是否来自**显式配置**的可信 Host（0.47.1，srv-audit E19）。
+ *
+ * 宿主 0.2.3 下 `connection.admit` 不可调用时，非回环站点只能靠部署方在插件
+ * `config.trustedHosts` 里显式声明。判定与宿主同条件：
+ *  - Host（去端口）必须精确命中列表；
+ *  - `sec-fetch-site` 存在时必须是 same-origin（拒 cross-site）；
+ *  - `Origin` 存在时必须与本请求 Host 同源。
+ * 之后仍要过 `webAuthGate`（BrowserAuth cookie）—— 配置只放宽「来源」，不放宽认证。
+ *
+ * @param {object} req Node HTTP 请求（需 headers）
+ * @returns {boolean} 是否命中配置的可信 Host
+ */
+function isConfiguredTrustedHost(req) {
+  if (__trustedHosts.length === 0) return false
+  const headers = (req && req.headers) || {}
+  const hostHeader = String(headers.host || '').toLowerCase()
+  if (!hostHeader) return false
+  const hostnameOnly = hostHeader.split(':')[0]
+  if (!__trustedHosts.includes(hostHeader) && !__trustedHosts.includes(hostnameOnly)) return false
+  const site = String(headers['sec-fetch-site'] || '').toLowerCase()
+  if (site && site !== 'same-origin' && site !== 'none') return false
+  const origin = String(headers.origin || '').toLowerCase()
+  if (origin) {
+    let originHost = ''
+    try {
+      originHost = new URL(origin).host
+    } catch {
+      return false
+    }
+    if (originHost !== hostHeader && originHost !== hostnameOnly) return false
+  }
+  return true
+}
+
+/**
  * 统一入口围栏：全部 /api/message-ops/* 路由先过这一层。
  *
  * 0.33.2：优先复用宿主 Connection 的 `requestRejection`（Host/Origin + BrowserAuth
@@ -228,8 +263,13 @@ async function fence(targetCtx, req, res) {
     }
     return true
   }
-  if (!isTrustedApiRequest(req)) {
-    sendJson(res, 403, { ok: false, error: 'untrusted request origin (loopback Host + same-origin only)' })
+  if (!isTrustedApiRequest(req) && !isConfiguredTrustedHost(req)) {
+    sendJson(res, 403, {
+      ok: false,
+      error: __trustedHosts.length > 0
+        ? 'untrusted request origin (host not in config.trustedHosts + same-origin only)'
+        : 'untrusted request origin (loopback Host + same-origin only)',
+    })
     return false
   }
   // 0.10.8：宿主同条件 GET 被读全量（审计缺口）。宿主 /api admit = 三层围栏
@@ -1490,6 +1530,11 @@ async function runDiskWrite({ logPath, diag, plannedOf, scriptOf, resultOf }) {
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
 export const _internals = {
   errorStatusOf,
+  validateConfig,
+  isConfiguredTrustedHost,
+  setTrustedHostsForTests: hosts => {
+    __trustedHosts = hosts
+  },
   publicErrorOf,
   runningSourceOf: () => __runningSource,
   resetCapturedServicesForTests,
@@ -1977,7 +2022,39 @@ function registerToolTolerantly(ctx, loadDefineTool) {
 // 插件入口：HTTP 路由 + 容错工具注册
 // ---------------------------------------------------------------------------
 
-export function apply(ctx) {
+/**
+ * 校验插件配置（0.47.1，srv-audit E19）。
+ *
+ * 宿主 0.2.3 + `inject=[]` 时 `connection.admit` 不可调用（服务隔离），插件拿不到
+ * trustedHosts 判定。此处允许部署方显式配置可信 Host（cordis.yml 的插件 `config`），
+ * 让经 `--trusted-host` 暴露的站点仍可用 —— 与宿主判定同条件（同源 + BrowserAuth cookie）。
+ *
+ * @param {unknown} config cordis 传入的插件配置
+ * @returns {{trustedHosts: string[]}} 规范化后的配置
+ * @throws {Error} 配置形状非法时 fail loud（不静默忽略）
+ */
+export function validateConfig(config) {
+  if (config === undefined || config === null) return { trustedHosts: [] }
+  if (typeof config !== 'object' || Array.isArray(config)) throw new Error('dsh-message-ops: config must be an object')
+  const unknown = Object.keys(config).filter(key => key !== 'trustedHosts')
+  if (unknown.length > 0) throw new Error(`dsh-message-ops: unknown config key "${unknown[0]}"`)
+  const raw = config.trustedHosts
+  if (raw === undefined) return { trustedHosts: [] }
+  if (!Array.isArray(raw)) throw new Error('dsh-message-ops: trustedHosts must be an array of host names')
+  const hosts = []
+  for (const item of raw) {
+    if (typeof item !== 'string' || item.trim() === '') throw new Error('dsh-message-ops: trustedHosts entries must be non-empty strings')
+    if (/^[^:/]*:/.test(item) || item.includes('/')) throw new Error(`dsh-message-ops: trustedHosts entry "${item}" must be a bare host name (no port, no scheme)`)
+    hosts.push(item.trim().toLowerCase())
+  }
+  return { trustedHosts: hosts }
+}
+
+/** 本插件进程内生效的可信 Host 列表（apply 时写入；测试可重置）。 */
+let __trustedHosts = []
+
+export function apply(ctx, config) {
+  __trustedHosts = validateConfig(config).trustedHosts
   // 诊断（0.5.4 调试）：会话状态服务解析情况
   try {
     const names = ['sessions', 'agents', 'sessionController', 'sessionList', 'session-manager']

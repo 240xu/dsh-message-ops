@@ -26,6 +26,7 @@
 | 2026-11-29 | 0.40.4 | 并发写锁、部分失败可重试、回收站、frames/partial、console 0 | [2026-11-29-0.40.4-concurrency-trash.md](2026-11-29-0.40.4-concurrency-trash.md) |
 | 2026-11-29 | 0.46.1 | **P0**：0.2.3 服务隔离致 admit 抛错 → 全站 401；修复后 9 项 PASS | [2026-11-29-0.46.1-p0-service-isolation.md](2026-11-29-0.46.1-p0-service-isolation.md) |
 | 2026-11-29 | 0.46.1 | 大日志增量派生（D6）：写后首读 1/15、`chmod 000` 零读盘、全量重建严格相等 | [2026-11-29-0.46.1-biglog-incremental.md](2026-11-29-0.46.1-biglog-incremental.md) |
+| 2026-11-29 | 0.47.1 | E19 trustedHosts 配置：非回环站点可用、未配置 Host 仍拒绝 | [2026-11-29-0.47.1-e19-trusted-hosts.md](2026-11-29-0.47.1-e19-trusted-hosts.md) |
 
 ## 审计项状态（服务端审计 E1–E20 + 性能）
 
@@ -45,13 +46,14 @@
 | E15 moving 孤儿被过期清理 | 已修 | 0.42.0 只清理 trashed/pending-move |
 | E16 闭合失败 + 游标推进致整份日志不可加载 | 已修 | 0.39.5 |
 | E18 标题与宿主 `session/title` 不一致 | 已修 | 0.43.0 折叠事件标题 |
-| E19 trusted-host 判定（0.2.3 无 requestRejection） | **部分**（见下方限制） | 0.41.1 admit 适配 + 0.46.1 降级 |
+| E19 trusted-host 判定（0.2.3 无 requestRejection） | 已修（配置出口） | 0.41.1 admit 适配 + 0.46.1 降级 + 0.47.1 `config.trustedHosts` |
 | E20 损坏日志 → 500 且被脱敏成 internal error | 已修 | 0.47.0 → 409 + 脱敏（诊断进日志） |
 | 性能（137MB 冷读 19.5s） | 写后路径已解 | 0.44.0 增量派生（写后首读 39ms / 28MB 实测） |
 
-已知限制：宿主 0.2.3 + 本插件 `inject=[]` 时 `connection.admit` 不可调用 →
-trustedHosts 判定不可用，非回环 `--trusted-host` 站点仍 403。需宿主提供 fiber 级
-inject 或不依赖服务内部属性访问的来源判定 API。
+E19 的出口：宿主 0.2.3 + 本插件 `inject=[]` 时 `connection.admit` 不可调用 →
+插件无法自动读取宿主 trustedHosts；部署方用 `config.trustedHosts` 显式声明（见
+[E19 报告](2026-11-29-0.47.1-e19-trusted-hosts.md)）。若宿主提供 fiber 级 inject
+或独立来源判定 API，围栏会优先用宿主判定。
 
 ## 通用复核手法（可复制）
 

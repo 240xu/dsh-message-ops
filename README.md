@@ -2043,7 +2043,8 @@ applyScriptLive`），replace 语义由 `applySurfaceReplace` 唯一拥有。旧
 | --- | --- |
 | 0.46.0 | 消息详情区分「取消」与「读取失败」：写操作作废了在途 `/text` 请求时不再误报失败（保持读取态并自动重取一次），超时用专用文案 |
 | 0.46.1 | **P0**：宿主 0.2.3 服务隔离使 `connection.admit` 抛错，旧代码把异常当拒绝 → 全站 401。现降级到静态围栏（回环 + same-origin + BrowserAuth）：真机 `GET /messages` 200、`POST /revert` 200、`POST /restore` 200 全部复验 |
-| 兼容说明 | 0.2.3 + 本插件（`inject=[]`）时 `--trusted-host` 判定不可用：非回环站点仍 403；需宿主允许 fiber 级 inject 或提供独立来源判定 API |
+| 0.46.1 | 围栏在 `admit` 抛隔离错误时降级到静态围栏（不再全站 401） |
+| 0.47.1 | 新增 `config.trustedHosts`：0.2.3 + `inject=[]` 时部署方可显式声明可信 Host（同源 + BrowserAuth cookie 条件不放宽），非回环站点重新可用 |
 
 当前规模：**744 tests / 740 pass / 4 skip / 0 todo / 0 fail**（`npm test`）。
 

@@ -281,3 +281,54 @@ test('宿主服务隔离下 admit 抛错 → 降级静态围栏，绝不全站 4
   assert.equal(res3.status, 403)
   assert.match(res3.body, /host connection rejected/)
 })
+
+test('config.trustedHosts：非回环站点可按配置放行（同源 + cookie 条件不放宽，E19）', async () => {
+  // 宿主 0.2.3 + inject=[] 时 connection.admit 不可调用；部署方可显式配置可信 Host。
+  const build = () => {
+    const localRoutes = new Map()
+    const ctx = {
+      get(k) {
+        if (k === 'webServer') return { register: r => localRoutes.set(r.path, r.handler) }
+        if (k === 'connection') return { admit: () => { throw new Error('without inject') } }
+        return undefined
+      },
+      inject() {},
+      effect(fn) { return fn() },
+    }
+    return spec => {
+      apply(ctx, spec)
+      return localRoutes.get('/api/message-ops/messages')
+    }
+  }
+  const boot = build()
+
+  // ① 已配置：非回环 Host + same-origin → 放行到业务层（空 sessionId → 400，不是 403）
+  const handler = boot({ trustedHosts: ['ops.example.com'] })
+  const res = mockRes()
+  await handler(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: 'ops.example.com', 'sec-fetch-site': 'same-origin', origin: 'https://ops.example.com' } }), res)
+  assert.equal(res.status, 400, '配置的可信 Host 必须放行到业务层（实际: ' + res.status + ' ' + res.body + '）')
+
+  // ② 同 Host 但 cross-site / 异源 → 仍 403
+  const resX = mockRes()
+  await handler(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: 'ops.example.com', 'sec-fetch-site': 'cross-site' } }), resX)
+  assert.equal(resX.status, 403, 'cross-site 不得因配置放行')
+  const resO = mockRes()
+  await handler(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: 'ops.example.com', origin: 'https://evil.example.com' } }), resO)
+  assert.equal(resO.status, 403, '异源 Origin 不得放行')
+
+  // ③ 未配置任何可信 Host → 非回环仍 403
+  const handlerEmpty = boot({})
+  const resE = mockRes()
+  await handlerEmpty(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: 'ops.example.com' } }), resE)
+  assert.equal(resE.status, 403)
+})
+
+test('validateConfig：形状非法 fail loud，合法配置规范化（含端口写法拒绝）', async () => {
+  const { validateConfig } = (await import('../src/index.js'))._internals
+  assert.deepEqual(validateConfig(undefined), { trustedHosts: [] })
+  assert.deepEqual(validateConfig({ trustedHosts: ['Ops.Example.COM', 'a.example'] }), { trustedHosts: ['ops.example.com', 'a.example'] })
+  assert.throws(() => validateConfig({ trustedHosts: 'ops.example.com' }), /must be an array/)
+  assert.throws(() => validateConfig({ trustedHosts: [''] }), /non-empty/)
+  assert.throws(() => validateConfig({ trustedHosts: ['ops.example.com:443'] }), /bare host/)
+  assert.throws(() => validateConfig({ trustHost: ['x'] }), /unknown config key/)
+})
