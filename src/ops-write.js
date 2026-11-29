@@ -71,19 +71,16 @@ export function buildCommitScript({ mode, seq, win, plan }) {
  */
 export function buildRestoreScript({ win, plan }) {
   const text = plan.discard ? restoreDiscardText(plan) : restoreNoticeText(plan)
-  const steps = [
-    {
-      form: 'notice',
-      text,
-      restoreSeq: plan.restoreSeq,
-      discard: plan.discard === true,
-      restoredSourceSeqs: plan.discard ? [] : plan.replayable.map(i => i.seq),
-      turnStep: plan.turnStep,
-    },
-  ]
+  // 0.40.0（srv-audit D3）：记账 notice 必须**最后**写 —— 旧实现把它放在最前面并
+  // 按计划记账（`restoredSourceSeqs = 全部计划`），若中途重放失败，日志会谎称
+  // 全部恢复完（restoreProgress.complete=true），剩余消息永久 409 且区间仍遮蔽。
+  // 现在：先重放，全部成功后才写「完成」notice；失败路径由 applyScriptLive 按
+  // **实际成功的副本**补一条记账 notice（见其 catch）。
+  const steps = []
   let step = plan.turnStep.step
   let assistantInStep = false
-  for (const item of plan.discard ? [] : plan.replayable) {
+  const replays = plan.discard ? [] : plan.replayable
+  for (const item of replays) {
     if (item.role === 'assistant' && assistantInStep) {
       steps.push({ form: 'advance', turn: plan.turnStep.turn, fromStep: step, toStep: step + 1 })
       step += 1
@@ -92,6 +89,14 @@ export function buildRestoreScript({ win, plan }) {
     steps.push({ form: 'replay', item, turnStep: { turn: plan.turnStep.turn, step } })
     if (item.role === 'assistant') assistantInStep = true
   }
+  steps.push({
+    form: 'notice',
+    text,
+    restoreSeq: plan.restoreSeq,
+    discard: plan.discard === true,
+    restoredSourceSeqs: plan.discard ? [] : plan.replayable.map(i => i.seq),
+    turnStep: { turn: plan.turnStep.turn, step },
+  })
   return { kind: 'restore', win, plan, text, steps, finalStep: step }
 }
 
@@ -187,6 +192,10 @@ export function applyScriptLive(session, script, state = {}) {
   // 「turn/step 开、无闭合」，宿主下一次真实轮次后整份日志不可加载。失败明细进
   // state.closeFailures，调用方据此**不推进 turn 游标**并向上报 partial。
   if (!Array.isArray(state.closeFailures)) state.closeFailures = []
+  // 0.40.0（srv-audit D3）：记录**实际成功落盘**的重放源 seq —— 失败时据此补
+  // 记账 notice，进度才不会因为「按计划记账」而谎报全部恢复。
+  if (!Array.isArray(state.replayedSeqs)) state.replayedSeqs = []
+  if (!('accountingWritten' in state)) state.accountingWritten = false
   const emit = (kind, data, opts) => {
     const event = session.append(kind, data, opts)
     if (event) state.emitted.push(event)
@@ -251,6 +260,7 @@ export function applyScriptLive(session, script, state = {}) {
         case 'replay': {
           const built = buildReplayEvent({ seq: 0, time: 0, version: 4, item: step.item, turnStep: step.turnStep })
           emit(built.type, built.data, { surfaceOp: built.surfaceOp })
+          if (Number.isSafeInteger(step.item && step.item.seq)) state.replayedSeqs.push(step.item.seq)
           break
         }
         default:
@@ -260,6 +270,31 @@ export function applyScriptLive(session, script, state = {}) {
     closeWindow()
     return state
   } catch (error) {
+    // 失败记账：重放已经落盘的副本必须被记录，否则进度会按「计划全部恢复」或
+    // 「全未恢复」两头都错（前者剩余轮永久 409，后者重试产生重复副本）。
+    const stepOpen = typeof state.stepOpened === 'number'
+    if (script.kind === 'restore' && stepOpen && state.replayedSeqs.length > 0 && !state.accountingWritten) {
+      try {
+        const pl = script.plan || {}
+        const partialText =
+          `[消息恢复] 恢复中断：已重放 ${state.replayedSeqs.length} 条，` +
+          `seq ${pl.startSeq}..${pl.endSeq} 区间其余消息仍可继续恢复`
+        const built = buildRestoreNoticeEvent({
+          seq: 0,
+          time: 0,
+          turnStep: { turn: script.win.turn, step: typeof state.stepOpened === 'number' ? state.stepOpened : script.win.step },
+          version: 4,
+          text: partialText,
+          restoreSeq: pl.restoreSeq,
+          discard: false,
+          restoredSourceSeqs: state.replayedSeqs.slice(),
+        })
+        emit(built.type, built.data, { surfaceOp: built.surfaceOp })
+        state.accountingWritten = true
+      } catch (accountingError) {
+        state.accountingFailed = String((accountingError && accountingError.message) || accountingError).slice(0, 200)
+      }
+    }
     closeWindow()
     throw error
   }

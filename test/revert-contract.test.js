@@ -269,10 +269,13 @@ test('磁盘 restore 路径把 plan.replayable 的 seq 传给 notice（0.34.0 �
     skipped: 0,
   }
   const script = buildRestoreScript({ win: { synthetic: true, turn: 3, step: 1 }, plan })
-  assert.deepEqual(script.steps[0].restoredSourceSeqs, [3, 4],
+  const noticeStep = script.steps[script.steps.length - 1]
+  assert.equal(noticeStep.form, 'notice', '0.40.0：记账 notice 在最后')
+  assert.deepEqual(noticeStep.restoredSourceSeqs, [3, 4],
     '磁盘路径漏写该字段会让 restoreProgress 判 legacy、下一轮重复重放同一批消息')
   const discardScript = buildRestoreScript({ win: { synthetic: true, turn: 3, step: 1 }, plan: { ...plan, discard: true } })
-  assert.deepEqual(discardScript.steps[0].restoredSourceSeqs, [], 'discard 不写重放来源')
+  const discardNotice = discardScript.steps[discardScript.steps.length - 1]
+  assert.deepEqual(discardNotice.restoredSourceSeqs, [], 'discard 不写重放来源')
 })
 
 test('alignLiveTurnCursor：注入捕获的 agents 优先于 ctx（新宿主 fiber 隔离）', () => {

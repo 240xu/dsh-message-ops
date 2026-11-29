@@ -85,8 +85,10 @@ test('① 磁盘路径 restore：真的落盘 notice + 两条重放 + 窗口闭�
   const notice = events.find(e => e.data && e.data.restoresSeq === MARKER)
   assert.ok(notice, '必须写入恢复 notice（dock 靠 restoresSeq 收敛）')
   assert.deepEqual(notice.data.restoredSourceSeqs, [3, 4], '进度字段必须落盘，否则下一轮会重复重放')
-  const replays = events.filter(e => e.seq > notice.seq && (e.type === 'user/message' || e.type === 'assistant/message'))
-  assert.equal(replays.length, 2, '两条重放消息都在 notice 之后')
+  // 0.40.0（D3）：记账 notice 在**最后**（先重放、全部成功才记账）
+  assert.ok(notice.seq > Math.max(...events.filter(e => e.type === 'user/message' || e.type === 'assistant/message').map(e => e.seq)), 'notice 必须是最后一条消息事件')
+  const replays = events.filter(e => e.seq > MARKER && (e.type === 'user/message' || e.type === 'assistant/message'))
+  assert.equal(replays.length, 2, '两条重放消息都在 notice 之前')
   assert.deepEqual(replays.map(e => e.type), ['user/message', 'assistant/message'], '重放顺序 = 源事件顺序')
   // 重放副本的 source：user 必须仍是 user（宿主只认 kind==='user' 才渲染成用户气泡），
   // 并带 replayedFrom 供「副本不算真实输入」的判据；assistant 保留原 model source。

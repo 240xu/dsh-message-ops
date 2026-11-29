@@ -712,22 +712,8 @@ export function applyRestore(session, plan, { flush } = {}) {
   // 0.4.2：notice 事件携带 restoresSeq —— dock 据此把被恢复的标记从「活跃回撤」
   // 中移除（对齐 opencode clear 语义：恢复后不再显示为待恢复项）。
   const ts = plan.turnStep && Number.isSafeInteger(plan.turnStep.turn) && plan.turnStep.turn > 0 ? plan.turnStep : { turn: 1, step: 1 }
-  const noticeEvent = session.append(
-    'system/message',
-    {
-      turn: ts.turn,
-      step: ts.step,
-      // 同 applySurfaceReplace：正文放 data.text（模型不可见），content 必须为空。
-      message: { id: randomUUID(), role: 'system', source: messageSource('system', 4), content: [] },
-      text: notice,
-      opsMarker: 'message-ops/v1',
-      restoresSeq: plan.restoreSeq,
-      restoredSourceSeqs: plan.discard ? [] : plan.replayable.map(i => i.seq),
-      ...(plan.discard ? { discarded: true } : {}),
-    },
-    { surfaceOp: 'append' },
-  )
-  if (noticeEvent && noticeEvent.seq != null) eventSeqs.push(noticeEvent.seq)
+  // 0.40.0（srv-audit D3）：记账 notice 最后写（先重放、全部成功才记账）。此处是
+  // 已废弃的直写基线（生产 0 调用，仅 parity 测试对照），口径与 ops-write 脚本同步。
   // 0.32.0（宿主契约）：UI 用 `(turn, step)` 作为 assistant 消息的 id，同一步只保留
   // **最后一条** assistant/message（后到的整体覆写）。所以重放多条助手回答时必须
   // 每条单独占一个 step，否则用户看到的恢复只有最后一条（静默丢显）。
@@ -747,6 +733,22 @@ export function applyRestore(session, plan, { flush } = {}) {
     if (item.role === 'assistant') assistantInStep = true
   }
   plan.finalStep = step
+  const noticeEvent = session.append(
+    'system/message',
+    {
+      turn: ts.turn,
+      step,
+      // 同 applySurfaceReplace：正文放 data.text（模型不可见），content 必须为空。
+      message: { id: randomUUID(), role: 'system', source: messageSource('system', 4), content: [] },
+      text: notice,
+      opsMarker: 'message-ops/v1',
+      restoresSeq: plan.restoreSeq,
+      restoredSourceSeqs: plan.discard ? [] : plan.replayable.map(i => i.seq),
+      ...(plan.discard ? { discarded: true } : {}),
+    },
+    { surfaceOp: 'append' },
+  )
+  if (noticeEvent && noticeEvent.seq != null) eventSeqs.push(noticeEvent.seq)
   if (flush) {
     try {
       flush()

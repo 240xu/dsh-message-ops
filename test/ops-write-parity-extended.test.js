@@ -179,20 +179,20 @@ test('parity：discard + 非空 replayable → 零重放，notice 标 discarded'
 test('parity：单助手 / user-only / 连续 3 助手 的 step 分配', () => {
   const single = planWith([{ seq: 4, role: 'assistant', type: 'assistant/message', text: '答一', source: MODEL }])
   let script = buildRestoreScript({ win: WIN, plan: single })
-  assert.deepEqual(script.steps.map(s => s.form), ['notice', 'replay'])
+  assert.deepEqual(script.steps.map(s => s.form), ['replay', 'notice'], '0.40.0：记账 notice 在最后')
   assert.equal(script.finalStep, 1, '单助手不 advance，闭合回 step 1')
   assert.deepEqual(runLive(script).events.map(normalize), diskOf(script).batch.map(normalize))
 
   const userOnly = planWith([{ seq: 3, role: 'user', type: 'user/message', text: '问一', source: { kind: 'user' } }])
   script = buildRestoreScript({ win: WIN, plan: userOnly })
-  assert.deepEqual(script.steps.map(s => s.form), ['notice', 'replay'])
+  assert.deepEqual(script.steps.map(s => s.form), ['replay', 'notice'])
   assert.equal(script.finalStep, 1)
   assert.deepEqual(runLive(script).events.map(normalize), diskOf(script).batch.map(normalize))
 
   const a = seq => ({ seq: seq, role: 'assistant', type: 'assistant/message', text: '答' + seq, source: MODEL })
   const triple = planWith([a(4), a(6), a(8)])
   script = buildRestoreScript({ win: WIN, plan: triple })
-  assert.deepEqual(script.steps.map(s => s.form), ['notice', 'replay', 'advance', 'replay', 'advance', 'replay'])
+  assert.deepEqual(script.steps.map(s => s.form), ['replay', 'advance', 'replay', 'advance', 'replay', 'notice'])
   assert.equal(script.finalStep, 3, '3 条连续助手 → step 1/2/3')
   const disk = diskOf(script)
   assert.deepEqual(disk.batch.slice(-2).map(e => [e.type, e.data.step]), [['step/end', 3], ['turn/end', undefined]].map((x, i) => (i === 0 ? x : [x[0], x[1]])))

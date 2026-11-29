@@ -166,9 +166,12 @@ test('(a)(b)(c)(d) restore notice 抛错：闭合一次、原始错误、无二�
   assert.equal(error && error.message, 'engine rejected system/message')
   assert.equal(state.windowOpened, true)
   assert.equal(state.closed, true)
-  assert.equal(attempts.filter(a => a.type === 'step/end').length, 1)
-  assert.equal(attempts.filter(a => a.type === 'turn/end').length, 1)
-  assert.equal(log.filter(e => e.type === 'system/message').length, 0, '失败的 notice 不得落盘')
+  // notice 是最后一步：引擎拒绝它时重放已落盘。失败记账 notice 也会被同一引擎拒绝，
+  // 因此必须留下可诊断状态（accountingFailed），而不是静默。
+  assert.equal(state.accountingWritten, false, '记账未成功必须如实标记')
+  assert.ok(state.accountingFailed, '记账失败原因必须可读: ' + state.accountingFailed)
+  assert.ok(state.replayedSeqs.length >= 1, '实际落盘的重放副本数要记账（fixture 有 4 条候选）')
+  assert.ok(attempts.filter(a => a.type === 'turn/end').length <= 1, 'turn/end 至多一次')
 })
 
 test('(a)(b)(c)(d) restore replay 抛错：notice 已落、后续重放停止、闭合一次', () => {

@@ -40,9 +40,11 @@ test("0.8.0 applyRestore 的 notice 带 restoredSourceSeqs", () => {
   const fake = { append: (type, data) => { const e = { seq: 100 + appended.length, type, data }; appended.push(e); return e } };
   const r = applyRestore(fake, plan, {});
   assert.equal(r.restoredCount, 2);
-  assert.equal(appended[0].type, "system/message");
-  assert.equal(appended[0].data.restoresSeq, 20);
-  assert.deepEqual(appended[0].data.restoredSourceSeqs, [11, 12]);
+  // 0.40.0（srv-audit D3）：记账 notice 最后写
+  const notice = appended[appended.length - 1];
+  assert.equal(notice.type, "system/message");
+  assert.equal(notice.data.restoresSeq, 20);
+  assert.deepEqual(notice.data.restoredSourceSeqs, [11, 12]);
 });
 
 test("0.8.0 restoreProgress：部分恢复后仍未完成，pending 为剩余轮", () => {

@@ -44,7 +44,8 @@ test('restore 脚本：每条 assistant 独占 step（同 step 连续助手自�
   const script = buildRestoreScript({ win: WIN, plan: restorePlan() })
   const forms = script.steps.map(s => s.form)
   // user → assistant(step1) → user(step1) → [advance] assistant(step2) → [advance] assistant(step3)
-  assert.deepEqual(forms, ['notice', 'replay', 'replay', 'replay', 'advance', 'replay', 'advance', 'replay'])
+  // 0.40.0（D3）：记账 notice **在最后**（先重放、全部成功才记账）
+  assert.deepEqual(forms, ['replay', 'replay', 'replay', 'advance', 'replay', 'advance', 'replay', 'notice'])
   assert.equal(script.finalStep, 3, '3 个 assistant step：1→2→3')
   const replays = script.steps.filter(s => s.form === 'replay')
   assert.deepEqual(replays.map(r => r.turnStep.step), [1, 1, 1, 2, 3])

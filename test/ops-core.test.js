@@ -126,15 +126,15 @@ test('applyRestore：重放 append 干净文本（0.6.0 无前缀）+ system 说
   assert.equal(result.restoredCount, 2)
   assert.equal(result.skipped, 0)
   assert.equal(appended.length, 3)
-  assert.equal(appended[0].type, 'system/message')
-  // 0.33.0：说明正文迁到 data.text（content 必须为空，否则会进模型系统提示）
-  assert.deepEqual(appended[0].data.message.content, [], '说明正文不得写进 content')
-  assert.match(appended[0].data.text, /\[消息恢复\] 重放 seq 3\.\.4 的 2 条消息/)
-  assert.equal(appended[1].type, 'user/message')
+  // 0.40.0（srv-audit D3）：重放先写，记账 notice **最后**（中途失败不能谎报全部恢复）
+  assert.equal(appended[0].type, 'user/message')
   // v4 契约：user/message 的消息本体字段直接摊在 data 上（0.8.1 P0 修正）
-  assert.equal(appended[1].data.content[0].text, '第二问', '0.6.0 对齐 opencode：无前缀')
-  assert.equal(appended[1].data.role, 'user')
-  assert.equal(appended[2].data.message.content[0].text, '第二答', 'assistant/message 才包 data.message')
+  assert.equal(appended[0].data.content[0].text, '第二问', '0.6.0 对齐 opencode：无前缀')
+  assert.equal(appended[0].data.role, 'user')
+  assert.equal(appended[1].data.message.content[0].text, '第二答', 'assistant/message 才包 data.message')
+  assert.equal(appended[2].type, 'system/message')
+  assert.deepEqual(appended[2].data.message.content, [], '说明正文不得写进 content')
+  assert.match(appended[2].data.text, /\[消息恢复\] 重放 seq 3\.\.4 的 2 条消息/)
   for (const a of appended) assert.equal(a.opts.surfaceOp, 'append')
   for (const a of appended) {
     const m = a.type === 'user/message' ? a.data : a.data.message
@@ -296,10 +296,11 @@ test('applySurfaceReplace/applyRestore 附带正整数 turn/step（v4 准入）'
     restoreSeq: 5, startSeq: 1, endSeq: 3, skipped: 0, turnStep: { turn: 12, step: 6 },
     replayable: [{ type: 'user/message', role: 'user', text: 'hi' }],
   });
-  const notice = appended[2];
+  // 0.40.0：notice 在重放之后（索引 3：replay + notice = 2 条）
+  const notice = appended[appended.length - 1];
   assert.equal(notice.type, 'system/message');
   assert.equal(notice.data.turn, 12);
-  assert.equal(notice.data.step, 6);
+  assert.equal(notice.data.step, 6, '无 advance 时 notice 的 step 与重放同一步');
 });
 
 // 0.5.6 回归：空可重放区间 → 优雅停用而非 409（dock 死按钮修复）
