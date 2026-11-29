@@ -2046,3 +2046,8 @@ applyScriptLive`），replace 语义由 `applySurfaceReplace` 唯一拥有。旧
 | 兼容说明 | 0.2.3 + 本插件（`inject=[]`）时 `--trusted-host` 判定不可用：非回环站点仍 403；需宿主允许 fiber 级 inject 或提供独立来源判定 API |
 
 当前规模：**744 tests / 740 pass / 4 skip / 0 todo / 0 fail**（`npm test`）。
+
+性能实测（0.46.1 HEAD，宿主 0.2.3-alpha.3，20161 事件 / 632 帧 / 解压 28.19MB 会话）：
+冷读 598ms、缓存命中 41/35ms、**写后首读 39ms**（约冷读 1/15）；写后把日志
+`chmod 000` 仍能 200 返回（证明只 stat 不读盘）；重启后全量重建与增量派生结果
+`JSON.stringify` 严格相等。

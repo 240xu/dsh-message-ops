@@ -380,3 +380,14 @@ live `runLiveScript → applyScriptLive`（ops-write.js），replace 语义由
 
 已知限制：0.2.3 + `inject=[]` 时 trustedHosts 判定不可用（`--trusted-host` 站点仍只认回环）；
 彻底修法需宿主提供 fiber 级 inject 或独立来源判定 API，见报告。
+
+### 11.21 大日志真机验证（D6 增量派生，两轮实测）
+
+| 环境 | 会话规模 | 冷读 | 缓存命中 | 写后首读 | 零读盘证据 | 等价性 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0.44.0 冻结树 + inject 增补副本（子代理） | 20161 事件 / 632 帧 / 28.19MB | 0.66–0.80s | 69–89ms（首轮 122.8ms） | 117ms（revert 后）/ 69ms（restore 后） | 写后 `chmod 000` → 200（47ms） | 重启全量重建逐行相等 |
+| 0.46.1 HEAD（本机复验） | 同上（revert+restore 后 7572 行） | 598ms | 41/35ms | **39ms** | 写后 `chmod 000` → 200 / 44.6ms / 3.64MB | 重启全量重建 `JSON.stringify` 严格相等 |
+
+结论：写后首读约为冷读的 1/15，且证明**零读盘**（只 stat）；增量派生与全量重建**完全等价**。
+偏差：本机 tmpfs 偏快（28MB 冷读 0.6s vs 审计 137MB 19.5s 属正常缩放）；
+重复 GET 有 ~+10MB RSS 抬升，未证明泄漏（建议 `--expose-gc` 采样）。
