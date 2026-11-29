@@ -12,8 +12,8 @@ import path from 'node:path'
 
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-routes-'))
 
-const { apply } = await import('../src/index.js')
-const { encodeSessionFile } = await import('../src/session-file.js')
+const { apply, _internals } = await import('../src/index.js')
+const { encodeSessionFile, OpsError } = await import('../src/session-file.js')
 
 const SID = 'session-12345678-1111-4222-8333-444455556666'
 const dir = path.join(process.env.DSH_HOME, 'sessions', 'proj-routes', SID)
@@ -134,4 +134,26 @@ test('响应头：no-store + nosniff + JSON', async () => {
   assert.equal(res.headers['content-type'], 'application/json; charset=utf-8')
   assert.equal(res.headers['cache-control'], 'no-store')
   assert.equal(res.headers['x-content-type-options'], 'nosniff')
+})
+
+test('错误映射：引擎/宿主契约拒绝 → 409，未知错误仍 500，OpsError 尊重自带状态', () => {
+  // srv-audit D13/D17：README 承诺引擎拒绝是 409；客户端也靠状态码区分「可重试/
+  // 已失效」。旧实现只认 OpsError，其余一律 500。
+  const { errorStatusOf } = _internals
+  const cases = {
+    'session event "system/message" carries an invalid replace surfaceOp; sourceEventSeqs missing 4, 5': 409,
+    'turn/start does not open the expected turn': 409,
+    'step/end does not match an open turn and step': 409,
+    'surface replace sourceEventSeqs must include every shadowed surface node': 409,
+    'session event at seq 3 lacks an identified message': 409,
+    'empty or header-less session log': 409,
+    boom: 500,
+    'socket hang up': 500,
+  }
+  for (const [message, status] of Object.entries(cases)) {
+    assert.equal(errorStatusOf(new Error(message)), status, message)
+  }
+  // OpsError 是真正的类实例（instanceof 判定），不能只伪造 name
+  assert.equal(errorStatusOf(new OpsError('invalid seq', 400)), 400, 'OpsError 自带状态优先')
+  assert.equal(errorStatusOf(new OpsError('session not found', 404)), 404)
 })

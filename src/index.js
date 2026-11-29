@@ -62,6 +62,32 @@ export const name = 'dsh-message-ops'
 // apply 内部容错探测，见 registerToolTolerantly。
 export const inject = []
 
+/**
+ * 判定错误该回什么 HTTP 状态（0.39.6）。
+ *
+ * srv-audit D13：路由此前只认 `OpsError`，其余一律 500 —— 但**引擎/宿主契约拒绝**
+ * （surface replace 溯源不全、turn/step 关系闸、消息形状）本就是「请求与当前状态
+ * 冲突」，README 承诺 409，且客户端凭状态码区分「可重试」与「已失效」。
+ * 损坏日志（D17）同理：应 409 并附修复指引而不是 500。
+ * @param {unknown} err 抛出的错误
+ * @returns {number} HTTP 状态码
+ */
+function errorStatusOf(err) {
+  if (err instanceof OpsError) return err.status
+  const message = String((err && err.message) || err)
+  if (
+    /invalid replace surfaceOp|does not open the expected turn|does not match an open turn|does not match an open step|must include every shadowed|is not a surface event|lacks an identified message|invalid message role|mismatched tool call ids/i.test(
+      message,
+    )
+  ) {
+    return 409
+  }
+  if (/empty or header-less session log|invalid zstd frame|unsupported session version|session log has/i.test(message)) {
+    return 409
+  }
+  return 500
+}
+
 function sendJson(res, status, body) {
   const payload = JSON.stringify(body)
   // 会话内容属敏感数据：禁止中间层/浏览器缓存，并阻止内容嗅探。
@@ -1240,6 +1266,7 @@ async function runDiskWrite({ logPath, diag, plannedOf, scriptOf, resultOf }) {
 
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
 export const _internals = {
+  errorStatusOf,
   registerToolTolerantly,
   runLiveScript,
   serviceOf,
@@ -1733,7 +1760,7 @@ export function apply(ctx) {
                 }),
               )
             } catch (err) {
-              return sendJson(res, err instanceof OpsError ? err.status : 500, {
+              return sendJson(res, errorStatusOf(err), {
                 ok: false,
                 error: String(err && err.message ? err.message : err),
               })
@@ -1764,7 +1791,7 @@ export function apply(ctx) {
                 }),
               )
             } catch (err) {
-              return sendJson(res, err instanceof OpsError ? err.status : 500, {
+              return sendJson(res, errorStatusOf(err), {
                 ok: false,
                 error: String(err && err.message ? err.message : err),
               })
@@ -1791,7 +1818,7 @@ export function apply(ctx) {
               const seq = Number.parseInt(url.searchParams.get('seq') || '', 10)
               return sendJson(res, 200, { ok: true, seq, text: await opsText(sessionId, seq, targetCtx) })
             } catch (err) {
-              return sendJson(res, err instanceof OpsError ? err.status : 500, {
+              return sendJson(res, errorStatusOf(err), {
                 ok: false,
                 error: String(err && err.message ? err.message : err),
               })
@@ -1811,7 +1838,7 @@ export function apply(ctx) {
       try {
         return sendJson(res, 200, await opsCommit(targetCtx, mode, body.sessionId, body.seq))
       } catch (err) {
-        return sendJson(res, err instanceof OpsError ? err.status : 500, {
+        return sendJson(res, errorStatusOf(err), {
           ok: false,
           error: String(err && err.message ? err.message : err),
         })
@@ -1868,7 +1895,7 @@ export function apply(ctx) {
                 ),
               )
             } catch (err) {
-              return sendJson(res, err instanceof OpsError ? err.status : 500, {
+              return sendJson(res, errorStatusOf(err), {
                 ok: false,
                 error: String(err && err.message ? err.message : err),
               })
@@ -1892,7 +1919,7 @@ export function apply(ctx) {
               // 会话删除/回收站动作（POST）里做。
               return sendJson(res, 200, { ok: true, entries: await listTrash(targetCtx) })
             } catch (err) {
-              return sendJson(res, err instanceof OpsError ? err.status : 500, {
+              return sendJson(res, errorStatusOf(err), {
                 ok: false,
                 error: String(err && err.message ? err.message : err),
               })
@@ -1917,7 +1944,7 @@ export function apply(ctx) {
               try {
                 return sendJson(res, 200, await action(targetCtx, body))
               } catch (err) {
-                return sendJson(res, err instanceof OpsError ? err.status : 500, {
+                return sendJson(res, errorStatusOf(err), {
                   ok: false,
                   error: String(err && err.message ? err.message : err),
                 })
