@@ -547,6 +547,40 @@ const writeChains = new Map()
  * @param {Function} task 事务体（内部必须重新读盘，不得复用锁外快照）
  * @returns {Promise<any>} task 的返回值
  */
+/**
+ * 进程内「读自己刚写的」缓冲（0.40.2，srv-audit D4 第二层）。
+ *
+ * 宿主把 live append 异步批窗落盘；插件若在同一批窗内再次规划（只读盘兜底），
+ * 会看不到刚写的事件 → 同一 marker 被二次恢复（重复副本）。这里按 logPath 记录
+ * 最近一次写入的事件，读盘规划时按 seq 合并；一旦磁盘已包含这些 seq 即自动失效。
+ */
+const pendingLiveWrites = new Map() // logPath -> { events: object[], at: number }
+const PENDING_LIVE_TTL_MS = 30_000
+
+function notePendingLiveWrite(logPath, events) {
+  if (!Array.isArray(events) || events.length === 0) return
+  const kept = (events || []).filter(e => e && Number.isSafeInteger(e.seq))
+  if (kept.length === 0) return
+  pendingLiveWrites.set(logPath, { events: kept.slice(), at: Date.now() })
+}
+
+function mergePendingLiveWrites(logPath, diskEvents) {
+  const entry = pendingLiveWrites.get(logPath)
+  const base = Array.isArray(diskEvents) ? diskEvents : []
+  if (!entry) return base
+  if (Date.now() - entry.at > PENDING_LIVE_TTL_MS) {
+    pendingLiveWrites.delete(logPath)
+    return base
+  }
+  const maxSeq = base.length > 0 ? base[base.length - 1].seq : -1
+  const fresh = entry.events.filter(e => e.seq > maxSeq)
+  if (fresh.length === 0) {
+    pendingLiveWrites.delete(logPath)
+    return base
+  }
+  return base.concat(fresh)
+}
+
 function withWriteLock(key, task) {
   const prev = writeChains.get(key) ?? Promise.resolve()
   const run = prev.then(task, task)
@@ -1303,11 +1337,15 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
   let win = null
   if (acq !== null && acq.session !== undefined) {
     try {
-      const session = acq.session
+      // 0.40.1（srv-audit D4）：live 分支与磁盘分支共用同一 per-logPath 串行队列。
+      // 规划回退读盘（`liveEvents` 拿不到时 `await readSessionFileAsync`）是 await 点，
+      // 旧实现没有互斥 → 两个并发 restore 基于同一份磁盘快照各写一遍（重复副本）。
+      return await withWriteLock(logPath, async () => {
+        const session = acq.session
       const liveEvents = sessionLogOf(session)
       // 0.33.1：live 面是权威；只有拿不到事件本体时才读盘做规划兜底（store 命中时
       // 磁盘可能落后于落盘批窗，先读盘会把「已存在的 marker」判成不存在）。
-      const sourceEvents = liveEvents || (await readSessionFileAsync(logPath)).events
+      const sourceEvents = liveEvents || mergePendingLiveWrites(logPath, (await readSessionFileAsync(logPath)).events)
       win = planNoticeWindow(sourceEvents)
       const turnStep = { turn: win.turn, step: win.step }
       // 0.5.4（P0）：v4 准入要求 system/message 带正 turn/step——缺字段时持久层
@@ -1368,6 +1406,7 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
       // 负责（引擎分配 seq/time、replace 走 applySurfaceReplace 的拼写探测）。
       const script = buildCommitScript({ mode, seq, win, plan })
       const live = await runLiveScript(targetCtx, session, sessionId, win, script, diag)
+      notePendingLiveWrite(logPath, live.state.emitted)
       const markerEvent = live.state.emitted.find(e => e && e.type === 'system/message')
       return {
         ok: true,
@@ -1378,7 +1417,8 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
         shadowedCount: plan.shadowedSeqs.length,
         eventSeq: markerEvent && markerEvent.seq != null ? markerEvent.seq : null,
         ...(live.partial === true ? { partial: true, warning: live.warning } : {}),
-      }
+        }
+      })
     } finally {
       acq.release()
     }
@@ -1489,15 +1529,19 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
     }
     let state = null
     try {
+      // 0.40.1（srv-audit D4）：与磁盘分支共用同一 per-logPath 串行队列 —— 规划回退读盘
+      // 的 await 点会让两个并发 restore 基于同一份快照各写一遍（重复副本）。
+      return await withWriteLock(logPath, async () => {
       const liveEvents = sessionLogOf(acq.session)
       // 0.33.1：live 面是权威；拿不到事件本体才读盘兜底。
-      const sourceEvents = liveEvents || (await readSessionFileAsync(logPath)).events
+      const sourceEvents = liveEvents || mergePendingLiveWrites(logPath, (await readSessionFileAsync(logPath)).events)
       ;({ win, plan } = buildPlan(sourceEvents))
       // 0.33.10：agents 缺失只告警，不阻断。
       agentsServiceVisible(targetCtx, acq.session, win)
       // 0.34.2（M3）：与磁盘路径共用同一份语义脚本（notice / replay / advance / close）。
       const script = buildRestoreScript({ win, plan })
       const liveResult = await runLiveScript(targetCtx, acq.session, sessionId, win, script, diag)
+      notePendingLiveWrite(logPath, liveResult.state.emitted)
       state = liveResult.state
       const aligned = liveResult.aligned
       // 0.34.3：与磁盘路径同口径 —— eventSeqs = 本次实际写入的**全部**事件
@@ -1515,6 +1559,7 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
         range: { startSeq: plan.startSeq, endSeq: plan.endSeq },
         ...(liveResult.partial === true ? { partial: true, warning: liveResult.warning } : {}),
       }
+      })
     } catch (err) {
       // 规划阶段失败时一个事件都没写；runLiveScript 已处理窗口闭合与失败对齐。
       throw withResolveDiag(err, diag)
