@@ -194,20 +194,24 @@ test('(a) advance 的 step/start 抛错：只写 advance 的一次 step/end，�
   if (HOST_PRESENT) assert.doesNotThrow(() => validateAppended(log), 'turn/end 可在无 open step 时闭合')
 })
 
-test('(d) postamble step/end 被拒：吞掉、不重试、整体不抛（turn/end 继续写）', () => {
+test('(d) postamble step/end 被拒：吞掉、不重试、整体不抛，但**不得谎报 closed**', () => {
   const script = buildRestoreScript({ win: WIN, plan: restorePlan() })
   const { state, attempts, error } = run(script, (type, data) => type === 'step/end' && data && data.step === 2)
   assert.equal(error, null, 'postamble 失败不能把成功的核心写入改成错误')
-  assert.equal(state.closed, true)
+  // 0.39.5（srv-audit D2）：窗口没闭合必须如实记账（旧实现恒 closed=true，
+  // 调用方据此推进游标 → 宿主下一轮后整份日志不可加载）。
+  assert.equal(state.closed, false, '有闭合失败时 closed 必须为 false')
+  assert.deepEqual(state.closeFailures.map(f => f.kind), ['step/end'], '失败明细要能定位')
   assert.equal(attempts.filter(a => a.type === 'step/end').length, 2, 'advance 的 step/end + 失败一次的 postamble step/end')
   assert.equal(attempts.filter(a => a.type === 'turn/end').length, 1, 'turn/end 仍要尝试（且只一次）')
 })
 
-test('(d) postamble turn/end 被拒：吞掉、不重试、整体不抛', () => {
+test('(d) postamble turn/end 被拒：吞掉、不重试、整体不抛，但**不得谎报 closed**', () => {
   const script = buildRestoreScript({ win: WIN, plan: restorePlan() })
   const { state, attempts, error } = run(script, type => type === 'turn/end')
   assert.equal(error, null)
-  assert.equal(state.closed, true)
+  assert.equal(state.closed, false, 'turn/end 未落盘 → 窗口未闭合')
+  assert.deepEqual(state.closeFailures.map(f => f.kind), ['turn/end'])
   assert.equal(attempts.filter(a => a.type === 'turn/end').length, 1, '失败的 turn/end 不得重试')
 })
 

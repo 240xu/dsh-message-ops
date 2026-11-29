@@ -1177,6 +1177,15 @@ async function runLiveScript(targetCtx, session, sessionId, win, script, diag) {
   const state = { windowOpened: false, closed: false, emitted: [] }
   try {
     applyScriptLive(session, script, state)
+    // 0.39.5（srv-audit D2）：闭合失败 = 窗口还开着。这时**不能推进宿主 turn 游标**
+    // —— 宿主下一次真实轮次会用同一个 turn 号，加载端关系闸会拒绝整份日志
+    // （`turn/start does not open the expected turn`）。
+    if (state.closeFailures && state.closeFailures.length > 0) {
+      const detail = state.closeFailures.map(f => f.kind + ': ' + f.message).join('; ')
+      console.warn('[message-ops] synthetic turn left open (postamble rejected):', { session: sessionId, turn: win.turn, detail })
+      await flushSessions(targetCtx, session)
+      return { state, aligned: false, partial: true, warning: 'synthetic turn left open (' + detail + ')' }
+    }
     const aligned = win.synthetic ? alignLiveTurnCursor(targetCtx, session, win.turn, serviceOf(targetCtx, 'agents')) : false
     if (win.synthetic && !aligned) {
       console.warn('[message-ops] synthetic turn written but agent cursor was not advanced', { session: sessionId, turn: win.turn })
@@ -1232,6 +1241,7 @@ async function runDiskWrite({ logPath, diag, plannedOf, scriptOf, resultOf }) {
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
 export const _internals = {
   registerToolTolerantly,
+  runLiveScript,
   serviceOf,
   isRunning,
   captureServices,
@@ -1330,16 +1340,17 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
       // 0.34.2（M3）：live 与 disk 共用同一份语义脚本；落地方式由 applyScriptLive
       // 负责（引擎分配 seq/time、replace 走 applySurfaceReplace 的拼写探测）。
       const script = buildCommitScript({ mode, seq, win, plan })
-      const { state, aligned } = await runLiveScript(targetCtx, session, sessionId, win, script, diag)
-      const markerEvent = state.emitted.find(e => e && e.type === 'system/message')
+      const live = await runLiveScript(targetCtx, session, sessionId, win, script, diag)
+      const markerEvent = live.state.emitted.find(e => e && e.type === 'system/message')
       return {
         ok: true,
         mode,
         seq,
         syntheticTurn: win.synthetic === true,
-        turnAligned: aligned,
+        turnAligned: live.aligned,
         shadowedCount: plan.shadowedSeqs.length,
         eventSeq: markerEvent && markerEvent.seq != null ? markerEvent.seq : null,
+        ...(live.partial === true ? { partial: true, warning: live.warning } : {}),
       }
     } finally {
       acq.release()
@@ -1455,6 +1466,7 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
         upToSeq: plan.upToSeq,
         restoredSourceSeqs: plan.discard ? [] : plan.replayable.map(i => i.seq),
         range: { startSeq: plan.startSeq, endSeq: plan.endSeq },
+        ...(liveResult.partial === true ? { partial: true, warning: liveResult.warning } : {}),
       }
     } catch (err) {
       // 规划阶段失败时一个事件都没写；runLiveScript 已处理窗口闭合与失败对齐。

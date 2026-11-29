@@ -183,6 +183,10 @@ export function applyScriptLive(session, script, state = {}) {
   // 0.35.2（BUG-1/2）：记录**实际打开**的 step；失败时只能按它闭合。
   // null = 没有打开的 step（preamble 未执行 / step/start 抛错 / advance 的 step/end 已写）。
   if (!('stepOpened' in state)) state.stepOpened = null
+  // 0.39.5（srv-audit D2）：postamble 被引擎拒绝时不能谎报 closed=true —— 日志会停在
+  // 「turn/step 开、无闭合」，宿主下一次真实轮次后整份日志不可加载。失败明细进
+  // state.closeFailures，调用方据此**不推进 turn 游标**并向上报 partial。
+  if (!Array.isArray(state.closeFailures)) state.closeFailures = []
   const emit = (kind, data, opts) => {
     const event = session.append(kind, data, opts)
     if (event) state.emitted.push(event)
@@ -190,9 +194,11 @@ export function applyScriptLive(session, script, state = {}) {
   }
   const closeWindow = () => {
     if (state.closed) return
-    state.closed = true
     // BUG-2：turn/start 都没写成功时绝不能闭合（否则落出无窗口的 step/end、turn/end）。
-    if (!state.windowOpened) return
+    if (!state.windowOpened) {
+      state.closed = true
+      return
+    }
     // BUG-1：只能用**实际打开的** step 闭合。写死 script.finalStep 会在
     // 「notice/replay 抛错、advance 只走到一半」时落成 step/end@2 而日志只开到
     // step 1，宿主判 `step/end does not match an open turn and step`（整份会话不可加载）。
@@ -202,10 +208,12 @@ export function applyScriptLive(session, script, state = {}) {
       if (step == null && post.kind === 'step/end') continue
       try {
         emit(post.kind, post.data)
-      } catch {
-        /* postamble 被引擎拒：不让它覆盖已经成功的核心写入 */
+      } catch (error) {
+        // 不让它覆盖已经成功的核心写入，但**必须记账**：窗口没闭合是真实状态。
+        state.closeFailures.push({ kind: post.kind, message: String((error && error.message) || error).slice(0, 200) })
       }
     }
+    state.closed = state.closeFailures.length === 0
   }
   try {
     for (const pre of noticeWindowPreamble(script.win)) {
