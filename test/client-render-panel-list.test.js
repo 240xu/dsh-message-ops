@@ -305,8 +305,9 @@ test('回收站：永久删除需二次确认；恢复会撤防永久删除（�
     h.click(restoreBtns()[1])
     await h.settle()
     assert.deepEqual(posts, [{ url: '/api/message-ops/session/restore', body: { trashId: 'tB' } }], '恢复只提交 trashId')
-    assert.equal(toasts[0].msg, '会话已恢复')
-    assert.equal(toasts[0].kind, 'ok')
+    // 0.47.3（真机复核 finding #1）：回收站动作只有面板内横幅，不再叠同文案 toast。
+    assert.equal(toasts.length, 0, '恢复成功不得再弹重复 toast')
+    assert.match(h.text(), /会话已恢复/, '面板内横幅仍要显示')
     assert.deepEqual(purgeBtns().map(n => h.textOf(n)), ['永久删除'], '恢复后留下的条目的永久删除必须撤防')
 
     h.click(purgeBtns()[0]) // 再次点 A：只撤防，不算确认
@@ -316,7 +317,7 @@ test('回收站：永久删除需二次确认；恢复会撤防永久删除（�
     h.click(purgeBtns()[0]) // 第二次才真删
     await h.settle()
     assert.deepEqual(purgePosts(), [{ url: '/api/message-ops/session/purge', body: { trashId: 'tA' } }])
-    assert.equal(toasts[1].msg, '回收站条目已永久删除')
+    assert.equal(toasts.length, 0, '永久删除成功同样只保留横幅')
     assert.doesNotMatch(h.text(), /条目A/, '永久删除后从列表移除')
   } finally {
     h.dispose()

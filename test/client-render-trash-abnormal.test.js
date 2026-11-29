@@ -73,6 +73,11 @@ test('moving / corrupt：不渲染 Restore，给出说明，仍可 Purge', async
     const notes = h.findAll(n => n.props && n.props.className === 'mopsTrashNote').map(n => h.textOf(n))
     assert.equal(notes.length, 2, '两条异常态各有一行说明')
     assert.ok(notes.some(x => /仅存副本|manual recovery/.test(x)), 'moving 说明: ' + JSON.stringify(notes))
+    // 0.47.3：moving 永不自动清理 → meta 不得显示到期时间（真机复核 finding #2）
+    const metaTexts = h.findAll(n => n.props && n.props.className === 'mopsTrashMeta').map(n => h.textOf(n))
+    const movingMeta = metaTexts.find(x => /不会自动清理|never auto-purged/.test(String(x)))
+    assert.ok(movingMeta, 'moving meta 必须写「不会自动清理」: ' + JSON.stringify(metaTexts))
+    assert.equal(/到期|expires/i.test(String(movingMeta)), false, 'moving meta 不得显示到期时间')
     assert.ok(notes.some(x => /清单损坏|corrupt/.test(x)), 'corrupt 说明: ' + JSON.stringify(notes))
     const purgeButtons = h.findAll(n => n.type === 'button' && /永久删除|Delete forever/.test(h.textOf(n)))
     assert.equal(purgeButtons.length, 3, '三条都仍可 Purge（含 lighting 兜底）')

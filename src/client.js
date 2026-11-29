@@ -423,6 +423,7 @@ window.__ModuleLoader__.load({
       'panel.trashMoving': '删除中断，仅存副本留作人工恢复',
       'panel.trashCorrupt': '清单损坏，只能永久删除',
       'panel.trashManual': '需人工处理',
+      'panel.trashManualExpiry': '不会自动清理',
       'panel.purgeConfirm': '再点一次永久删除',
       'panel.restored': '会话已恢复',
       'panel.purged': '回收站条目已永久删除',
@@ -549,6 +550,7 @@ window.__ModuleLoader__.load({
       'panel.trashMoving': 'Delete was interrupted; the only copy is kept for manual recovery',
       'panel.trashCorrupt': 'Manifest is corrupt; only deleting forever is possible',
       'panel.trashManual': 'Needs manual handling',
+      'panel.trashManualExpiry': 'never auto-purged',
       'panel.purgeConfirm': 'Click again to delete forever',
       'panel.restored': 'Session restored',
       'panel.purged': 'Trash entry permanently deleted',
@@ -1597,8 +1599,8 @@ window.__ModuleLoader__.load({
             const r = await readOpsJson(res)
             if (!r.ok) throw opsError(r.status, r.data)
             setTrash(prev => prev.filter(x => x.trashId !== trashId))
+            // 0.47.3：面板内已有绿色横幅，不要再弹同文案 toast（真机复核 finding #1）。
             setDone(t('panel.restored'))
-            notifyDone(t('panel.restored'))
             emitChanged()
             // 0.33.13：unarchive 后宿主 feed 会把行放回侧栏，无需整页 reload。
           } catch (reason) {
@@ -1630,8 +1632,8 @@ window.__ModuleLoader__.load({
             if (!r.ok) throw opsError(r.status, r.data)
             setTrash(prev => prev.filter(x => x.trashId !== trashId))
             setPurgeId(null)
+            // 0.47.3：同上 —— 横幅已可见，去掉重复 toast。
             setDone(t('panel.purged'))
-            notifyDone(t('panel.purged'))
           } catch (reason) {
             setError(timeoutText(reason, t('errorPrefix')))
           } finally {
@@ -2266,8 +2268,14 @@ window.__ModuleLoader__.load({
                               React.createElement(
                                 'div',
                                 { className: 'mopsTrashMeta' },
+                                // 0.47.3（真机 UI 复核 finding）：`moving` 是删除中断留下的孤儿，
+                                // 服务端**永不自动清理**（只能人工 purge）→ 显示到期时间会误导。
                                 (item.sessionId || t('panel.trashManual')) +
-                                  (item.expiresAt ? ' · ' + t('panel.expires') + ' ' + new Date(item.expiresAt).toLocaleDateString() : ''),
+                                  (item.state === 'moving'
+                                    ? ' · ' + t('panel.trashManualExpiry')
+                                    : item.expiresAt
+                                      ? ' · ' + t('panel.expires') + ' ' + new Date(item.expiresAt).toLocaleDateString()
+                                      : ''),
                               ),
                             ),
                             // 0.42.0（srv-audit D9/D10）：异常态条目不提供 Restore ——
