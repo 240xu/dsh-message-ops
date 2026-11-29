@@ -365,3 +365,18 @@ live `runLiveScript → applyScriptLive`（ops-write.js），replace 语义由
 | writeFileSync / appendFileSync / createWriteStream | index.js（diskAppend）/ session-file.js（编码器）/ session-trash.js（回收站 manifest） | 在别处直接写日志字节 |
 
 白名单是显式契约：新增写入面必须修改清单并说明理由（提交里写清楚）。
+
+### 11.20 0.46.x · 客户端取消语义与宿主 0.2.3 服务隔离 P0
+
+| 版本 | 项 | 修法 |
+| --- | --- | --- |
+| 0.46.0 | 客户端 P3-1：防抖窗口内确认回滚 → 写操作清文本缓存把在途请求 `resolve(null)` → 详情显示「原文读取失败」，但 `/text` 请求数为 0 | `loadPanelText` 四态（全文 / null 真失败 / CANCELLED 哨兵 / TIMEOUT 哨兵）；取消不报错并自动重取一次，超时用专用文案；被作废请求的晚到结果不落地不回填 |
+| 0.46.1 | **P0**：宿主 0.2.3 服务隔离 → `connection.admit` 内部读 `connection.authentication` 按调用方 fiber 校验 inject，插件 `inject=[]` → 抛错；旧适配把异常当 `{rejection:401}` → **全站 401**（GET 也挂） | admit 抛异常时记一次 warn 并降级到静态围栏（回环 + same-origin + webAuthGate）；真拒绝 `{rejection}` 仍按宿主判定；非回环仍 403 |
+
+真机验证（0.46.1，宿主 0.2.3-alpha.3，`/tmp/mops-p0fix/REPORT.md`，9 项 PASS）：
+降级告警只出现一次；`GET /messages` 200（修复前 401）；`POST /revert` 200 真实落盘 seq 13；
+`POST /restore` 200 重放 3 条（seq 16..23）；写后 `GET /messages` **3.6ms** 且字段正确
+（`markerCount/shadowedCount/turnEndSeq` 含合成 turn）；未知会话 404 语义不变。
+
+已知限制：0.2.3 + `inject=[]` 时 trustedHosts 判定不可用（`--trusted-host` 站点仍只认回环）；
+彻底修法需宿主提供 fiber 级 inject 或独立来源判定 API，见报告。
