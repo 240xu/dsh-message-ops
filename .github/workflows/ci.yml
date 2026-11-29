@@ -33,3 +33,9 @@ jobs:
           git diff --exit-code -- src/client.js
       - name: Tests
         run: npm test
+      - name: Incremental-derivation perf signal (20k events)
+        # 宽松门上限 200ms：CI 抖动友好；本地实测 revert 批 1.5ms / restore 批 1.9ms。
+        run: |
+          node bench/incremental.mjs 20000 --json > perf.json
+          cat perf.json
+          node -e "const p=require('./perf.json'); const t=p.revertApplyMs+p.restoreApplyMs; if (t>200) { console.error('incremental apply too slow:', t+'ms'); process.exit(1) }"

@@ -2048,6 +2048,10 @@ applyScriptLive`），replace 语义由 `applySurfaceReplace` 唯一拥有。旧
 
 当前规模：**744 tests / 740 pass / 4 skip / 0 todo / 0 fail**（`npm test`）。
 
+基准：`npm run bench:incremental`（离线合成事件，可复现增量派生成本）；CI 每次在
+Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5ms / restore 批 1.9ms，
+全量重算 49ms 是增量合并的 14.4×）。
+
 真机验证记录见 [`docs/verification/`](docs/verification/README.md)（环境基线、复核手法、
 每轮逐项判定与证据）。最近一轮：0.46.1 在宿主 0.2.3-alpha.3 上的 P0 修复复验（9 项 PASS）
 与大日志增量派生实测。

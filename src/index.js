@@ -1530,6 +1530,7 @@ async function runDiskWrite({ logPath, diag, plannedOf, scriptOf, resultOf }) {
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
 export const _internals = {
   errorStatusOf,
+  deriveFromEvents,
   validateConfig,
   isConfiguredTrustedHost,
   setTrustedHostsForTests: hosts => {
