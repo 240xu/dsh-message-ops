@@ -157,7 +157,7 @@ function firstUserTitle(dir) {
   return null
 }
 
-export function resolveSessionTitle(ctx, sessionId) {
+export function resolveSessionTitle(ctx, sessionId, options = {}) {
   if (!isSessionId(sessionId)) return null
   const meta = readMetadata(ctx, sessionId)
   const title = titleOfRow(meta.projRow)
@@ -166,6 +166,10 @@ export function resolveSessionTitle(ctx, sessionId) {
   if (dirs.length === 1) {
     const fromHeader = headerTitle(dirs[0].dir)
     if (fromHeader) return fromHeader
+    // 0.43.0（srv-audit D24）：调用方若已从事件流折叠出 `session/title`（宿主同源），
+    // 它优先于「首条用户消息」启发式 —— 标题应与侧栏一致。
+    const fromEvents = typeof options.eventTitle === 'string' && options.eventTitle.trim() ? options.eventTitle.trim() : null
+    if (fromEvents) return fromEvents
     // 0.37.5：未打开过的会话没有投影行/标题，退回首条用户消息（同宿主语义）
     const fromFirst = firstUserTitle(dirs[0].dir)
     if (fromFirst) return fromFirst

@@ -151,3 +151,30 @@ test('compact 的 turnStartSeq 精确指向该消息所在 turn 的 turn/start',
   // 边界 = turnStartSeq - 1 → 切在上一轮 turn/end（seq 9），不是 turn 内部
   assert.equal(u2.turnStartSeq - 1, 9, '按轮切：turn 2 的分叉边界应落在 turn 1 的 turn/end')
 })
+
+test('标题口径：`session/title` 事件优先于「首条用户消息」启发式（srv-audit D24）', async (t) => {
+  // 宿主把标题落成 session/title 事件并由投影折叠最后一条；插件此前只认
+  // 投影行/header/首条用户消息 → 未打开过的会话标题与侧栏不一致。
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-title-events-'))
+  const prev = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  t.after(() => {
+    if (prev === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prev
+    fs.rmSync(home, { recursive: true, force: true })
+  })
+  const SID_T = 'session-77777777-8888-4999-8aaa-bbbbbbcccccc'
+  const dir = path.join(home, 'sessions', '--tmp-project--', SID_T)
+  fs.mkdirSync(dir, { recursive: true })
+  const ev = (seq, type, data) => ({ type, seq, time: 1 + seq, data })
+  fs.writeFileSync(
+    path.join(dir, 'session.v4.jsonl.zstd'),
+    encodeSessionFile({ type: 'session', version: 4, id: SID_T, createdAt: 1, cwd: '/tmp/project', delegationDepth: 0 }, [
+      ev(0, 'user/message', { id: 'u0', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '我需要你分配多项专家子代理，核对实际情况，继续推进' }] }),
+      ev(1, 'session/title', { title: '分配专家子代理并推进' }),
+      ev(2, 'session/title', { title: '分配专家子代理并推进（改）' }),
+    ]),
+  )
+  const out = await _internals.opsList({ get: () => undefined }, SID_T)
+  assert.equal(out.session.confirmTitle, '分配专家子代理并推进（改）', '必须取**最后一条** session/title（宿主同源）')
+})

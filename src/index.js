@@ -983,7 +983,17 @@ function deriveFromEvents(header, events) {
     if (!e || typeof e.seq !== 'number' || !rowSeqs.has(e.seq)) continue
     messageTexts.set(e.seq, messageTextFull(e))
   }
-  const derived = { header, messages, shadowed, turnEndSeq }
+  // 0.43.0（srv-audit D24）：宿主把「会话标题」落成 `session/title` 事件并由投影折叠
+  // 最后一条（dsh-session-title：`events.findLast(type==='session/title')`）。
+  // 插件此前只认投影行/header/首条用户消息 —— 未打开过的会话标题会与侧栏不一致。
+  // 这里在已有遍历成本内折叠，零额外读盘。
+  let sessionTitle = null
+  for (const e of events) {
+    if (e && e.type === 'session/title' && e.data && typeof e.data.title === 'string' && e.data.title.trim()) {
+      sessionTitle = e.data.title.trim()
+    }
+  }
+  const derived = { header, messages, shadowed, turnEndSeq, sessionTitle }
   derivedTexts.set(derived, messageTexts)
   return derived
 }
@@ -1141,7 +1151,7 @@ async function opsList(targetCtx, sessionId, opts = {}) {
       id: header.id,
       createdAt: header.createdAt,
       parentSession: header.parentSession ?? null,
-      confirmTitle: resolveSessionTitle(targetCtx, sessionId) || header.id,
+      confirmTitle: resolveSessionTitle(targetCtx, sessionId, { eventTitle: derived.sessionTitle }) || header.id,
     },
     running: isRunning(targetCtx, sessionId),
     runningSource: __runningSource,
