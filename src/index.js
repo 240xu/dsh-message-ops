@@ -89,6 +89,22 @@ function errorStatusOf(err) {
   return 500
 }
 
+/**
+ * 严格解析整数查询参数（0.41.2，srv-audit D18）。
+ *
+ * `Number.parseInt('3abc')` → 3、`'1e3'` → 1：旧实现会把明显非法的参数静默截断成
+ * 合法值并 200，与「seq=x → 400」的既有契约不一致。只接受纯十进制整数串。
+ * @param {string|null} raw 原始字符串
+ * @returns {number|undefined} 合法整数或 undefined
+ */
+function strictIntParam(raw) {
+  if (raw === null || raw === undefined) return undefined
+  const text = String(raw).trim()
+  if (!/^-?\d+$/.test(text)) return undefined
+  const value = Number(text)
+  return Number.isSafeInteger(value) ? value : undefined
+}
+
 function sendJson(res, status, body) {
   const payload = JSON.stringify(body)
   // 会话内容属敏感数据：禁止中间层/浏览器缓存，并阻止内容嗅探。
@@ -1885,13 +1901,17 @@ export function apply(ctx) {
             if (!(await fence(targetCtx, req, res))) return
             try {
               const url = new URL(req.url, 'http://localhost')
-              const limitRaw = Number.parseInt(url.searchParams.get('limit') || '', 10)
+              const limitRaw = url.searchParams.get('limit')
+              const limit = strictIntParam(limitRaw)
+              if (limitRaw !== null && limit === undefined) {
+                return sendJson(res, 400, { ok: false, error: 'invalid limit' })
+              }
               return sendJson(
                 res,
                 200,
                 await opsSearch(targetCtx, url.searchParams.get('sessionId') || '', url.searchParams.get('q') || '', {
                   role: url.searchParams.get('role') || null,
-                  limit: Number.isSafeInteger(limitRaw) ? limitRaw : undefined,
+                  limit,
                 }),
               )
             } catch (err) {
@@ -1919,7 +1939,11 @@ export function apply(ctx) {
             try {
               const url = new URL(req.url, 'http://localhost')
               const sessionId = url.searchParams.get('sessionId') || ''
-              const seq = Number.parseInt(url.searchParams.get('seq') || '', 10)
+              const seqRaw = url.searchParams.get('seq')
+              const seq = strictIntParam(seqRaw)
+              if (seq === undefined) {
+                return sendJson(res, 400, { ok: false, error: 'invalid seq' })
+              }
               return sendJson(res, 200, { ok: true, seq, text: await opsText(sessionId, seq, targetCtx) })
             } catch (err) {
               return sendJson(res, errorStatusOf(err), {
@@ -1986,6 +2010,11 @@ export function apply(ctx) {
               // 0.33.2：不得用 Number() 强转（"2"/true/[] 都会被接受）。
               if (body.upToSeq !== undefined && body.upToSeq !== null && !Number.isSafeInteger(body.upToSeq)) {
                 return sendJson(res, 400, { ok: false, error: 'invalid upToSeq' })
+              }
+              // 0.41.2（srv-audit D20）：discard 只接受布尔。旧实现 `=== true` 把
+              // "true"/1 静默当 false（用户以为丢弃了、实际执行了恢复）。
+              if (body.discard !== undefined && typeof body.discard !== 'boolean') {
+                return sendJson(res, 400, { ok: false, error: 'invalid discard (boolean expected)' })
               }
               return sendJson(
                 res,

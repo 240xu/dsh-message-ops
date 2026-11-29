@@ -157,3 +157,21 @@ test('错误映射：引擎/宿主契约拒绝 → 409，未知错误仍 500，O
   assert.equal(errorStatusOf(new OpsError('invalid seq', 400)), 400, 'OpsError 自带状态优先')
   assert.equal(errorStatusOf(new OpsError('session not found', 404)), 404)
 })
+
+test('参数严格化：seq/limit 必须纯整数、discard 必须布尔（srv-audit D18/D20）', async () => {
+  // GET /text：3abc / 1e3 / 空 都不再被 parseInt 静默截断
+  for (const bad of ['3abc', '1e3', '', '-']) {
+    const res = await call('GET', '/api/message-ops/text?sessionId=' + SID + '&seq=' + encodeURIComponent(bad))
+    assert.equal(res.status, 400, 'seq=' + JSON.stringify(bad) + ' 必须 400，实际 ' + res.status)
+  }
+  const okSeq = await call('GET', '/api/message-ops/text?sessionId=' + SID + '&seq=2')
+  assert.equal(okSeq.status, 200, '合法 seq 仍 200')
+  // /search limit
+  const badLimit = await call('GET', '/api/message-ops/search?sessionId=' + SID + '&q=x&limit=50abc')
+  assert.equal(badLimit.status, 400)
+  // POST /restore discard 非布尔
+  for (const bad of ['true', 1, '0']) {
+    const res = await call('POST', '/api/message-ops/restore', { headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: SID, seq: 2, discard: bad }) })
+    assert.equal(res.status, 400, 'discard=' + JSON.stringify(bad) + ' 必须 400，实际 ' + res.status)
+  }
+})
