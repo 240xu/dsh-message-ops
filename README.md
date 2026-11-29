@@ -2047,6 +2047,10 @@ applyScriptLive`），replace 语义由 `applySurfaceReplace` 唯一拥有。旧
 
 当前规模：**744 tests / 740 pass / 4 skip / 0 todo / 0 fail**（`npm test`）。
 
+真机验证记录见 [`docs/verification/`](docs/verification/README.md)（环境基线、复核手法、
+每轮逐项判定与证据）。最近一轮：0.46.1 在宿主 0.2.3-alpha.3 上的 P0 修复复验（9 项 PASS）
+与大日志增量派生实测。
+
 性能实测（0.46.1 HEAD，宿主 0.2.3-alpha.3，20161 事件 / 632 帧 / 解压 28.19MB 会话）：
 冷读 598ms、缓存命中 41/35ms、**写后首读 39ms**（约冷读 1/15）；写后把日志
 `chmod 000` 仍能 200 返回（证明只 stat 不读盘）；重启后全量重建与增量派生结果

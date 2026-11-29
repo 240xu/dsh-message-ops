@@ -348,7 +348,8 @@ discard 入口（确认条 N 与 API 遮蔽数一致 4/4、13/13；取消零 POS
 | 0.43.2 (P3) | 500 响应原样回泄露绝对路径；409 体带内部 `[resolve: …]` 诊断 | 500 → 只说 internal error（细节进日志）；OpsError 剥掉诊断尾（诊断进 warn） |
 | 0.44.0 (D6) | 写盘后缓存失效 → 下一次 GET 全量重读（137MB 会话 19.5s） | 新增 `src/derived-incremental.js`：写批次增量并入派生并替换缓存条目；20k 事件批次 1.3–2.6ms、写后 GET **零读盘**，与全量重建逐字段等价；不可等价输入 fail-closed 退回全量 |
 
-验收（2026-12-01 前最后一轮）：**737 tests / 732 pass / 4 skip / 1 todo / 0 fail**。
+验收（0.44.0 轮次）：**737 tests / 732 pass / 4 skip / 1 todo / 0 fail**；
+真机证据见 [`verification/`](verification/README.md)。
 
 ### 11.19 0.45.0 · 写入单点不变量（D25/D26）
 
