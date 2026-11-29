@@ -2011,4 +2011,14 @@ use(Callback|Effect|Ref|State|Memo|LayoutEffect)」——这类错误以后在 `
 | 0.40.3 | 按会话写锁：回收站 delete/restore/purge 与 commit/restore 互斥（并发双 delete 不再回滚对方 archive 墓碑、不留 ghost 条目） |
 | 0.40.4 | `/messages` 回 `frames`/`partial`（大日志可提示读取成本）；撕裂尾告警按文件去重 |
 
-当前规模：**685 tests / 680 pass / 4 skip / 1 todo / 0 fail**（`npm test`）。
+### 0.41.0–0.42.0 · 宿主契约与回收站生命周期
+
+| 版本 | 变更 |
+| --- | --- |
+| 0.41.0 | 磁盘写只接受明确的数值 v4（无 version / 字符串 "4" 的日志一律 409，避免写出 v3 形状 marker 进模型系统提示） |
+| 0.41.1 | 围栏适配宿主 `connection.admit`（0.2.2+ 移除 `requestRejection` 后 `--trusted-host` 不再整站 403） |
+| 0.41.2 | 查询/请求体严格化：`seq`/`limit` 只接受纯整数、`discard` 只接受布尔 |
+| 0.41.3 | 不存在的 seq → 404（与 `/text` 口径一致）；存在但不可见/非消息仍 409 |
+| 0.42.0 | 回收站生命周期：过期清理不再误删 `moving` 孤本；损坏清单条目以 `corrupt` 可见/可按 id purge；面板隐藏异常态「恢复」并显示说明 |
+
+当前规模：**704 tests / 699 pass / 4 skip / 1 todo / 0 fail**（`npm test`）。

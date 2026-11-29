@@ -314,3 +314,15 @@ discard 入口（确认条 N 与 API 遮蔽数一致 4/4、13/13；取消零 POS
 
 非阻塞观察：409 错误体带内部诊断 `[resolve: …]`（客户端已映射友好文案）；discard 后 marker 仍留
 `pendingTurns`（`restoreComplete=true`，dock 正确隐藏）；全遮蔽时面板默认空列表属既有语义。
+
+### 11.16 0.41.x–0.42.x · 审计 P3 与回收站生命周期
+
+| 轮次 | 缺陷 | 修法 |
+| --- | --- | --- |
+| 0.41.0 (D14) | header 无 `version` / 字符串 `"4"` 的日志被放行磁盘写，按 v3 形状写 marker（正文进 message.content）→ v4 宿主当系统提示注入模型 | 只接受**明确的数值 v4**，其余 409 + 修复指引 |
+| 0.41.1 (D16) | 宿主移除 `requestRejection` 后围栏退回「只认回环 Host」→ `--trusted-host` 整站 403 | 新增 `connection.admit` 分支（`{peer}` 放行、`{rejection}` 映射 401/403） |
+| 0.41.2 (D18/D20) | `parseInt` 静默截断（`seq=3abc`→3）；`discard:"true"` 被当 false | `strictIntParam`；discard 仅接受布尔，非法 400 |
+| 0.41.3 (D19) | 不存在的 seq 报 409「not visible」，与 `/text` 的 404 口径矛盾 | 不存在 → 404 `not found in this session log`；存在但不可见/非消息仍 409 |
+| 0.42.0 (D9/D10) | 过期清理误删 `moving` 孤本；损坏清单条目永久隐身且无法 purge；回收站根不可读返回 200 `[]` | 自动清理只针对 `trashed`/`pending-move`；损坏条目以 `corrupt` 可见/可按 id purge/按 trashId 年龄清理；根读失败 500；`moving` 的 restore 明确 409；面板隐藏异常态 Restore 并显示说明 |
+
+验收（2026-11-29 20:45）：704 tests / 699 pass / 4 skip / 1 todo / 0 fail。
