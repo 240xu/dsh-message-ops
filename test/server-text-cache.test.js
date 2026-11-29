@@ -258,9 +258,10 @@ test('8 · /search 与 /messages 的缓存条目是同一份（不是两张表�
 test('9 · 文本索引挂在 derived 上，但 derived 的对外形状不变', async () => {
   derivedCache.clear()
   const derived = await _internals.loadDerived(LOG)
+  // 0.40.4：多出 frameCount/partial 两个标量（大日志规模提示），全文索引仍不得泄进去
   assert.deepEqual(
     Object.keys(derived).sort(),
-    ['header', 'messages', 'shadowed', 'turnEndSeq'],
+    ['frameCount', 'header', 'messages', 'partial', 'shadowed', 'turnEndSeq'],
     'derived 的键集合是既有契约：全文索引不得泄进去（否则响应体跟着膨胀）',
   )
   const texts = derivedTexts.get(derived)
@@ -280,4 +281,15 @@ test('10 · 缓存被清空后 /text 仍正确（冷分支不依赖残存状态�
   const snapshot = await readSessionFileAsync(LOG)
   // 0.33.1：读盘结果带撕裂尾/撕裂行标记（写路径据此拒绝追加）。
   assert.deepEqual(Object.keys(snapshot).sort(), ['events', 'frameCount', 'header', 'partial', 'tornRecords', 'tornStart', 'tornTail'])
+})
+
+test('11 · /messages 带读取规模（frames/partial），大日志可提示成本', async () => {
+  // 0.40.4（srv-audit D22）：readSessionFileAsync 早就算出 partial（>500 帧），
+  // 但没有任何消费方 —— 26363 帧 / 137MB 的会话用户毫无提示。
+  const list = await _internals.opsList(ctxOf(), SID)
+  assert.ok(Number.isSafeInteger(list.frames) && list.frames >= 1, 'frames 必须是正整数: ' + list.frames)
+  assert.equal('partial' in list, false, '小会话不得带 partial（避免误报）')
+  // live 派生路径同样补上该字段（live 面存在时也可能读盘兜底）
+  const live = await _internals.opsList({ get: () => undefined }, SID)
+  assert.ok(Number.isSafeInteger(live.frames))
 })

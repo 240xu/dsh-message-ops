@@ -214,7 +214,11 @@ export function readSessionFile(file) {
     // 旧实现无条件 frames.pop() 会把最后一个**完整**帧也丢掉（读少一条），而宿主修复会保留它。
     const last = frames[frames.length - 1]
     if (last && last.start === tornStart && last.end === buf.length) frames.pop()
-    console.warn('[message-ops] session log has a torn tail; ignoring the incomplete frame:', file)
+    // 0.40.4（srv-audit D23）：每次读盘都 warn 会在 GET 路径刷屏；按文件去重。
+    if (!tornTailWarned.has(file)) {
+      tornTailWarned.add(file)
+      console.warn('[message-ops] session log has a torn tail; ignoring the incomplete frame:', file)
+    }
   }
   if (frames.length === 0) throw new Error('empty or header-less session log')
   const events = []
@@ -571,6 +575,9 @@ export function computeShadowed(events) {
   return shadowed
 }
 
+/** 已告警过撕裂尾的文件（0.40.4）：读盘是热路径，同一文件只 warn 一次。 */
+const tornTailWarned = new Set()
+
 const yieldToLoop = () => new Promise(resolve => setImmediate(resolve))
 
 /**
@@ -616,7 +623,11 @@ export async function readSessionFileAsync(file, { framesPerYield = 8, frameBudg
     // 同 sync：只丢真正从 tornStart 开始的半帧；完整帧后的 1–3 字节残魔数保留全部帧。
     const last = frames[frames.length - 1]
     if (last && last.start === tornStart && last.end === buf.length) frames.pop()
-    console.warn('[message-ops] session log has a torn tail; ignoring the incomplete frame:', file)
+    // 0.40.4（srv-audit D23）：每次读盘都 warn 会在 GET 路径刷屏；按文件去重。
+    if (!tornTailWarned.has(file)) {
+      tornTailWarned.add(file)
+      console.warn('[message-ops] session log has a torn tail; ignoring the incomplete frame:', file)
+    }
   }
   if (frames.length === 0) throw new Error('empty or header-less session log')
   const events = []

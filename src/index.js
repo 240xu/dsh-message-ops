@@ -748,8 +748,16 @@ const derivedTexts = new WeakMap() // derived -> Map<seq, string>
  */
 async function buildDerived(logPath) {
   // 大日志的逐帧解压走异步让出路径，避免阻塞 GUI 事件循环（评审 P1）。
-  const { header, events } = await readSessionFileAsync(logPath)
-  return deriveFromEvents(header, events)
+  const { header, events, frameCount, partial } = await readSessionFileAsync(logPath)
+  // 0.40.4（srv-audit D22）：`partial`（>500 帧）此前计算了但无人消费 —— 大日志
+  // （实测 26363 帧 / 137MB）用户看不到任何提示。这里随派生结果带出，由 GET 响应
+  // 的 `frames`/`partial` 字段回给客户端。
+  // ⚠️ 必须**原地扩展**同一个对象：`deriveFromEvents` 把文本索引登记在 WeakMap
+  // （键就是返回对象），spread 出新对象会让每次请求都弱映射 miss → 重新读盘。
+  const derived = deriveFromEvents(header, events)
+  derived.frameCount = frameCount
+  derived.partial = partial
+  return derived
 }
 
 /**
@@ -1093,6 +1101,9 @@ async function opsList(targetCtx, sessionId, opts = {}) {
     markerCount,
     turnEndSeq,
     messages: visibleMessages,
+    // 0.40.4（srv-audit D22）：大日志读取规模（>500 帧 partial=true），供客户端提示
+    ...(Number.isSafeInteger(derived.frameCount) ? { frames: derived.frameCount } : {}),
+    ...(derived.partial === true ? { partial: true } : {}),
   }
 }
 
