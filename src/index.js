@@ -54,6 +54,7 @@ import {
   webAuthGate,
 } from './ops-core.js'
 import { captureServices, serviceOf, resetCapturedServicesForTests } from './host-services.js'
+import { applyDerivedBatch, derivedTextsOf, primeDerivedIncremental, NotIncrementalError } from './derived-incremental.js'
 import { withSessionLock, withWriteLock } from './write-lock.js'
 import { deleteSessionToTrash, listTrash, restoreTrash, purgeTrash, resolveSessionTitle } from './session-trash.js'
 
@@ -831,6 +832,9 @@ async function buildDerived(logPath) {
   const derived = deriveFromEvents(header, events)
   derived.frameCount = frameCount
   derived.partial = partial
+  // 0.44.0（D6）：把增量状态的建表（20k 事件约 32ms）摊进这次本来就要 19.5s 的读盘，
+  // 之后写后 apply 是稳态 ~1.5ms；失败返回 false 不影响读路径。
+  primeDerivedIncremental(derived, events)
   return derived
 }
 
@@ -1080,7 +1084,11 @@ async function loadDerived(logPath) {
     derivedCache.set(logPath, hit) // LRU touch（Map 插入序 = LRU 序）
     return hit.promise
   }
-  const entry = { mtimeMs: st.mtimeMs, size: st.size, promise: buildDerived(logPath) }
+  const entry = { mtimeMs: st.mtimeMs, size: st.size, promise: null, value: null }
+  entry.promise = buildDerived(logPath).then(derived => {
+    entry.value = derived
+    return derived
+  })
   derivedCache.delete(logPath)
   derivedCache.set(logPath, entry)
   while (derivedCache.size > DERIVED_CACHE_MAX) {
@@ -1365,8 +1373,61 @@ async function runLiveScript(targetCtx, session, sessionId, win, script, diag) {
  * @param {(planned:object, materialized:object, read:object)=>object} input.resultOf 构造响应
  * @returns {Promise<object>} resultOf 的返回值
  */
+/**
+ * 写盘成功后把已知批次并进派生缓存（0.44.0，srv-audit D6）。
+ *
+ * 缓存按日志 mtimeMs+size 失效：本插件自己 append 一帧后，下一次 GET 会为同一份
+ * 日志再全量读一次（137MB 会话实测 19.5s）。写批次的事件内容完全已知（materializeDisk
+ * 的 batch），因此可以把旧派生 + 批次增量合并成新派生并直接替换缓存条目。
+ *
+ * 失败（NotIncrementalError / 缓存未命中 / stat 竞争）一律**放弃增量**，让下一次
+ * GET 走原全量路径 —— 宁可慢也不能错。
+ * @param {string} logPath 会话日志路径
+ * @param {Array} preEvents 批次之前的全量事件（写路径锁内刚读过）
+ * @param {Array} batch 本次写入的事件（diskAppend 的 batch）
+ * @returns {void}
+ */
+function adoptIncrementalCache(logPath, preEvents, batch, statBefore) {
+  try {
+    const entry = derivedCache.get(logPath)
+    // 铁律 1：只有缓存派生与「本次读盘前的文件状态」一致才允许增量；
+    // 不一致（宿主在缓存之后又写过）就删条目，让下一次 GET 全量重建。
+    if (!statBefore || !entry || entry.mtimeMs !== statBefore.mtimeMs || entry.size !== statBefore.size || !entry.value) {
+      if (entry) derivedCache.delete(logPath)
+      return
+    }
+    const prev = entry.value
+    const texts = derivedTexts.get(prev)
+    const next = applyDerivedBatch(prev, batch, {
+      events: preEvents,
+      texts,
+      framesAdded: 1,
+      register: (derived, map) => {
+        derivedTexts.set(derived, map)
+      },
+    })
+    const registered = derivedTextsOf(next)
+    if (registered && !derivedTexts.has(next)) derivedTexts.set(next, registered)
+    statFile(logPath)
+      .then(st => {
+        derivedCache.delete(logPath)
+        derivedCache.set(logPath, { mtimeMs: st.mtimeMs, size: st.size, promise: Promise.resolve(next), value: next })
+      })
+      .catch(() => {
+        /* 拿不到新 stat 就不动缓存：下一次 GET 会因 mtime 不符而重建 */
+      })
+  } catch (error) {
+    if (!(error instanceof NotIncrementalError)) {
+      console.warn('[message-ops] incremental derived adoption failed:', error && error.message)
+    }
+  }
+}
+
 async function runDiskWrite({ logPath, diag, plannedOf, scriptOf, resultOf }) {
   return withWriteLock(logPath, async () => {
+    // 0.44.0（D6）：读盘前 stat —— 增量接管缓存时用它证明「缓存派生与本次读到的是
+    // 同一文件状态」，否则绝不拿陈旧派生做增量（三铁律之一）。
+    const statBefore = await statFile(logPath).catch(() => null)
     const read = await readSessionFileAsync(logPath)
     assertWritableSessionLog(read, logPath)
     let planned
@@ -1382,6 +1443,8 @@ async function runDiskWrite({ logPath, diag, plannedOf, scriptOf, resultOf }) {
       version: read.header.version ?? 4,
     })
     await diskAppend(logPath, materialized.batch)
+    // D6：写后增量更新派生缓存（失败静默退回全量）
+    adoptIncrementalCache(logPath, read.events, materialized.batch, statBefore)
     return resultOf(planned, materialized, read)
   })
 }

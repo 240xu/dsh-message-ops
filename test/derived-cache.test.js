@@ -124,7 +124,8 @@ test("缓存条目不含 raw events，且 LRU 上限 48", async () => {
   assert.equal(derivedCache.size, 1)
   const entry = derivedCache.get(logPath)
   assert.ok(entry, "应按 logPath 建条目")
-  assert.deepEqual(Object.keys(entry).sort(), ["mtimeMs", "promise", "size"])
+  // 0.44.0：条目额外记录已解析的派生值（entry.value），供写后增量接管使用
+  assert.deepEqual(Object.keys(entry).sort(), ["mtimeMs", "promise", "size", "value"])
   const derived = await entry.promise
   assert.ok(!("events" in derived), "derived 不得持有 raw events（114MB/次）")
   // 0.40.4：派生结果额外带读取规模（frameCount/partial），供 GET 提示大日志成本
