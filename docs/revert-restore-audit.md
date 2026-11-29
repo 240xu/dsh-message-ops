@@ -292,3 +292,26 @@ empty-replay-recovery），并保留 ui-live3 的真机 6/6 PASS 记录（0.35.0
 待办（下轮优先级）：D3 恢复两阶段记账、D4 live 写锁、D6 大日志成本（137MB 会话冷读 19.5–34.9s、
 写 26s、堆 1.7GB）、D7/D8 回收站与写入共享 per-session 锁、D9/D10 回收站生命周期、
 D11/D12 幂等、D13/D16/D17 错误映射、D14 格式准入、D18–D24 P3 小修与 README 同步。
+
+### 11.14 0.40.x · 审计 P1/P2 修复与真机复验
+
+| 轮次 | 缺陷 | 修法 |
+| --- | --- | --- |
+| 0.40.0 (D3) | 恢复「先写 notice 后重放」：中途失败后 notice 已按计划记账 → 进度 complete=true → 剩余消息永久 409（数据丢失） | notice 移到脚本**最后**；失败路径按 `state.replayedSeqs` 补记账 notice（记账本身失败则记 accountingFailed） |
+| 0.40.1 (D4 第一层) | live 分支无锁，规划回退读盘时两个并发 restore 双写副本 | live 分支与磁盘共用 per-logPath 串行队列 |
+| 0.40.2 (D4 第二层) | 宿主 live append 异步批窗落盘 → 同批窗内二次读盘看不到刚写事件 | `pendingLiveWrites`（按 logPath，TTL 30s）读盘时按 seq 合并 |
+| 0.40.3 (D7/D8) | 回收站模块无锁：并发双 delete 回滚掉成功方 archive 墓碑 + ghost 条目；delete 与 revert 并发丢写 | 新增 `src/write-lock.js`（session 锁 + log 锁，先 session 后 log）；commit/restore/trash delete/restore/purge 全部进锁 |
+| 0.40.4 (D22/D23) | `partial` 计算了无人消费（大日志无提示）；撕裂尾每次读盘 warn | `/messages` 回 `frames`/`partial`（原地扩展保住文本索引 WeakMap）；warn 按文件去重 |
+
+### 11.15 真机复验（ui-0397，宿主 0.2.3-alpha.3，0.39.7）
+
+11 项全 PASS：启动面（`tool registered` + `service captured: sessions/agents`）、三路由 401/200、
+discard 入口（确认条 N 与 API 遮蔽数一致 4/4、13/13；取消零 POST；确认 200；**重复 discard 409**、
+事件数不变）、按轮恢复（`Restored: replayed 2`，pending 2→1→0；**重复 upToSeq 409**、日志不多写）、
+面板/Trash/切会话/单条删除、**真实构造 running 时 revert/delete/restore 全 409**、三层宿主契约
+（dense、turn/step 全闭合、重放 assistant 独立 step）、全新 Chrome console 全 0、
+404（移走目录后 404 + toast）、读超时 15.33s（面板显示超时文案 + Retry）。
+`partial`/`warning` 字段在正常路径 **0 次出现**（符合预期：仅闭合失败时才有）。
+
+非阻塞观察：409 错误体带内部诊断 `[resolve: …]`（客户端已映射友好文案）；discard 后 marker 仍留
+`pendingTurns`（`restoreComplete=true`，dock 正确隐藏）；全遮蔽时面板默认空列表属既有语义。
