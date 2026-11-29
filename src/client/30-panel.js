@@ -211,7 +211,7 @@
             (role !== 'all' ? '&role=' + encodeURIComponent(role) : '') +
             '&limit=' +
             PANEL_SEARCH_LIMIT
-          fetch(url)
+          fetchWithTimeout(url, undefined, __readTimeoutMs)
             .then(readOpsJson)
             .then(r => {
               if (cancelled) return
@@ -239,7 +239,7 @@
         try {
           // 竞态门是组件语义（requestId 是 hook state），保留在调用点；
           // 只把「读响应体 + 校验 + 转文案」换成单点（审计 §2.4）。
-          const r = await readOpsJson(await fetch('/api/message-ops/session/trash'))
+          const r = await readOpsJson(await fetchWithTimeout('/api/message-ops/session/trash', undefined, __readTimeoutMs))
           if (requestId !== trashSeqRef.current) return
           if (!r.ok) throw opsError(r.status, r.data)
           setTrash(Array.isArray(r.data.entries) ? r.data.entries : [])

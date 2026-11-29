@@ -39,6 +39,13 @@
     // 0.25.0（手感）：尾随兜底刷新由 __refreshSurface 的 300ms 防抖承担，且它拉取前
     // 会先 invalidateMessagesMemo() 强制走真网络 —— 所以本窗口值不再与刷新时机挂钩。
     const MSG_COALESCE_MS = 1000
+    // 0.39.3：读路径统一超时口径（原来只有写路径走 fetchWithTimeout，后端挂起时
+    // 列表/搜索/详情/回收站会永久 loading）。测试可调小（client-cov 审计 P3-3）。
+    var __readTimeoutMs = 15000
+    var setReadTimeoutForTests = ms => {
+      __readTimeoutMs = Number.isSafeInteger(ms) && ms > 0 ? ms : 15000
+    }
+    var getReadTimeoutForTests = () => __readTimeoutMs
     var __messagesMemo = { url: null, at: 0, p: null, settled: false }
     var invalidateMessagesMemo = () => {
       __messagesMemo = { url: null, at: 0, p: null, settled: false }
@@ -171,7 +178,7 @@
         const timer = setTimeout(() => {
           __panelTextPending = null
           const url = '/api/message-ops/text?sessionId=' + encodeURIComponent(sid) + '&seq=' + encodeURIComponent(seq)
-          const started = fetch(url)
+          const started = fetchWithTimeout(url, undefined, __readTimeoutMs)
             .then(readOpsJson)
             .then(r => {
               if (!r.ok) throw opsError(r.status, r.data)
@@ -225,7 +232,7 @@
       const m = __messagesMemo
       if (m.url === url && m.p && (!m.settled || Date.now() - m.at < MSG_COALESCE_MS)) return m.p
       const entry = { url, at: Date.now(), p: null, settled: false }
-      entry.p = fetch(url)
+      entry.p = fetchWithTimeout(url, undefined, __readTimeoutMs)
         .then(readOpsJson)
         .then(r => {
           if (!r.ok) throw opsError(r.status, r.data)

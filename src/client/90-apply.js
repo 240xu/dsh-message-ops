@@ -99,6 +99,8 @@
         // 0.32.0：Esc 分层决策 / 超时请求（真执行测试用）
         panelEscapeAction,
         fetchWithTimeout,
+        setReadTimeoutForTests,
+        getReadTimeoutForTests,
         // 0.24.0 P4：按会话隔离的 InputActions 访问面（真执行测试用）
         rememberInputActions,
         forgetInputActions,
