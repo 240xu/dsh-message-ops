@@ -105,6 +105,32 @@ function strictIntParam(raw) {
   return Number.isSafeInteger(value) ? value : undefined
 }
 
+/**
+ * 把错误压成**可回给客户端**的文案（0.43.2，srv-audit P3 + D8 泄露面）。
+ *
+ * - 领域错误（OpsError）：保留 message，但去掉尾部内部诊断 `[resolve: …]`
+ *   （诊断仍进服务端日志，便于排障；不再出现在响应体/工具结果里）。
+ * - 其它错误（500）：响应只说 internal error，**不泄露绝对路径/内部标识**；
+ *   完整信息走 console.error。
+ * @param {unknown} err 抛出值
+ * @param {string} status 已判定的 HTTP 状态
+ * @param {string} [where] 日志用路由标签
+ * @returns {{status:number, error:string}} 响应状态与文案
+ */
+function publicErrorOf(err, status, where = 'route') {
+  const raw = String((err && err.message) || err)
+  const diagAt = raw.indexOf('[resolve:')
+  const message = diagAt === -1 ? raw : raw.slice(0, diagAt).trim()
+  if (diagAt !== -1) {
+    console.warn('[message-ops] internal resolve diagnostic (' + where + '):', raw.slice(diagAt))
+  }
+  if (status === 500) {
+    console.error('[message-ops] internal error (' + where + '):', raw, err && err.stack ? String(err.stack).split('\n').slice(1, 4).join(' | ') : '')
+    return { status, error: 'internal error (details in the dsh server log)' }
+  }
+  return { status, error: message || 'request failed' }
+}
+
 function sendJson(res, status, body) {
   const payload = JSON.stringify(body)
   // 会话内容属敏感数据：禁止中间层/浏览器缓存，并阻止内容嗅探。
@@ -1363,6 +1389,7 @@ async function runDiskWrite({ logPath, diag, plannedOf, scriptOf, resultOf }) {
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
 export const _internals = {
   errorStatusOf,
+  publicErrorOf,
   runningSourceOf: () => __runningSource,
   resetCapturedServicesForTests,
   registerToolTolerantly,
@@ -1899,10 +1926,8 @@ export function apply(ctx) {
                 }),
               )
             } catch (err) {
-              return sendJson(res, errorStatusOf(err), {
-                ok: false,
-                error: String(err && err.message ? err.message : err),
-              })
+              const pub = publicErrorOf(err, errorStatusOf(err))
+              return sendJson(res, pub.status, { ok: false, error: pub.error })
             }
           },
         }),
@@ -1934,10 +1959,8 @@ export function apply(ctx) {
                 }),
               )
             } catch (err) {
-              return sendJson(res, errorStatusOf(err), {
-                ok: false,
-                error: String(err && err.message ? err.message : err),
-              })
+              const pub = publicErrorOf(err, errorStatusOf(err))
+              return sendJson(res, pub.status, { ok: false, error: pub.error })
             }
           },
         }),
@@ -1965,10 +1988,8 @@ export function apply(ctx) {
               }
               return sendJson(res, 200, { ok: true, seq, text: await opsText(sessionId, seq, targetCtx) })
             } catch (err) {
-              return sendJson(res, errorStatusOf(err), {
-                ok: false,
-                error: String(err && err.message ? err.message : err),
-              })
+              const pub = publicErrorOf(err, errorStatusOf(err))
+              return sendJson(res, pub.status, { ok: false, error: pub.error })
             }
           },
         }),
@@ -1985,10 +2006,8 @@ export function apply(ctx) {
       try {
         return sendJson(res, 200, await opsCommit(targetCtx, mode, body.sessionId, body.seq))
       } catch (err) {
-        return sendJson(res, errorStatusOf(err), {
-          ok: false,
-          error: String(err && err.message ? err.message : err),
-        })
+        const pub = publicErrorOf(err, errorStatusOf(err))
+              return sendJson(res, pub.status, { ok: false, error: pub.error })
       }
     }
 
@@ -2047,10 +2066,8 @@ export function apply(ctx) {
                 ),
               )
             } catch (err) {
-              return sendJson(res, errorStatusOf(err), {
-                ok: false,
-                error: String(err && err.message ? err.message : err),
-              })
+              const pub = publicErrorOf(err, errorStatusOf(err))
+              return sendJson(res, pub.status, { ok: false, error: pub.error })
             }
           },
         }),
@@ -2071,10 +2088,8 @@ export function apply(ctx) {
               // 会话删除/回收站动作（POST）里做。
               return sendJson(res, 200, { ok: true, entries: await listTrash(targetCtx) })
             } catch (err) {
-              return sendJson(res, errorStatusOf(err), {
-                ok: false,
-                error: String(err && err.message ? err.message : err),
-              })
+              const pub = publicErrorOf(err, errorStatusOf(err))
+              return sendJson(res, pub.status, { ok: false, error: pub.error })
             }
           },
         }),
@@ -2096,10 +2111,8 @@ export function apply(ctx) {
               try {
                 return sendJson(res, 200, await action(targetCtx, body))
               } catch (err) {
-                return sendJson(res, errorStatusOf(err), {
-                  ok: false,
-                  error: String(err && err.message ? err.message : err),
-                })
+                const pub = publicErrorOf(err, errorStatusOf(err))
+              return sendJson(res, pub.status, { ok: false, error: pub.error })
               }
             },
           }),

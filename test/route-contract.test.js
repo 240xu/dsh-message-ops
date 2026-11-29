@@ -186,3 +186,32 @@ test('seq 不存在 → 404；存在但不可见 → 409（srv-audit D19）', as
   assert.equal(invisible.status, 409, '存在但不可见必须 409，实际: ' + invisible.status)
   assert.match(String(invisible.payload && invisible.payload.error), /not visible|not a message|host surface rewrite/)
 })
+
+test('错误体不泄露内部信息：500 只说 internal error，OpsError 去掉 [resolve:] 诊断（P3）', () => {
+  const { publicErrorOf } = _internals
+  // 500：绝对路径/内部标识不得进响应体，但完整信息必须进日志
+  const errs = []
+  const origErr = console.error
+  console.error = (...args) => errs.push(args.join(' '))
+  try {
+    const pub = publicErrorOf(new Error("ENOENT: no such file or directory, open '/home/x/.dsh/secret'"), 500)
+    assert.equal(pub.status, 500)
+    assert.equal(pub.error, 'internal error (details in the dsh server log)')
+    assert.doesNotMatch(pub.error, /\/home\/|ENOENT|secret/)
+    assert.ok(errs.some(l => l.includes('/home/x/.dsh/secret')), '完整信息必须进日志')
+  } finally {
+    console.error = origErr
+  }
+  // 领域错误保留语义，但剥掉尾部内部诊断（诊断进 warn 日志）
+  const warns = []
+  const origWarn = console.warn
+  console.warn = (...args) => warns.push(args.join(' '))
+  try {
+    const pub = publicErrorOf(new OpsError('seq 9 not visible on current surface [resolve: hit via captured.get session-abc]', 409), 409)
+    assert.equal(pub.status, 409)
+    assert.equal(pub.error, 'seq 9 not visible on current surface', '响应体不得带内部诊断')
+    assert.ok(warns.some(l => l.includes('hit via captured.get')), '诊断必须留在日志')
+  } finally {
+    console.warn = origWarn
+  }
+})
