@@ -20,7 +20,7 @@ import {
   sessionIdVariants,
   sessionsRoot,
   readSessionHeader,
-  readSessionFile,
+  readSessionPrefix,
   listMessages,
 } from './session-file.js'
 
@@ -132,7 +132,9 @@ function firstUserTitle(dir) {
   try {
     const name = fs.readdirSync(dir).find(f => /^session(\.v[34])?\.jsonl\.zstd$/.test(f))
     if (!name) return null
-    const { events } = readSessionFile(path.join(dir, name))
+    // 0.39.2：只读前缀（逐帧解压、命中即停）—— 全量读 131MB 会话要 +15–35s，
+    // 而这个兜底只发生在「未打开过、也没有投影标题」的会话里。
+    const { events } = readSessionPrefix(path.join(dir, name))
     for (const m of listMessages(events)) {
       if (m.type !== 'user/message' || m.sourceKind !== 'user' || m.replayed === true) continue
       const text = typeof m.fullText === 'string' && m.fullText.trim() ? m.fullText : m.snippet

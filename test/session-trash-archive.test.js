@@ -9,9 +9,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
+import { constants, zstdCompressSync } from 'node:zlib'
 import path from 'node:path'
 
-const { OpsError, sessionIdVariants, sessionsRoot } = await import('../src/session-file.js')
+const sessionFile = await import('../src/session-file.js')
+const { OpsError, sessionIdVariants, sessionsRoot } = sessionFile
 const {
   deleteSessionToTrash,
   listTrash,
@@ -182,7 +184,7 @@ test('未打开／无标题会话：删除与回收站标题退回「首条用�
   const ev = (seq, type, data) => ({ type, seq, time: 1 + seq, data })
   fs.writeFileSync(
     path.join(dir2, 'session.v4.jsonl.zstd'),
-    encodeSessionFile({ type: 'session', version: 4, id: SID2, createdAt: 1, cwd: '/tmp/project', delegationDepth: 0 }, [
+    sessionFile.encodeSessionFile({ type: 'session', version: 4, id: SID2, createdAt: 1, cwd: '/tmp/project', delegationDepth: 0 }, [
       ev(0, 'user/message', { id: 'u1', source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: '第一句话就是标题候选' }] } }),
     ]),
   )
@@ -193,4 +195,33 @@ test('未打开／无标题会话：删除与回收站标题退回「首条用�
   assert.equal(hit.title, '第一句话就是标题候选', '回收站条目不得是 null')
   void dir
   await restoreTrash(ctx, hit.trashId)
+})
+
+test('标题兜底只读前缀：大日志不得全量解压（0.39.2）', () => {
+  // 审计实测：131MB / 46480 事件会话全量读要 +15–35s。兜底只需首条用户消息，
+  // 而它总在头几帧 —— readSessionPrefix 命中即停，并用 framesRead 自证「没读全」。
+  const { readSessionPrefix } = sessionFile
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-prefix-'))
+  const dir = path.join(home, 'sessions', '--tmp-project--', 'session-99999999-9999-4999-8999-999999999999')
+  fs.mkdirSync(dir, { recursive: true })
+  const ev = (seq, type, data) => ({ type, seq, time: 1 + seq, data })
+  const events = [ev(0, 'user/message', { id: 'u1', source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: '首条用户消息就是标题' }] } })]
+  for (let i = 1; i < 1200; i++) events.push(ev(i, 'assistant/message', { turn: i, step: 1, message: { id: 'a' + i, role: 'assistant', source: { kind: 'model', provider: 'p', model: 'm' }, content: [{ type: 'text', text: '填充 ' + i }] } }))
+  // 真机日志是**逐批追加多帧**（diskAppend 每批一个 zstd 帧）；encodeSessionFile 只写
+  // 「header 帧 + 单个 body 帧」，所以这里手动按 40 条一批切帧来验证「读前缀会提前停」。
+  const frame = text => zstdCompressSync(Buffer.from(text, 'utf8'), { params: { [constants.ZSTD_c_checksumFlag]: 1 } })
+  const chunks = [frame(JSON.stringify({ type: 'session', version: 4, id: 'session-99999999-9999-4999-8999-999999999999', createdAt: 1 }) + '\n')]
+  for (let i = 0; i < events.length; i += 40) {
+    chunks.push(frame(events.slice(i, i + 40).map(e => JSON.stringify(e)).join('\n') + '\n'))
+  }
+  fs.writeFileSync(path.join(dir, 'session.v4.jsonl.zstd'), Buffer.concat(chunks))
+  const file = path.join(dir, 'session.v4.jsonl.zstd')
+  const all = sessionFile.readSessionFile(file)
+  const prefix = readSessionPrefix(file, { maxFrames: 4 })
+  assert.ok(all.events.length >= 1200, '全量读能看到全部事件')
+  assert.ok(prefix.events.length < all.events.length, '前缀读必须少于全量')
+  assert.ok(prefix.framesRead <= 4, '不得解压超过 maxFrames 帧')
+  const firstUser = sessionFile.listMessages(prefix.events).find(m => m.type === 'user/message')
+  assert.equal(firstUser && firstUser.snippet, '首条用户消息就是标题', '首条用户消息在头几帧内必须可取到')
+  fs.rmSync(home, { recursive: true, force: true })
 })

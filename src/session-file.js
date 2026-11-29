@@ -574,6 +574,31 @@ export function computeShadowed(events) {
 const yieldToLoop = () => new Promise(resolve => setImmediate(resolve))
 
 /**
+ * 只读日志**前缀**（0.39.2）：给「未打开过、也没有投影标题」的会话取首条用户消息
+ * 做标题兜底。131MB/46480 事件的真实会话全量读要 +15–35s（审计实测），而首条用户
+ * 消息几乎总在头几帧 —— 逐帧解压，命中即停。
+ * @param {string} file 会话日志路径
+ * @param {{maxFrames?: number}} [options] 最多解压多少帧（默认 16），越界返回 `truncated: true`
+ * @returns {{header: object|null, events: object[], framesRead: number, truncated: boolean}}
+ *   events 只含已解压帧里的事件（可能不完整，调用方不得据此算遮蔽/计数）
+ */
+export function readSessionPrefix(file, { maxFrames = 16 } = {}) {
+  const buf = fs.readFileSync(file)
+  const { frames } = scanZstdFrames(buf)
+  if (frames.length === 0) throw new Error('empty or header-less session log')
+  const events = []
+  let header = null
+  let framesRead = 0
+  for (const f of frames) {
+    if (framesRead >= maxFrames) break
+    framesRead += 1
+    const found = collectHeaderAndEvents(zstdDecompressSync(buf.subarray(f.start, f.end)).toString('utf8'), events)
+    if (!header) header = found.header
+  }
+  return { header, events, framesRead, truncated: framesRead >= maxFrames }
+}
+
+/**
  * readSessionFile 的异步变体：文件读取走 fs.promises.readFile（线程池，
  * 不阻塞事件循环——10.8MB 同步读是 19ms 的额外阻塞），逐帧解压循环每
  * framesPerYield 帧向事件循环让出一次（setImmediate），避免大日志把 GUI 的
