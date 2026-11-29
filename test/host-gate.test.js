@@ -15,8 +15,10 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { buildMarkerEvent, buildRestoreNoticeEvent, buildReplayEvent } from '../src/ops-core.js'
+import { findHost } from './_host.js'
 
-const HOST = process.env.DSH_HOST ?? '/opt/dsh-0222'
+const HOST_INFO = findHost()
+const HOST = HOST_INFO.root ?? (process.env.DSH_HOST || '/opt/dsh-0222')
 const HOST_PRESENT = existsSync(`${HOST}/node_modules/@deepseek-ai/dsh-session/lib/index.js`)
 const hostSkip = HOST_PRESENT ? false : `host checkout not found: ${HOST} (set DSH_HOST)`
 

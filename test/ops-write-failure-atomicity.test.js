@@ -18,8 +18,10 @@ import { existsSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { _resetReplaceShape, planNoticeWindow } from '../src/ops-core.js'
 import { applyScriptLive, buildCommitScript, buildRestoreScript } from '../src/ops-write.js'
+import { findHost } from './_host.js'
 
-const HOST = process.env.DSH_HOST ?? '/opt/dsh-0222'
+const HOST_INFO = findHost()
+const HOST = HOST_INFO.root ?? (process.env.DSH_HOST || '/opt/dsh-0222')
 const HOST_PRESENT = existsSync(`${HOST}/node_modules/@deepseek-ai/dsh-session/lib/index.js`)
 
 let validateHost = null
