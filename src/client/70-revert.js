@@ -183,6 +183,7 @@
       const [markers, setMarkers] = useState(null) // 活跃回撤标记（已恢复的自动消失）
       const [shadowCount, setShadowCount] = useState(0) // 标记 range 内被遮蔽消息数（标题口径）
       const [restoring, setRestoring] = useState(null)
+      const [confirmDiscard, setConfirmDiscard] = useState(false)
       const [note, setNote] = useState('')
       const [styleInjected, setStyleInjected] = useState(false)
 
@@ -230,6 +231,16 @@
           '.mopsRdRowText{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:400;line-height:20px;letter-spacing:-.04px;color:var(--dsw-alias-label-secondary,#a8a8ae)}',
           '.mopsRdRestore{flex:none;font:inherit;font-size:12px;line-height:18px;padding:2px 10px;border-radius:6px;cursor:pointer;color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12));border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));opacity:1}',
           '.mopsRdRestore:disabled{opacity:.45;cursor:default}',
+          // 底部「放弃恢复（丢弃）」：quiet 文字链 + 二次确认条；危险动作用 error 色
+          '.mopsRdFoot{padding:0 16px 10px;display:flex;flex-direction:column;gap:6px}',
+          '.mopsRdDiscardLink{align-self:flex-start;font:inherit;font-size:12px;line-height:18px;padding:0;border:0;background:none;cursor:pointer;color:var(--dsw-alias-label-tertiary,#9a9aa0);text-decoration:underline;text-underline-offset:2px}',
+          '.mopsRdDiscardLink:hover{color:var(--dsw-alias-label-secondary,#a8a8ae)}',
+          '.mopsRdDiscardLink:disabled{opacity:.45;cursor:default;text-decoration:none}',
+          '.mopsRdConfirm{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px;border-radius:8px;background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.08))}',
+          '.mopsRdConfirmText{flex:1;min-width:140px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-primary,inherit)}',
+          '.mopsRdDanger{flex:none;font:inherit;font-size:12px;line-height:18px;padding:2px 10px;border-radius:6px;cursor:pointer;color:#fff;background:var(--dsw-alias-state-error-primary,#c63b32);border:1px solid transparent}',
+          '.mopsRdDanger:disabled{opacity:.5;cursor:default}',
+          '.mopsRdCancel{flex:none;font:inherit;font-size:12px;line-height:18px;padding:2px 10px;border-radius:6px;cursor:pointer;color:var(--dsw-alias-label-secondary,#a8a8ae);background:none;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2))}',
         ].join('')
         document.head.appendChild(tag)
         setStyleInjected(true)
@@ -364,6 +375,55 @@
       // 注意：不能整个删掉这个 useEffect 的「早退之前」位置约束 —— 这里只是
       // 不再写 setOpen(false)，Hooks 顺序不受影响（下方无其它 Hook 依赖它）。
       if (!markers || !markers.length) return null
+
+      // 0.39.0：丢弃（discard）——服务端早已支持「只停用标记、不重放」，但 UI 只有
+      // 「恢复」。用户在「这段对话我不想要了、也不想它回到会话末尾」时无处可去
+      // （只能留着贴条）。语义对应 opencode 的 revert.commit：放弃回撤内容。
+      const discardAll = () => {
+        if (restoring != null || running) return
+        const targets = [...new Set((markers || []).map(m => m.seq))]
+        if (!targets.length) return
+        setConfirmDiscard(false)
+        setRestoring('discard')
+        setNote('')
+        const doneText = t('dock.discardDone')
+        Promise.resolve()
+          .then(async () => {
+            for (const seq of targets) {
+              const res = await fetchWithTimeout('/api/message-ops/restore', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionId, seq, discard: true }),
+              })
+              const r = await readOpsJson(res)
+              if (!r.ok) throw opsError(r.status, r.data)
+            }
+            return targets.length
+          })
+          .then(() => {
+            notifyDone(doneText)
+            setNote(doneText)
+            setMarkers([])
+            setShadowCount(0)
+            setOpen(false)
+            emitChanged()
+            if (__refreshSurface) __refreshSurface(sessionId)
+          })
+          .catch(reason => {
+            const status = reason && reason.status
+            const isGone = status === 404
+            const text = status === 409 ? t('dock.stale') : errText(reason, t('errorPrefix'))
+            notifyDone(text, 'error')
+            setNote(text)
+            if (isGone) {
+              setMarkers([])
+              setShadowCount(0)
+              setOpen(false)
+            }
+            if (isGone || status === 409) emitChanged()
+          })
+          .finally(() => setRestoring(null))
+      }
 
       const restoreRow = row => {
         if (restoring != null || running) return
@@ -575,5 +635,38 @@
           ? React.createElement('div', { className: 'mopsRdNote', role: 'status' }, note)
           : null,
         open ? React.createElement('div', { id: LIST_ID, className: 'mopsRdList' }, dockRows.map(rowEl)) : null,
+        open
+          ? React.createElement(
+              'div',
+              { className: 'mopsRdFoot' },
+              confirmDiscard
+                ? React.createElement(
+                    'div',
+                    { className: 'mopsRdConfirm', role: 'alertdialog', 'aria-label': t('dock.discardYes') },
+                    React.createElement('span', { className: 'mopsRdConfirmText' }, t('dock.discardConfirm', { n: String(shadowCount) })),
+                    React.createElement(
+                      'button',
+                      { type: 'button', className: 'mopsRdDanger', disabled: restoring != null || running, onClick: discardAll },
+                      restoring === 'discard' ? t('dock.discarding') : t('dock.discardYes'),
+                    ),
+                    React.createElement(
+                      'button',
+                      { type: 'button', className: 'mopsRdCancel', onClick: () => setConfirmDiscard(false) },
+                      t('dock.discardCancel'),
+                    ),
+                  )
+                : React.createElement(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'mopsRdDiscardLink',
+                      disabled: restoring != null || running,
+                      title: t('dock.discardHint'),
+                      onClick: () => setConfirmDiscard(true),
+                    },
+                    t('dock.discardLink'),
+                  ),
+            )
+          : null,
       )
     }
