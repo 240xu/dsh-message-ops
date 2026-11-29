@@ -274,3 +274,21 @@ empty-replay-recovery），并保留 ui-live3 的真机 6/6 PASS 记录（0.35.0
   「agents not visible」警告消失。
 - trash/unarchive 在老宿主的 `gateway/internal` 失败**未复现**（删除→回收站→恢复
   200、`archivedSessionIds` 清空、侧栏行回归），判断宿主侧已修。
+
+### 11.13 0.39.x · 服务端专项审计（srv-audit）与修复
+
+审计覆盖写入单点、静默失败、错误映射、并发/幂等、磁盘 vs live、大日志成本（27 条发现，证据在审计报告脚本）。
+
+已修：
+
+| 轮次 | 缺陷 | 修法 |
+| --- | --- | --- |
+| 0.39.4 (D1) | 0.37.4 只把 inject 捕获用于 resolveSession/游标对齐；isRunning、phase 闸、flush、回收站 live 判定仍只看 `ctx.get` → 隔离 fiber 下运行中会话被放行写入、live 会话被搬目录 | 新增 `src/host-services.js`（captureServices + serviceOf 唯一所有者），全部改为 serviceOf；flush 缺失补一次性诊断 |
+| 0.39.4 (D5 同源) | live 会话 + workspace 服务不可见时仍搬目录（宿主 fd 指向被搬走的文件）；pending-move restore 无 registry 时假成功 | 前者 409 fail loud；后者 409 且保留清单 |
+| 0.39.5 (D2) | postamble 被拒时 `closed` 恒 true、游标照常推进 → 宿主下一轮后整份日志不可加载 | 记账 `closeFailures`，`closed` 如实；有失败则不推进游标并返回 `partial`/`warning` |
+| 0.39.2 | 标题兜底全量读日志（131MB 会话 +15–35s/请求） | `readSessionPrefix` 逐帧读前缀（实测 208ms） |
+| 0.39.3 (D-P3-3) | 读路径裸 fetch 无超时（列表/搜索/详情/回收站永久 loading） | 统一 `__readTimeoutMs` + fetchWithTimeout（含 abort） |
+
+待办（下轮优先级）：D3 恢复两阶段记账、D4 live 写锁、D6 大日志成本（137MB 会话冷读 19.5–34.9s、
+写 26s、堆 1.7GB）、D7/D8 回收站与写入共享 per-session 锁、D9/D10 回收站生命周期、
+D11/D12 幂等、D13/D16/D17 错误映射、D14 格式准入、D18–D24 P3 小修与 README 同步。
