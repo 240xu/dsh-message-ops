@@ -293,3 +293,18 @@ test('11 · /messages 带读取规模（frames/partial），大日志可提示�
   const live = await _internals.opsList({ get: () => undefined }, SID)
   assert.ok(Number.isSafeInteger(live.frames))
 })
+
+test('12 · derivedFrom 显式说明来源（live 派生没有 frames，不是契约不一致）', async () => {
+  const disk = await _internals.opsList(ctxOf(), SID)
+  assert.equal(disk.derivedFrom, 'disk', '无 live 面 → disk 派生')
+  assert.ok(Number.isSafeInteger(disk.frames), 'disk 派生必须带 frames')
+  // live 面：假 session.log（deriveFromLive 路径），不读盘 → 无 frames，但有 derivedFrom
+  const liveEvents = await (await import('../src/session-file.js')).readSessionFileAsync(LOG)
+  const live = { id: SID, log: liveEvents.events, surface: { nodes: liveEvents.events.map(e => e.seq) } }
+  const ctx = { get: n => (n === 'sessions' ? { get: () => live, flush: async () => {} } : undefined), inject: () => {} }
+  const _svc = await import('../src/host-services.js')
+  _svc.captureServices(ctx)
+  const viaLive = await _internals.opsList(ctx, SID)
+  assert.equal(viaLive.derivedFrom, 'live')
+  assert.equal(viaLive.frames, undefined, 'live 派生不得凭空编造 frames')
+})

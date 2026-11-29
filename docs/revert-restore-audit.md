@@ -326,3 +326,15 @@ discard 入口（确认条 N 与 API 遮蔽数一致 4/4、13/13；取消零 POS
 | 0.42.0 (D9/D10) | 过期清理误删 `moving` 孤本；损坏清单条目永久隐身且无法 purge；回收站根不可读返回 200 `[]` | 自动清理只针对 `trashed`/`pending-move`；损坏条目以 `corrupt` 可见/可按 id purge/按 trashId 年龄清理；根读失败 500；`moving` 的 restore 明确 409；面板隐藏异常态 Restore 并显示说明 |
 
 验收（2026-11-29 20:45）：704 tests / 699 pass / 4 skip / 1 todo / 0 fail。
+
+### 11.17 真机回归（ui-0404，宿主 0.2.3-alpha.3，0.40.4）
+
+9 项全 PASS：启动面；完整恢复（notice 在副本之后、assistant step 唯一）；**中途失败可恢复性**
+（`chmod 444` 造 EACCES → 500 且事件数不变，恢复权限后同 marker 重试 200，不会永久 409；
+「已写一部分再失败」的 partial 场景真实机不可构造，只有上游单测覆盖）；幂等 409（事件数不变）；
+并发写（1×200+1×409，文件只 +7/+5 非双份；delete+revert 无 500）；回收站（标题非 null、
+并发双 delete 1×200+1×404、仅 1 条目无 ghost）；`/messages` 的 `frames`/`partial`
+（小会话 3/5 无 partial；1804 帧 big → partial:true）；全新 Chrome console 全 0；三层宿主契约全过。
+
+观察与处置：live 派生不读盘 → 无 `frames`，已在 0.42.2 加 `derivedFrom: 'live'|'disk'` 显式说明来源；
+409 错误体带内部诊断串（P3，保留：客户端已映射友好文案，字段级排障仍需要）；磁盘 I/O 失败 500 属预期。

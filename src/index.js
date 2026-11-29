@@ -1025,9 +1025,11 @@ async function derivedAndLive(ctx, sessionId, logPath) {
   const live = ctx ? resolveSession(ctx, sessionId) : null
   const events = live ? sessionLogOf(live) : null
   if (Array.isArray(events) && events.length > 0) {
-    return { derived: deriveFromLive(live, events, sessionId), live }
+    // 0.42.2（ui-0404 观察）：live 派生不读盘，因此没有 frameCount —— 响应里
+    // `frames` 缺失会让调用方误以为是契约不一致。用 `derivedFrom` 显式说明来源。
+    return { derived: deriveFromLive(live, events, sessionId), live, derivedFrom: 'live' }
   }
-  return { derived: await loadDerived(logPath), live }
+  return { derived: await loadDerived(logPath), live, derivedFrom: 'disk' }
 }
 
 /**
@@ -1061,7 +1063,7 @@ async function opsList(targetCtx, sessionId, opts = {}) {
   const { logPath } = pickSessionDir(sessionId)
   // 文件派生段（读日志 → 消息 → 遮蔽集 → marker 进度 → turn 边界）走缓存：
   // key = logPath、失效看读前 stat 的 mtimeMs+size，见 loadDerived 注释。
-  const { derived, live } = await derivedAndLive(targetCtx, sessionId, logPath)
+  const { derived, live, derivedFrom } = await derivedAndLive(targetCtx, sessionId, logPath)
   const { header, messages: baseMessages, shadowed, turnEndSeq } = derived
   // 每请求**浅拷贝**一份再挂 per-request 字段：缓存对象永不被改写，
   // 并发请求之间零串扰（浅拷 3633 个小对象实测 0.56ms / 请求）。
@@ -1149,7 +1151,9 @@ async function opsList(targetCtx, sessionId, opts = {}) {
     markerCount,
     turnEndSeq,
     messages: visibleMessages,
-    // 0.40.4（srv-audit D22）：大日志读取规模（>500 帧 partial=true），供客户端提示
+    // 0.40.4（srv-audit D22）：大日志读取规模（>500 帧 partial=true），供客户端提示。
+    // `frames` 只在磁盘派生时可算（live 派生不读盘）；`derivedFrom` 显式说明来源。
+    derivedFrom,
     ...(Number.isSafeInteger(derived.frameCount) ? { frames: derived.frameCount } : {}),
     ...(derived.partial === true ? { partial: true } : {}),
   }
