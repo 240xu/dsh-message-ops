@@ -192,7 +192,7 @@ function matches(el, selector) {
 }
 
 /** 建一棵挂到 document.body 的测试树，并把 window/document 临时装到 globalThis。 */
-export function withDom(run) {
+export function installDom() {
   const document = {
     _doc: true,
     body: new El('body'),
@@ -215,9 +215,20 @@ export function withDom(run) {
 
   const g = {
     window: {
-      addEventListener() {},
-      removeEventListener() {},
-      dispatchEvent() {},
+      _listeners: new Map(),
+      addEventListener(type, fn) {
+        const set = this._listeners.get(type) || new Set()
+        set.add(fn)
+        this._listeners.set(type, set)
+      },
+      removeEventListener(type, fn) {
+        const set = this._listeners.get(type)
+        if (set) set.delete(fn)
+      },
+      dispatchEvent(event) {
+        for (const fn of this._listeners.get(event && event.type) || []) fn(event)
+        return true
+      },
       innerWidth: 1200,
       innerHeight: 900,
       __ModuleLoader__: null,
@@ -257,14 +268,23 @@ export function withDom(run) {
     saved[key] = globalThis[key]
     globalThis[key] = g[key]
   }
-  try {
-    return run(g)
-  } finally {
+  const restore = () => {
     for (const key of Object.keys(g)) {
       if (saved[key] === undefined) delete globalThis[key]
       else globalThis[key] = saved[key]
     }
     docRef = null
+  }
+  return { g, document, restore }
+}
+
+/** 同步作用域内安装 DOM 桩（结束后恢复全局）。 */
+export function withDom(run) {
+  const dom = installDom()
+  try {
+    return run(dom.g)
+  } finally {
+    dom.restore()
   }
 }
 
