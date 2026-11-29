@@ -15,6 +15,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { serviceOf } from './host-services.js'
+import { withSessionLock } from './write-lock.js'
 import {
   OpsError,
   isSessionId,
@@ -514,6 +515,12 @@ async function unarchiveByVariant(registry, sessionId) {
  */
 export async function deleteSessionToTrash(ctx, sessionId, confirmTitle) {
   if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
+  // 0.40.3（srv-audit D7/D8）：与 commit/restore 共用按会话锁 —— 否则并发双 delete
+  // 会两次 archive，失败方回滚 unarchive 掉成功方的墓碑并留下 ghost 条目。
+  return withSessionLock(sessionId, () => deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle))
+}
+
+async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
   const dirs = findAllSessionDirs(sessionId)
   if (dirs.length === 0) throw new OpsError('session not found', 404)
   if (dirs.length > 1) throw new OpsError(`ambiguous session id: found ${dirs.length} directories`, 409)
@@ -717,7 +724,13 @@ function restoreTarget(manifest) {
 }
 
 export async function restoreTrash(ctx, trashId) {
-  const manifest = readManifest(trashId)
+  // 先读清单拿到 sessionId，再进锁（清单本身在锁外读一次是安全的：trashId 唯一）
+  const peek = readManifest(trashId)
+  return withSessionLock(peek.sessionId, () => restoreTrashUnderLock(ctx, trashId, peek))
+}
+
+async function restoreTrashUnderLock(ctx, trashId, peek) {
+  const manifest = peek
   const root = path.join(trashRoot(), trashId)
   const registry = workspaceRegistry(ctx)
 
@@ -796,9 +809,14 @@ export async function restoreTrash(ctx, trashId) {
 
 export async function purgeTrash(ctx, trashId) {
   assertTrashId(trashId)
+  const peek = readManifest(trashId)
+  return withSessionLock(peek.sessionId, () => purgeTrashUnderLock(ctx, trashId, peek))
+}
+
+async function purgeTrashUnderLock(ctx, trashId, peek) {
   const root = path.join(trashRoot(), trashId)
   if (!fs.existsSync(root)) throw new OpsError('trash entry not found', 404)
-  const manifest = readManifest(trashId)
+  const manifest = peek
   if (manifest.state === 'pending-move') {
     // 文件从未搬走：live 时绝不能删（宿主 fd 仍指向它），先让用户重启宿主。
     if (liveSessionId(ctx, manifest.sessionId) !== null) {

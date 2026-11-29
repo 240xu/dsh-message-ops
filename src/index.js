@@ -54,6 +54,7 @@ import {
   webAuthGate,
 } from './ops-core.js'
 import { captureServices, serviceOf } from './host-services.js'
+import { withSessionLock, withWriteLock } from './write-lock.js'
 import { deleteSessionToTrash, listTrash, restoreTrash, purgeTrash, resolveSessionTitle } from './session-trash.js'
 
 export const name = 'dsh-message-ops'
@@ -540,7 +541,7 @@ async function flushSessions(ctx, session) {
 // 同一 logPath 的 read→plan→append 必须串行：两个并发请求各自读到同一 maxSeq，
 // 会各写一份 seq，宿主加载判 `event seq N is not dense` → 整份会话打不开
 // （已用宿主 format catalog 复现）。跨进程仍需宿主 flock，这里是进程内第一道闸。
-const writeChains = new Map()
+
 /**
  * 在同一会话日志上串行执行一次写事务。
  * @param {string} key 会话日志绝对路径
@@ -581,19 +582,7 @@ function mergePendingLiveWrites(logPath, diskEvents) {
   return base.concat(fresh)
 }
 
-function withWriteLock(key, task) {
-  const prev = writeChains.get(key) ?? Promise.resolve()
-  const run = prev.then(task, task)
-  const tail = run.then(
-    () => {},
-    () => {},
-  )
-  writeChains.set(key, tail)
-  tail.finally(() => {
-    if (writeChains.get(key) === tail) writeChains.delete(key)
-  })
-  return run
-}
+
 
 /**
  * live 合成 turn 的 agents 服务探测（**告警，不阻断**）。
@@ -1322,6 +1311,12 @@ export const _internals = {
 async function opsCommit(targetCtx, mode, sessionId, seq) {
   if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
   if (!Number.isSafeInteger(seq) || seq < 0) throw new OpsError('invalid seq', 400)
+  // 0.40.3（srv-audit D7/D8）：与回收站移动/purge 共用的按会话锁 —— 否则 delete 与
+  // revert 并发时宿主持有 fd，日志写入丢失；两次 delete 会互相回滚 archive 墓碑。
+  return withSessionLock(sessionId, () => commitUnderLock(targetCtx, mode, sessionId, seq))
+}
+
+async function commitUnderLock(targetCtx, mode, sessionId, seq) {
   if (isRunning(targetCtx, sessionId)) throw new OpsError('session is running; stop it first', 409)
   const { logPath } = pickSessionDir(sessionId)
   // 0.8.2：空闲会话（实测 340/364）没有打开的 turn/step → 用自足的**合成 turn**
@@ -1459,6 +1454,10 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
   if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
   if (!Number.isSafeInteger(restoreSeq) || restoreSeq < 0) throw new OpsError('invalid seq', 400)
   if (upToSeq !== undefined && (!Number.isSafeInteger(upToSeq) || upToSeq < 0)) throw new OpsError('invalid upToSeq', 400)
+  return withSessionLock(sessionId, () => restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, discard))
+}
+
+async function restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
   if (isRunning(targetCtx, sessionId)) throw new OpsError('session is running; stop it first', 409)
   const { logPath } = pickSessionDir(sessionId)
   // ⚠️ 这里曾尝试用 `session.lock` 存在性判定「宿主仍持有写租约」，已撤回：
