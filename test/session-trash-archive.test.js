@@ -170,3 +170,27 @@ test('unarchive 两种拼写都被拒 → restore 明确失败（不得静默 20
   )
   assert.equal(global.archivedSessionIds.includes(SID), true, '失败后不能假装已归档')
 })
+
+test('未打开／无标题会话：删除与回收站标题退回「首条用户消息」', async (t) => {
+  // 真机 P3：宿主对未打开会话懒加载标题，投影行缺失 → manifest title=null →
+  // 面板显示「Untitled session」。0.37.5 用首条 source.kind==='user' 的消息兜底。
+  const { ctx, dir } = setup(t)
+  const { encodeSessionFile } = await import('../src/session-file.js')
+  const SID2 = 'session-77777777-8888-4999-8aaa-bbbbbbbbbbbb'
+  const dir2 = path.join(sessionsRoot(), '--tmp-project--', SID2)
+  fs.mkdirSync(dir2, { recursive: true })
+  const ev = (seq, type, data) => ({ type, seq, time: 1 + seq, data })
+  fs.writeFileSync(
+    path.join(dir2, 'session.v4.jsonl.zstd'),
+    encodeSessionFile({ type: 'session', version: 4, id: SID2, createdAt: 1, cwd: '/tmp/project', delegationDepth: 0 }, [
+      ev(0, 'user/message', { id: 'u1', source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: '第一句话就是标题候选' }] } }),
+    ]),
+  )
+  const out = await deleteSessionToTrash(ctx, SID2, '第一句话就是标题候选')
+  assert.equal(out.ok, true, '确认标题应为首条用户消息')
+  const entries = await listTrash(ctx)
+  const hit = entries.find(e => e.sessionId === SID2)
+  assert.equal(hit.title, '第一句话就是标题候选', '回收站条目不得是 null')
+  void dir
+  await restoreTrash(ctx, hit.trashId)
+})

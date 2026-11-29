@@ -14,7 +14,15 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { OpsError, isSessionId, sessionIdVariants, sessionsRoot, readSessionHeader } from './session-file.js'
+import {
+  OpsError,
+  isSessionId,
+  sessionIdVariants,
+  sessionsRoot,
+  readSessionHeader,
+  readSessionFile,
+  listMessages,
+} from './session-file.js'
 
 export const TRASH_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
 const TRASH_ID_RE = /^\d{10,}-[0-9a-f]{8}$/
@@ -110,6 +118,34 @@ function headerTitle(dir) {
 /** Resolve the confirmation text shown by the delete dialog. Prefers the
  * projection-cache title; falls back to the log header; untitled sessions
  * confirm by their stable session id. */
+/**
+ * 会话「首条真实用户消息」→ 标题（0.37.5）。
+ *
+ * 宿主为未打开过的会话懒加载标题（侧栏先显示 Untitled，打开后才回填），而删除时
+ * 投影行可能根本不存在 → 回收站条目 title=null → 面板显示「Untitled session」，
+ * 用户无从判断删掉的是哪条。用首条 `source.kind === 'user'` 的消息做兜底，
+ * 与宿主标题语义一致（宿主也是取首个 prompt）。
+ * @param {string} dir 会话目录
+ * @returns {string|null} 40 字以内的标题，读不到返回 null
+ */
+function firstUserTitle(dir) {
+  try {
+    const name = fs.readdirSync(dir).find(f => /^session(\.v[34])?\.jsonl\.zstd$/.test(f))
+    if (!name) return null
+    const { events } = readSessionFile(path.join(dir, name))
+    for (const m of listMessages(events)) {
+      if (m.type !== 'user/message' || m.sourceKind !== 'user' || m.replayed === true) continue
+      const text = typeof m.fullText === 'string' && m.fullText.trim() ? m.fullText : m.snippet
+      const clean = String(text || '').replace(/\s+/g, ' ').trim()
+      if (clean) return clean.slice(0, 40)
+    }
+  } catch {
+    /* 日志不可读：交给调用方 */
+    return null
+  }
+  return null
+}
+
 export function resolveSessionTitle(ctx, sessionId) {
   if (!isSessionId(sessionId)) return null
   const meta = readMetadata(ctx, sessionId)
@@ -119,6 +155,9 @@ export function resolveSessionTitle(ctx, sessionId) {
   if (dirs.length === 1) {
     const fromHeader = headerTitle(dirs[0].dir)
     if (fromHeader) return fromHeader
+    // 0.37.5：未打开过的会话没有投影行/标题，退回首条用户消息（同宿主语义）
+    const fromFirst = firstUserTitle(dirs[0].dir)
+    if (fromFirst) return fromFirst
   }
   return sessionId
 }
@@ -493,7 +532,7 @@ export async function deleteSessionToTrash(ctx, sessionId, confirmTitle) {
   if (agentRunning(ctx, sessionId)) throw new OpsError('session is running; stop it first', 409)
 
   const meta = readMetadata(ctx, sessionId)
-  const title = titleOfRow(meta.projRow) || headerTitle(dirs[0].dir)
+  const title = titleOfRow(meta.projRow) || headerTitle(dirs[0].dir) || firstUserTitle(dirs[0].dir)
   const expected = title || sessionId
   if (String(confirmTitle == null ? '' : confirmTitle).trim() !== expected) {
     throw new OpsError(`title mismatch: type "${expected}" to delete`, 400)

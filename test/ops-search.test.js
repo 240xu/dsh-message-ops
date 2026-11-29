@@ -83,7 +83,9 @@ test('compact view drops heavy fields but keeps visibility state and counts', as
   assert.equal(compact.shadowedCount, 2)
   assert.equal(compact.markerCount, 1)
   assert.equal(compact.visibleCount, 2)
-  assert.equal(compact.session.confirmTitle, SID, 'untitled sessions confirm by session id')
+  // 0.37.5：未打开／无标题的会话改为「首条真实用户消息」做确认标题（宿主同语义），
+  // 不再只给一串 id —— 删除确认时用户能认清删的是哪条。
+  assert.equal(compact.session.confirmTitle, 'hello world', 'untitled sessions confirm by first user message')
 })
 
 test('search matches full text beyond the 160-char snippet', async (t) => {
