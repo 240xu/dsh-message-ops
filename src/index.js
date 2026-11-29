@@ -1218,6 +1218,7 @@ async function runDiskWrite({ logPath, diag, plannedOf, scriptOf, resultOf }) {
 
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
 export const _internals = {
+  registerToolTolerantly,
   opsList,
   opsSearch,
   opsText,
@@ -1606,20 +1607,33 @@ function renderResult(action, r) {
  * 容错工具注册：ctx 已带 tools 服务就直接注册；没有就等它出现
  * （ctx.inject 子 fiber，永不 fatal）；dsh-tools 包解析失败也只跳过。
  */
-function registerToolTolerantly(ctx) {
-  function tryRegister(targetCtx) {
-    const tools = targetCtx.get('tools')
+function registerToolTolerantly(ctx, loadDefineTool) {
+  // 0.37.3（真机形态）：cordis 的 `ctx.inject(deps, fn)` 回调收到的是**注入命名空间**
+  // （服务挂在同名属性上），不一定有 `.get()`。旧实现 `sub.get('tools')` 在后到的
+  // 分支会抛 `targetCtx.get is not a function`，把「等 tools 出现」的容错路径变成
+  // apply 期异常。这里两种取值都接受。
+  const toolsOf = scope =>
+    scope && typeof scope.get === 'function' ? scope.get('tools') : scope && scope.tools
+  function tryRegister(scope) {
+    const tools = toolsOf(scope)
     if (!tools || typeof tools.register !== 'function') return false
     // 动态 import：包缺失时只跳过工具，不拖垮插件的 HTTP 面。
-    import('@deepseek-ai/dsh-tools')
-      .then(({ defineTool }) => {
+    // loadDefineTool 只给测试注入；生产走真实包。
+    const loader = loadDefineTool || (() => import('@deepseek-ai/dsh-tools').then(m => m.defineTool))
+    loader()
+      .then(defineTool => {
         const ops = {
           list: (c, id) => opsList(c, id),
           revert: (c, id, seq) => opsCommit(c, 'revert', id, seq),
           delete: (c, id, seq) => opsCommit(c, 'delete', id, seq),
           restore: (c, id, seq, upToSeq) => opsRestore(c, id, seq, upToSeq),
         }
-        tools.register(createMessageOpsTool({ defineTool, ops, ctx: targetCtx }))
+        // ops 始终绑定 apply 期的 ctx（不是 inject 命名空间）—— 工具执行时要用
+        // 它解析 sessions/agents；命名空间对象上没有这些解析能力。
+        tools.register(createMessageOpsTool({ defineTool, ops, ctx }))
+        // 0.37.3：一行成功日志 —— 真机上「工具到底registered 没有」此前只能靠猜
+        // （失败有 warn，成功零输出）。
+        console.log('[message-ops] tool registered: message_ops')
       })
       // 0.9.0：不再静默吞错。原先 catch(() => {}) 让「工具注册成功与否」完全无从诊断
       // （实测日志里 defineTool / ERR_MODULE_NOT_FOUND 零命中）。
