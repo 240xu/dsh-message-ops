@@ -3454,7 +3454,14 @@ window.__ModuleLoader__.load({
               setShadowCount(seen.size)
             })
             .catch(reason => {
-              if (/404/.test(String((reason && reason.message) || reason))) goneRef.current = sessionId
+              // 0.39.1：判据可以用 `reason.status` 了（0.38.0 起 opsError 会挂 status）。
+              // 真实服务端 404 的文案是 `session log not found`（不含「404」），只按文案
+              // 匹配会让闸门恒 false → 会话被删/移走后每次 CHANGED/activity 都重打一次
+              // 404（0.33.3 注释里「80s 9 次 404」要堵的就是这个口子）。
+              const status = reason && reason.status
+              if (status === 404 || /404/.test(String((reason && reason.message) || reason))) {
+                goneRef.current = sessionId
+              }
             })
         }
 
