@@ -2021,4 +2021,13 @@ use(Callback|Effect|Ref|State|Memo|LayoutEffect)」——这类错误以后在 `
 | 0.41.3 | 不存在的 seq → 404（与 `/text` 口径一致）；存在但不可见/非消息仍 409 |
 | 0.42.0 | 回收站生命周期：过期清理不再误删 `moving` 孤本；损坏清单条目以 `corrupt` 可见/可按 id purge；面板隐藏异常态「恢复」并显示说明 |
 
-当前规模：**704 tests / 699 pass / 4 skip / 1 todo / 0 fail**（`npm test`）。
+### 0.43.0–0.44.0 · 审计收尾与性能
+
+| 版本 | 变更 |
+| --- | --- |
+| 0.43.0 | 标题口径对齐宿主 `session/title` 事件（取最后一条，零额外读盘） |
+| 0.43.1 | 元数据清理/恢复失败不再静默：delete/restore 响应带 `warnings` |
+| 0.43.2 | 错误体不泄露内部信息（500 只说 internal error；剥掉 `[resolve: …]` 诊断） |
+| 0.44.0 | **写盘后增量接管派生缓存**：写后 `/messages` 零读盘（137MB 会话 19.5s → 毫秒级），与全量重建逐字段等价；不可等价输入 fail-closed 退回全量 |
+
+当前规模：**737 tests / 732 pass / 4 skip / 1 todo / 0 fail**（`npm test`）。

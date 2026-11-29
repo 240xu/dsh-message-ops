@@ -338,3 +338,14 @@ discard 入口（确认条 N 与 API 遮蔽数一致 4/4、13/13；取消零 POS
 
 观察与处置：live 派生不读盘 → 无 `frames`，已在 0.42.2 加 `derivedFrom: 'live'|'disk'` 显式说明来源；
 409 错误体带内部诊断串（P3，保留：客户端已映射友好文案，字段级排障仍需要）；磁盘 I/O 失败 500 属预期。
+
+### 11.18 0.43.x–0.44.x · 审计收尾与性能（D24/D15/D6/P3）
+
+| 轮次 | 项 | 修法 |
+| --- | --- | --- |
+| 0.43.0 (D24) | 标题与宿主不一致：宿主折叠 `session/title` 事件（取最后一条），插件只用投影行/header/首条用户消息 | `deriveFromEvents` 内折叠 `sessionTitle`（零额外读盘）；`confirmTitle` 与回收站标题优先用它 |
+| 0.43.1 (D15) | 元数据清理/恢复失败被逐个 `try/catch{}` 吞掉 → 「删除成功但列表还在」无法归因 | 统一 `noteMetaFailure` 收集 + 一行 warn；delete/restore 响应带 `warnings` |
+| 0.43.2 (P3) | 500 响应原样回泄露绝对路径；409 体带内部 `[resolve: …]` 诊断 | 500 → 只说 internal error（细节进日志）；OpsError 剥掉诊断尾（诊断进 warn） |
+| 0.44.0 (D6) | 写盘后缓存失效 → 下一次 GET 全量重读（137MB 会话 19.5s） | 新增 `src/derived-incremental.js`：写批次增量并入派生并替换缓存条目；20k 事件批次 1.3–2.6ms、写后 GET **零读盘**，与全量重建逐字段等价；不可等价输入 fail-closed 退回全量 |
+
+验收（2026-12-01 前最后一轮）：**737 tests / 732 pass / 4 skip / 1 todo / 0 fail**。
