@@ -9,6 +9,8 @@
  *   · 回收站：永久删除的二次确认、恢复会撤防永久删除、请求体与 toast
  *   · 选中行 → GET /text 拉全文：loading 文案、URL 契约、同 seq 缓存（零重复请求）、
  *     失败时回退 snippet 并显式标注「这不是全文」
+ *   · 0.46.0 写操作作废在途 /text（emitChanged 清缓存）：不得误报「读取失败」；
+ *     超时单独给超时文案；只有真失败才走 snippetOnly 警示
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -60,6 +62,56 @@ const pickRow = (h, seq) => {
 const searchCalls = h => h.fetchCalls.filter(c => c.url.startsWith('/api/message-ops/search'))
 const textCalls = h => h.fetchCalls.filter(c => c.url.startsWith('/api/message-ops/text'))
 const urlParams = url => new URL('http://x' + url).searchParams
+const detailNotes = h => h.findAll(n => n.props && n.props.className === 'mopsDetailNote')
+const actionButton = (h, className, re) =>
+  h.findAll(n => n.type === 'button' && n.props.className === className && re.test(h.textOf(n)))[0]
+
+/** 真执行一次回滚写操作：面板确认层 → POST /revert → emitChanged 清空全文缓存。 */
+async function revertWrite(h) {
+  h.click(actionButton(h, 'mopsAction primary', /回滚到此条/))
+  h.click(actionButton(h, 'mopsAction danger', /确认回滚/))
+  await h.settle()
+}
+
+/**
+ * /text 请求受测试控制（先挂起，由用例手动结算），并接受真实回滚 POST：
+ * 复现「防抖窗口内 / 请求在途时发生写操作，emitChanged 清空全文缓存」这条 P3-1 路径。
+ */
+function writeBackend(messages) {
+  const waiters = []
+  const posts = []
+  const fetch = async (url, init) => {
+    const s = String(url)
+    if (s.startsWith('/api/message-ops/messages')) {
+      return okRes({ session: { id: BARE, title: '面板会话' }, running: false, messages })
+    }
+    if (s.startsWith('/api/message-ops/text')) return new Promise((resolve, reject) => waiters.push({ url: s, resolve, reject }))
+    if (s === '/api/message-ops/revert') {
+      posts.push(JSON.parse(init.body))
+      return okRes({})
+    }
+    return okRes({})
+  }
+  return { fetch, waiters, posts }
+}
+
+/** /text 永远挂起，但保留 abort 语义（注入短读超时后由 fetchWithTimeout 中止）。 */
+function hangingTextBackend(messages) {
+  const fetch = (url, init) => {
+    const s = String(url)
+    if (s.startsWith('/api/message-ops/messages')) {
+      return Promise.resolve(okRes({ session: { id: BARE, title: '面板会话' }, running: false, messages }))
+    }
+    if (s.startsWith('/api/message-ops/text')) {
+      return new Promise((resolve, reject) => {
+        const signal = init && init.signal
+        if (signal) signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+      })
+    }
+    return Promise.resolve(okRes({}))
+  }
+  return { fetch }
+}
 
 function searchBackend(spec) {
   const state = { results: spec.results || [], status: 200 }
@@ -401,14 +453,136 @@ test('键盘导航：ArrowDown/Enter 与鼠标走同一条 pick + 全文取数�
   }
 })
 
-/**
- * P3 待定（不在本轮断言成「通过」）：
- * `src/client.js:164`（clearPanelTextCache 把在途全文请求 `resolve(null)`）+
- * `src/client.js:1379`（pick 把 null 一律当作「读取失败」）→ 在 150ms 防抖窗口内
- * 发生一次写操作（回滚/遮蔽成功后 emitChanged 会清空全文缓存）时，详情区会显示
- * `原文读取失败，这里只是前 160 字摘要，不是完整消息。`
- * 而实测此时 **一次 /text 请求都没发过**（约 1/150 窗口内确认即可复现）。
- * 期望：区分「被取消」与「请求失败」——取消不应写 snippetOnly 警示；
- * 修法涉及 loadPanelText 的取消语义（返回值三态 or AbortError），需产品/实现定夺。
- */
-test.todo('详情全文：写操作作废在途 /text 时不得误报「原文读取失败」（src/client.js:164 + :1379）')
+// ═══════════════════════════════════════════════════════════════════════════
+// 0.46.0（client-cov P3-1）：写操作作废在途 /text ≠ 读取失败
+// ═══════════════════════════════════════════════════════════════════════════
+// 改前：`clearPanelTextCache` 把防抖/in-flight 的全文请求一律 `resolve(null)`，
+// 而 pick 把 null 一律当作「读取失败」→ 在 150ms 防抖窗口内确认回滚/遮蔽后，
+// 详情区显示「原文读取失败…」，而实测 /text 一次都没发过（不是网络失败）。
+// 现在 loadPanelText 有四态：全文 / null（真失败）/ CANCELLED / TIMEOUT。
+// 取消（写操作作废缓存）保持「正在读取」并重取一次，不报失败；超时单独给
+// 超时文案；只有真失败才回退 snippet 并标注「这不是全文」（MED-5）。
+
+test('详情全文：防抖窗口内确认回滚（写操作）只作废缓存，不误报「原文读取失败」', async () => {
+  const timers = quarantineTimers()
+  const be = writeBackend([userRow(4, { snippet: '摘要四' })])
+  const changes = []
+  const h = mountClient(src, { fetch: be.fetch })
+  try {
+    h.g.window.addEventListener('dsh-message-ops:changed', () => changes.push(1))
+    h.mount(h.component(PANEL), {})
+    await h.settle()
+    openPanel(h)
+    await h.settle()
+    pickRow(h, 4)
+    assert.equal(h.textOf(detailText(h)), '正在读取全文…', '选中即 loading（不冒充摘要）')
+    assert.equal(textCalls(h).length, 0, '150ms 防抖窗口内按设计还没发 /text')
+
+    // 窗口内确认执行回滚 → 成功路径 emitChanged 清空全文缓存（原缺陷的触发点）
+    await revertWrite(h)
+    assert.deepEqual(be.posts, [{ sessionId: SID, seq: 4 }], '确认回滚真的发出了写请求')
+    assert.equal(changes.length, 1, '写操作确实广播了 CHANGED')
+    assert.equal(textCalls(h).length, 0, '取消发生时 /text 仍未发出（原缺陷的实测条件）')
+    assert.equal(detailNotes(h).length, 0, '取消不是失败：不得出现「原文读取失败」警示')
+    assert.equal(h.textOf(detailText(h)), '正在读取全文…', '取消后保持「正在读取」')
+
+    // 缓存已清 → 自动重取一次（拿到的是写后原文），而不是拿摘要冒充
+    await after(h, TEXT_DEBOUNCE_MS + 100)
+    assert.equal(textCalls(h).length, 1, '取消后重取 /text（不是失败，也不是零请求挂死）')
+    assert.equal(detailNotes(h).length, 0, '重取在途同样不得报失败')
+    be.waiters[0].resolve(okRes({ text: '写后全文' }))
+    await h.settle()
+    assert.equal(h.textOf(detailText(h)), '写后全文', '重取拿到写后全文')
+    assert.equal(detailNotes(h).length, 0)
+  } finally {
+    h.dispose()
+    timers.restore()
+  }
+})
+
+test('详情全文：/text 在途时确认回滚作废缓存 → 旧结果不落地，重取后显示写后全文', async () => {
+  const timers = quarantineTimers()
+  const be = writeBackend([userRow(4, { snippet: '摘要四' })])
+  const changes = []
+  const h = mountClient(src, { fetch: be.fetch })
+  try {
+    h.g.window.addEventListener('dsh-message-ops:changed', () => changes.push(1))
+    h.mount(h.component(PANEL), {})
+    await h.settle()
+    openPanel(h)
+    await h.settle()
+    pickRow(h, 4)
+    await after(h, TEXT_DEBOUNCE_MS + 100)
+    assert.equal(textCalls(h).length, 1, '/text 已在途（挂起）')
+    assert.equal(h.textOf(detailText(h)), '正在读取全文…')
+
+    await revertWrite(h)
+    assert.deepEqual(be.posts, [{ sessionId: SID, seq: 4 }], '在途期间真的完成了一次写操作')
+    assert.equal(changes.length, 1, '写操作确实广播了 CHANGED')
+    assert.equal(detailNotes(h).length, 0, '在途作废不是失败：不得出现「原文读取失败」警示')
+    assert.equal(h.textOf(detailText(h)), '正在读取全文…')
+    // 被作废的旧请求晚到的全文不许落地（可能是写操作前的旧数据，也不许回填缓存）
+    be.waiters[0].resolve(okRes({ text: '写前旧文' }))
+    await h.settle()
+    assert.equal(h.textOf(detailText(h)), '正在读取全文…', '被作废的旧结果必须丢弃')
+
+    await after(h, TEXT_DEBOUNCE_MS + 100)
+    assert.equal(textCalls(h).length, 2, '作废后在途重取一次 /text')
+    assert.equal(detailNotes(h).length, 0)
+    be.waiters[1].resolve(okRes({ text: '写后全文' }))
+    await h.settle()
+    assert.equal(h.textOf(detailText(h)), '写后全文')
+  } finally {
+    h.dispose()
+    timers.restore()
+  }
+})
+
+test('详情全文真失败（fetch reject）：仍回退 snippet 并标注「这不是全文」', async () => {
+  const timers = quarantineTimers()
+  const fetch = async url => {
+    if (String(url).startsWith('/api/message-ops/messages')) {
+      return okRes({ session: { id: BARE, title: '面板会话' }, running: false, messages: [userRow(4, { snippet: '摘要四' })] })
+    }
+    if (String(url).startsWith('/api/message-ops/text')) throw new Error('network down')
+    return okRes({})
+  }
+  const h = mountClient(src, { fetch })
+  try {
+    h.mount(h.component(PANEL), {})
+    await h.settle()
+    openPanel(h)
+    await h.settle()
+    pickRow(h, 4)
+    await after(h, TEXT_DEBOUNCE_MS + 100)
+    assert.equal(h.textOf(detailText(h)), '摘要四', '真失败时回退 snippet')
+    assert.equal(detailNotes(h).length, 1, '真失败必须显式标注')
+    assert.equal(h.textOf(detailNotes(h)[0]), '原文读取失败，这里只是前 160 字摘要，不是完整消息。')
+  } finally {
+    h.dispose()
+    timers.restore()
+  }
+})
+
+test('详情全文超时：注入短读超时 → 超时文案（不是「原文读取失败」）', async () => {
+  const timers = quarantineTimers()
+  const be = hangingTextBackend([userRow(4, { snippet: '摘要四' })])
+  const h = mountClient(src, { fetch: be.fetch })
+  try {
+    h.api.__test.setReadTimeoutForTests(50)
+    h.mount(h.component(PANEL), {})
+    await h.settle()
+    openPanel(h)
+    await h.settle()
+    pickRow(h, 4)
+    await after(h, TEXT_DEBOUNCE_MS + 150)
+    assert.equal(textCalls(h).length, 1, '/text 已发出并被超时中止')
+    assert.equal(h.textOf(detailText(h)), '摘要四', '超时同样只能回退 snippet')
+    assert.equal(detailNotes(h).length, 1, '超时必须有警示（不能伪造成全文）')
+    assert.equal(h.textOf(detailNotes(h)[0]), '读取全文超时，这里只是前 160 字摘要，不是完整消息。')
+    assert.doesNotMatch(h.text(), /原文读取失败/, '超时不是「读取失败」：不得误报同一句')
+  } finally {
+    h.dispose()
+    timers.restore()
+  }
+})

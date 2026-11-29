@@ -145,19 +145,35 @@
      * 带 sessionId，切会话天然隔离。**只缓存成功拿到的非空全文** —— 失败
      * 不缓存，否则一次网络抖动会把详情永久钉在 snippet 上（MED-5 红线：
      * snippet 不许冒充原文，失败时由调用方回退并保持「这不是全文」的语义）。
+     *
+     * 0.46.0（client-cov P3-1）：返回值除「全文 / null（真失败）」外，多了两个
+     * **非失败终态哨兵**：被 `clearPanelTextCache()` 作废（写操作后原文可能已变）
+     * 与读请求超时。旧实现把作废也收成 `null`，于是「一次请求都没发」的详情区
+     * 会误报「原文读取失败」。用哨兵而不是 `AbortError` 的原因：超时本身就是
+     * `AbortError`，取消若也用同一个错误名就无法再区分（超时文案必须保留）。
      */
     const PANEL_TEXT_DEBOUNCE_MS = 150
+    const PANEL_TEXT_CANCELLED = Object.freeze({ cancelled: true })
+    const PANEL_TEXT_TIMEOUT = Object.freeze({ timeout: true })
     var __panelTextCache = new Map()
+    /** key → 单飞项（含 promise 与结算函数）；防抖窗口内也登记，取消时按此结算。 */
     var __panelTextInflight = new Map()
+    /** 最近一次尚未发出请求的防抖项；被更新的一次选择取代时以 null 收尾。 */
     var __panelTextPending = null
+    /** 从单飞表摘掉自己（可能已被 clear 清空，或被同 key 的新请求取代）。 */
+    const dropPanelTextEntry = (key, entry) => {
+      if (__panelTextInflight.get(key) === entry) __panelTextInflight.delete(key)
+    }
     const clearPanelTextCache = () => {
       __panelTextCache.clear()
+      const dropped = Array.from(__panelTextInflight.values())
       __panelTextInflight.clear()
       if (__panelTextPending) {
         clearTimeout(__panelTextPending.timer)
-        __panelTextPending.resolve(null)
         __panelTextPending = null
       }
+      // 写操作作废在途请求：结算为「已取消」而不是 null（null 在调用点代表真失败）。
+      for (const entry of dropped) entry.cancel()
     }
     var loadPanelText = (sessionId, seq) => {
       const sid = String(sessionId == null ? '' : sessionId)
@@ -166,38 +182,57 @@
       const hit = __panelTextCache.get(key)
       if (hit != null) return Promise.resolve(hit)
       const inflight = __panelTextInflight.get(key)
-      if (inflight) return inflight
+      if (inflight) return inflight.promise
       // 尾随防抖：被更新的一次选择取代时，上一次的 promise 以 null 收尾
-      // （调用方本来就按 detailReq 竞态序号丢弃过期结果）。
+      // （调用方本来就按 detailReq 竞态序号丢弃过期结果；这不算「取消」，否则
+      //  每次划动都会触发一次重取）。同时撤回单飞登记，失败态不许占坑。
       if (__panelTextPending) {
-        clearTimeout(__panelTextPending.timer)
-        __panelTextPending.resolve(null)
+        const prev = __panelTextPending
         __panelTextPending = null
+        clearTimeout(prev.timer)
+        prev.discard()
       }
-      return new Promise(resolve => {
-        const timer = setTimeout(() => {
-          __panelTextPending = null
-          const url = '/api/message-ops/text?sessionId=' + encodeURIComponent(sid) + '&seq=' + encodeURIComponent(seq)
-          const started = fetchWithTimeout(url, undefined, __readTimeoutMs)
-            .then(readOpsJson)
-            .then(r => {
-              if (!r.ok) throw opsError(r.status, r.data)
-              const full = typeof r.data.text === 'string' && r.data.text !== '' ? r.data.text : null
-              if (full != null) __panelTextCache.set(key, full)
-              return full
-            })
-            .catch(() => null)
-          __panelTextInflight.set(
-            key,
-            started.then(text => {
-              __panelTextInflight.delete(key)
-              return text
-            }),
-          )
-          started.then(resolve)
-        }, PANEL_TEXT_DEBOUNCE_MS)
-        __panelTextPending = { key, timer, resolve }
-      })
+      let settle = null
+      const entry = {
+        settled: false,
+        promise: new Promise(resolve => {
+          settle = resolve
+        }),
+        settle(outcome) {
+          if (this.settled) return
+          this.settled = true
+          dropPanelTextEntry(key, this)
+          settle(outcome)
+        },
+        discard() {
+          this.settle(null)
+        },
+        cancel() {
+          this.settle(PANEL_TEXT_CANCELLED)
+        },
+      }
+      __panelTextInflight.set(key, entry)
+      const timer = setTimeout(() => {
+        __panelTextPending = null
+        const url = '/api/message-ops/text?sessionId=' + encodeURIComponent(sid) + '&seq=' + encodeURIComponent(seq)
+        fetchWithTimeout(url, undefined, __readTimeoutMs)
+          .then(readOpsJson)
+          .then(r => {
+            if (!r.ok) throw opsError(r.status, r.data)
+            const full = typeof r.data.text === 'string' && r.data.text !== '' ? r.data.text : null
+            // 已被作废的请求晚到也不许回填缓存：那份全文可能是写操作前的旧数据。
+            if (full != null && !entry.settled) __panelTextCache.set(key, full)
+            return full
+          })
+          .catch(reason => {
+            // 只有超时是 AbortError；取消走哨兵，不落在这条分支。
+            if (reason && (reason.name === 'AbortError' || reason.code === 'ABORT_ERR')) return PANEL_TEXT_TIMEOUT
+            return null
+          })
+          .then(outcome => entry.settle(outcome))
+      }, PANEL_TEXT_DEBOUNCE_MS)
+      __panelTextPending = { timer, discard: () => entry.discard() }
+      return entry.promise
     }
     const emitChanged = () => {
       // 数据变了：连同本地缓存一起作废（否则 8s TTL 会让 openSession 后的

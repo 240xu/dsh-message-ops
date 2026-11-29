@@ -553,13 +553,30 @@
           // 0.25.0（手感）：全文取数交给 loadPanelText —— 命中缓存零请求、
           // 快速划过列表只发停下来的那一条、同 seq 在途共享。竞态仍由
           // detailReq 把关（过期结果一律丢弃）。
-          loadPanelText(sid, m.seq).then(full => {
-            if (req !== detailReq.current) return
-            // 失败（null）→ 只有截断的 snippet，不许冒充原文（MED-5）。
-            // 0.32.2：失败必须显式标注，否则用户以为这 160 字就是全部。
-            setDetail(full ?? (m.snippet || ''))
-            setDetailState(full == null ? 'snippet' : 'ready')
-          })
+          // 0.46.0（P3-1）：结果有四态 —— 全文 / null（真失败）/ 已取消 / 超时。
+          // 取消是写操作作废了缓存（不是网络失败）：保持「正在读取」并重取一次
+          //（缓存已清，重取拿到的就是写后原文）；只有真失败才回退 snippet 并注明。
+          const showDetail = attempt => {
+            loadPanelText(sid, m.seq).then(full => {
+              if (req !== detailReq.current) return
+              if (full === PANEL_TEXT_CANCELLED) {
+                // 再被作废也不报「读取失败」：宁可等下一次选中，也不拿摘要冒充原文。
+                setDetailState('loading')
+                if (attempt === 0) showDetail(1)
+                return
+              }
+              if (full === PANEL_TEXT_TIMEOUT) {
+                setDetail(m.snippet || '')
+                setDetailState('timeout')
+                return
+              }
+              // 失败（null）→ 只有截断的 snippet，不许冒充原文（MED-5）。
+              // 0.32.2：失败必须显式标注，否则用户以为这 160 字就是全部。
+              setDetail(full ?? (m.snippet || ''))
+              setDetailState(full == null ? 'snippet' : 'ready')
+            })
+          }
+          showDetail(0)
         },
         [busy, sid],
       )
@@ -584,8 +601,12 @@
               // 路径留下的 snippet（160 字），直接写进去会静默截断用户原文。
               let text = ''
               if (pickedRole === 'user') {
-                const full = await loadPanelText(actionSid, picked.seq).catch(() => null)
-                if (full == null || String(full).trim() === '') throw new Error(t('panel.textFail'))
+                let full = await loadPanelText(actionSid, picked.seq)
+                // 0.46.0（P3-1）：取消说明缓存刚被写操作清空，重取一次拿写后原文；
+                // 仍取不到就明确失败 —— 宁可取消分叉，也绝不拿摘要当原文。
+                if (full === PANEL_TEXT_CANCELLED) full = await loadPanelText(actionSid, picked.seq)
+                if (full === PANEL_TEXT_TIMEOUT) throw new Error(t('panel.textFail') + t('panel.timeout'))
+                if (full === PANEL_TEXT_CANCELLED || full == null || String(full).trim() === '') throw new Error(t('panel.textFail'))
                 text = full
               }
               const created = await forkFromUserMessage(actionSid, picked.seq, text, picked.turnStartSeq)
@@ -1123,7 +1144,9 @@
                         ),
                         detailState === 'snippet'
                           ? React.createElement('div', { className: 'mopsDetailNote' }, t('panel.snippetOnly'))
-                          : null,
+                          : detailState === 'timeout'
+                            ? React.createElement('div', { className: 'mopsDetailNote' }, t('panel.detailTimeout'))
+                            : null,
                         React.createElement(
                           'div',
                           { className: 'mopsActions' },

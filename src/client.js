@@ -158,19 +158,35 @@ window.__ModuleLoader__.load({
      * 带 sessionId，切会话天然隔离。**只缓存成功拿到的非空全文** —— 失败
      * 不缓存，否则一次网络抖动会把详情永久钉在 snippet 上（MED-5 红线：
      * snippet 不许冒充原文，失败时由调用方回退并保持「这不是全文」的语义）。
+     *
+     * 0.46.0（client-cov P3-1）：返回值除「全文 / null（真失败）」外，多了两个
+     * **非失败终态哨兵**：被 `clearPanelTextCache()` 作废（写操作后原文可能已变）
+     * 与读请求超时。旧实现把作废也收成 `null`，于是「一次请求都没发」的详情区
+     * 会误报「原文读取失败」。用哨兵而不是 `AbortError` 的原因：超时本身就是
+     * `AbortError`，取消若也用同一个错误名就无法再区分（超时文案必须保留）。
      */
     const PANEL_TEXT_DEBOUNCE_MS = 150
+    const PANEL_TEXT_CANCELLED = Object.freeze({ cancelled: true })
+    const PANEL_TEXT_TIMEOUT = Object.freeze({ timeout: true })
     var __panelTextCache = new Map()
+    /** key → 单飞项（含 promise 与结算函数）；防抖窗口内也登记，取消时按此结算。 */
     var __panelTextInflight = new Map()
+    /** 最近一次尚未发出请求的防抖项；被更新的一次选择取代时以 null 收尾。 */
     var __panelTextPending = null
+    /** 从单飞表摘掉自己（可能已被 clear 清空，或被同 key 的新请求取代）。 */
+    const dropPanelTextEntry = (key, entry) => {
+      if (__panelTextInflight.get(key) === entry) __panelTextInflight.delete(key)
+    }
     const clearPanelTextCache = () => {
       __panelTextCache.clear()
+      const dropped = Array.from(__panelTextInflight.values())
       __panelTextInflight.clear()
       if (__panelTextPending) {
         clearTimeout(__panelTextPending.timer)
-        __panelTextPending.resolve(null)
         __panelTextPending = null
       }
+      // 写操作作废在途请求：结算为「已取消」而不是 null（null 在调用点代表真失败）。
+      for (const entry of dropped) entry.cancel()
     }
     var loadPanelText = (sessionId, seq) => {
       const sid = String(sessionId == null ? '' : sessionId)
@@ -179,38 +195,57 @@ window.__ModuleLoader__.load({
       const hit = __panelTextCache.get(key)
       if (hit != null) return Promise.resolve(hit)
       const inflight = __panelTextInflight.get(key)
-      if (inflight) return inflight
+      if (inflight) return inflight.promise
       // 尾随防抖：被更新的一次选择取代时，上一次的 promise 以 null 收尾
-      // （调用方本来就按 detailReq 竞态序号丢弃过期结果）。
+      // （调用方本来就按 detailReq 竞态序号丢弃过期结果；这不算「取消」，否则
+      //  每次划动都会触发一次重取）。同时撤回单飞登记，失败态不许占坑。
       if (__panelTextPending) {
-        clearTimeout(__panelTextPending.timer)
-        __panelTextPending.resolve(null)
+        const prev = __panelTextPending
         __panelTextPending = null
+        clearTimeout(prev.timer)
+        prev.discard()
       }
-      return new Promise(resolve => {
-        const timer = setTimeout(() => {
-          __panelTextPending = null
-          const url = '/api/message-ops/text?sessionId=' + encodeURIComponent(sid) + '&seq=' + encodeURIComponent(seq)
-          const started = fetchWithTimeout(url, undefined, __readTimeoutMs)
-            .then(readOpsJson)
-            .then(r => {
-              if (!r.ok) throw opsError(r.status, r.data)
-              const full = typeof r.data.text === 'string' && r.data.text !== '' ? r.data.text : null
-              if (full != null) __panelTextCache.set(key, full)
-              return full
-            })
-            .catch(() => null)
-          __panelTextInflight.set(
-            key,
-            started.then(text => {
-              __panelTextInflight.delete(key)
-              return text
-            }),
-          )
-          started.then(resolve)
-        }, PANEL_TEXT_DEBOUNCE_MS)
-        __panelTextPending = { key, timer, resolve }
-      })
+      let settle = null
+      const entry = {
+        settled: false,
+        promise: new Promise(resolve => {
+          settle = resolve
+        }),
+        settle(outcome) {
+          if (this.settled) return
+          this.settled = true
+          dropPanelTextEntry(key, this)
+          settle(outcome)
+        },
+        discard() {
+          this.settle(null)
+        },
+        cancel() {
+          this.settle(PANEL_TEXT_CANCELLED)
+        },
+      }
+      __panelTextInflight.set(key, entry)
+      const timer = setTimeout(() => {
+        __panelTextPending = null
+        const url = '/api/message-ops/text?sessionId=' + encodeURIComponent(sid) + '&seq=' + encodeURIComponent(seq)
+        fetchWithTimeout(url, undefined, __readTimeoutMs)
+          .then(readOpsJson)
+          .then(r => {
+            if (!r.ok) throw opsError(r.status, r.data)
+            const full = typeof r.data.text === 'string' && r.data.text !== '' ? r.data.text : null
+            // 已被作废的请求晚到也不许回填缓存：那份全文可能是写操作前的旧数据。
+            if (full != null && !entry.settled) __panelTextCache.set(key, full)
+            return full
+          })
+          .catch(reason => {
+            // 只有超时是 AbortError；取消走哨兵，不落在这条分支。
+            if (reason && (reason.name === 'AbortError' || reason.code === 'ABORT_ERR')) return PANEL_TEXT_TIMEOUT
+            return null
+          })
+          .then(outcome => entry.settle(outcome))
+      }, PANEL_TEXT_DEBOUNCE_MS)
+      __panelTextPending = { timer, discard: () => entry.discard() }
+      return entry.promise
     }
     const emitChanged = () => {
       // 数据变了：连同本地缓存一起作废（否则 8s TTL 会让 openSession 后的
@@ -365,6 +400,7 @@ window.__ModuleLoader__.load({
       'panel.branchDone': '已分叉：新会话 {id}',
       'panel.textFail': '读取原文失败，无法分叉（不会用摘要代替）。',
       'panel.snippetOnly': '原文读取失败，这里只是前 160 字摘要，不是完整消息。',
+      'panel.detailTimeout': '读取全文超时，这里只是前 160 字摘要，不是完整消息。',
       'panel.branchUserOnly': '分叉只对用户消息可用（AI 消息没有可回填的原文）',
       // 0.17.0（冲突 R2）：行为是「复制原文到输入框」，不修改原消息。
       // 旧文案「编辑并重发」暗示会改原消息，实测会误导（发出后是新增一条，
@@ -494,6 +530,7 @@ window.__ModuleLoader__.load({
       'panel.branchDone': 'Forked: {id}',
       'panel.textFail': 'Could not read the original text; branch cancelled (a snippet is never used).',
       'panel.snippetOnly': 'The full text could not be loaded; this is only the first 160 characters.',
+      'panel.detailTimeout': 'Timed out loading the full text; this is only the first 160 characters.',
       'panel.branchUserOnly': 'Fork works on user messages only (assistant messages have no text to hand back)',
       'panel.openNew': 'Open new session',
       'panel.revertDone': 'Revert applied',
@@ -1387,13 +1424,30 @@ window.__ModuleLoader__.load({
           // 0.25.0（手感）：全文取数交给 loadPanelText —— 命中缓存零请求、
           // 快速划过列表只发停下来的那一条、同 seq 在途共享。竞态仍由
           // detailReq 把关（过期结果一律丢弃）。
-          loadPanelText(sid, m.seq).then(full => {
-            if (req !== detailReq.current) return
-            // 失败（null）→ 只有截断的 snippet，不许冒充原文（MED-5）。
-            // 0.32.2：失败必须显式标注，否则用户以为这 160 字就是全部。
-            setDetail(full ?? (m.snippet || ''))
-            setDetailState(full == null ? 'snippet' : 'ready')
-          })
+          // 0.46.0（P3-1）：结果有四态 —— 全文 / null（真失败）/ 已取消 / 超时。
+          // 取消是写操作作废了缓存（不是网络失败）：保持「正在读取」并重取一次
+          //（缓存已清，重取拿到的就是写后原文）；只有真失败才回退 snippet 并注明。
+          const showDetail = attempt => {
+            loadPanelText(sid, m.seq).then(full => {
+              if (req !== detailReq.current) return
+              if (full === PANEL_TEXT_CANCELLED) {
+                // 再被作废也不报「读取失败」：宁可等下一次选中，也不拿摘要冒充原文。
+                setDetailState('loading')
+                if (attempt === 0) showDetail(1)
+                return
+              }
+              if (full === PANEL_TEXT_TIMEOUT) {
+                setDetail(m.snippet || '')
+                setDetailState('timeout')
+                return
+              }
+              // 失败（null）→ 只有截断的 snippet，不许冒充原文（MED-5）。
+              // 0.32.2：失败必须显式标注，否则用户以为这 160 字就是全部。
+              setDetail(full ?? (m.snippet || ''))
+              setDetailState(full == null ? 'snippet' : 'ready')
+            })
+          }
+          showDetail(0)
         },
         [busy, sid],
       )
@@ -1418,8 +1472,12 @@ window.__ModuleLoader__.load({
               // 路径留下的 snippet（160 字），直接写进去会静默截断用户原文。
               let text = ''
               if (pickedRole === 'user') {
-                const full = await loadPanelText(actionSid, picked.seq).catch(() => null)
-                if (full == null || String(full).trim() === '') throw new Error(t('panel.textFail'))
+                let full = await loadPanelText(actionSid, picked.seq)
+                // 0.46.0（P3-1）：取消说明缓存刚被写操作清空，重取一次拿写后原文；
+                // 仍取不到就明确失败 —— 宁可取消分叉，也绝不拿摘要当原文。
+                if (full === PANEL_TEXT_CANCELLED) full = await loadPanelText(actionSid, picked.seq)
+                if (full === PANEL_TEXT_TIMEOUT) throw new Error(t('panel.textFail') + t('panel.timeout'))
+                if (full === PANEL_TEXT_CANCELLED || full == null || String(full).trim() === '') throw new Error(t('panel.textFail'))
                 text = full
               }
               const created = await forkFromUserMessage(actionSid, picked.seq, text, picked.turnStartSeq)
@@ -1957,7 +2015,9 @@ window.__ModuleLoader__.load({
                         ),
                         detailState === 'snippet'
                           ? React.createElement('div', { className: 'mopsDetailNote' }, t('panel.snippetOnly'))
-                          : null,
+                          : detailState === 'timeout'
+                            ? React.createElement('div', { className: 'mopsDetailNote' }, t('panel.detailTimeout'))
+                            : null,
                         React.createElement(
                           'div',
                           { className: 'mopsActions' },
