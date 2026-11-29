@@ -53,6 +53,40 @@ window.__ModuleLoader__.load({
     const HOST_CLS = {
       actions: 'xzv4MW_actions', // MessageIconActions.module.css（官方用户消息动作行）
       userRow: 'Sixlwa_userRow', // MessageItem.module.css（用户消息容器）
+      /**
+       * 动作行的 **hash-agnostic 形状**（兜底用，不是新的 hash 快照）。
+       *
+       * CSS module 产出的类名恒为 `<6 位 base36>_actions`：`xzv4MW_actions` /
+       * `1KfHza_actions`(0.2.2-rc.5) / `8leB5q_actions` / `XvH8Ua_actions` 都是这个形状。
+       * 宿主换版本后 `actions` 失配时，靠形状在本条消息块内兜底；
+       * 否则只能退回 `mopsUserActionsRow` —— 按钮挂得上，但不跟随官方 hover 显隐。
+       *
+       * 放这里而不是各调用点：与 `actions`/`userRow` 同属「对宿主类名的知识」，
+       * 必须单点；且 test/audit-lv2 的源码抽取器会连同 HOST_CLS 一起注入被测函数，
+       * 放在别处会 ReferenceError。
+       */
+      actionsShape: /^[A-Za-z0-9]{6}_actions$/,
+    }
+    /**
+     * 元素是否**形状上**是宿主动作行（见 `HOST_CLS.actionsShape`）。
+     * 只按整段 class token 比对，`_group_actions` / `n_file_actions` 这类
+     * **包含** `_actions` 子串的类名不会误命中（前缀不是 6 位 base36）。
+     */
+    const isHostActionsRow = el => {
+      if (!el || el.nodeType !== 1) return false
+      const cls = el.getAttribute('class') || ''
+      return cls.split(/\s+/).some(c => HOST_CLS.actionsShape.test(c))
+    }
+    /**
+     * `root` 内全部候选动作行：`HOST_CLS.actions` 命中项**排在前**（保持精确优先），
+     * 其后才是形状匹配的兜底项。
+     */
+    const actionsRowsIn = root => {
+      const out = Array.from(root.querySelectorAll('[class*="' + HOST_CLS.actions + '"]'))
+      for (const el of root.querySelectorAll('[class*="_actions"]')) {
+        if (out.indexOf(el) === -1 && isHostActionsRow(el)) out.push(el)
+      }
+      return out
     }
     // 0.5.2（P2）：回滚/恢复成功后广播 → RevertDock 重拉标记（否则 dock 只在切会话时刷新）
     const CHANGED_EVENT = 'dsh-message-ops:changed'
@@ -3539,7 +3573,7 @@ window.__ModuleLoader__.load({
             out.push(el)
           }
         }
-        const rows = Array.from(document.querySelectorAll('[class*="' + HOST_CLS.actions + '"]'))
+        const rows = actionsRowsIn(document)
         for (const r of rows) {
           const block =
             r.closest('[data-chat-flow-kind="user"]') ||
@@ -3764,6 +3798,21 @@ window.__ModuleLoader__.load({
       var ensureActionsHost = block => {
         // ① 宿主动作行（可见性跟随 hover 显隐，首选）
         let host = block.querySelector('[class*="' + HOST_CLS.actions + '"]')
+        // ①b hash 漂移兜底：宿主换版本后 `HOST_CLS.actions` 会 0 命中（实测 0.2.2-rc.5
+        //    的动作行是 `1KfHza_actions`）。不兜底就只能退回 ② 的自建行 ——
+        //    按钮还在，但不跟随官方 hover 显隐，行高与 28px 约束也和官方行脱节。
+        //    形状正则来自 `HOST_CLS.actionsShape`（单点，且随 HOST_CLS 一起被
+        //    test/audit-lv2 的抽取器注入，引用本函数外的其它常量会 ReferenceError）。
+        if (!host && typeof block.querySelectorAll === 'function') {
+          const shape = HOST_CLS.actionsShape
+          for (const el of block.querySelectorAll('[class*="_actions"]')) {
+            const cls = (el.getAttribute && el.getAttribute('class')) || ''
+            if (shape && cls.split(/\s+/).some(c => shape.test(c))) {
+              host = el
+              break
+            }
+          }
+        }
         if (host) return { host: host, created: false }
         // ② **我们上一轮建的兜底行**：必须一起查，否则第二个工厂查不到就再建一行
         //    （原实现正是这样：`ensureBtn` 建了一行、`ensureEditBtn` 又建一行 →

@@ -366,6 +366,55 @@ test('§3.2 ensureActionsHost 真执行：命中宿主动作行就复用，查�
 })
 
 // ═══════════════════════════════════════════════════════════════════════════
+// §3.2b · hash 漂移：`HOST_CLS.actions` 失配时按**形状**复用宿主动作行
+// ═══════════════════════════════════════════════════════════════════════════
+test('§3.2b ensureActionsHost：HOST_CLS.actions 失配时按形状复用宿主动作行，不退回自建行', () => {
+  const src = client
+  const fn = blockAt(src, 'var ensureActionsHost = ')
+  assert.ok(fn, '找不到 ensureActionsHost')
+  const hostCls = blockAt(src, 'const HOST_CLS = ')
+  const HOST_CLS = new Function(hostCls + '; return HOST_CLS')()
+  // 形状必须能覆盖当前快照里的 hash，否则兜底形同虚设
+  assert.ok(HOST_CLS.actionsShape.test(HOST_CLS.actions), '形状正则必须能匹配 HOST_CLS.actions')
+
+  const created = []
+  const document = {
+    createElement: tag => {
+      const el = { tagName: String(tag).toUpperCase(), className: '', children: [], querySelector: () => null }
+      created.push(el)
+      return el
+    },
+  }
+  const makeBlock = rows => ({
+    appended: [],
+    querySelector: () => null, // ← 精确 hash 0 命中
+    querySelectorAll: () => rows,
+    appendChild(el) {
+      this.appended.push(el)
+      return el
+    },
+  })
+  const impl = new Function('document', 'HOST_CLS', fn + '; return ensureActionsHost')(document, HOST_CLS)
+
+  // ① 宿主换过版本：动作行类名形如 `mW1xQ2_actions`，与 HOST_CLS.actions 不同
+  const driftedRow = { nodeType: 1, getAttribute: () => 'msgRow_7c1 mW1xQ2_actions', children: [] }
+  const b1 = makeBlock([driftedRow])
+  const r1 = impl(b1)
+  assert.equal(r1.host, driftedRow, 'hash 漂移时必须复用形状匹配到的宿主动作行')
+  assert.equal(r1.created, false, '形状命中时不得自建 mopsUserActionsRow')
+  assert.equal(b1.appended.length, 0, '形状命中时不得往消息块里塞节点')
+  assert.equal(created.length, 0, '形状命中时不得创建任何元素')
+
+  // ② 反向：`menu_group_actions` 这类带下划线前缀的类名不是动作行形状 → 仍走自建行
+  const decoy = { nodeType: 1, getAttribute: () => 'menu_group_actions', children: [] }
+  const b2 = makeBlock([decoy])
+  const r2 = impl(b2)
+  assert.equal(r2.created, true, '非形状类名不得被当成宿主动作行')
+  assert.equal(r2.host.className, 'mopsUserActionsRow')
+  assert.equal(created.length, 1, '退回自建行时只建一个元素')
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
 // §3.1 · 真执行：`MO_SEL` 是**用常量拼出来的**，且拼出来的选择器真的覆盖动作行
 // ═══════════════════════════════════════════════════════════════════════════
 test('§3.1 MO_SEL 真执行：由 HOST_CLS.actions 拼接而成，且仍覆盖宿主 chat 行/动作行/回合页脚', () => {
