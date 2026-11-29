@@ -225,3 +225,33 @@ test('标题兜底只读前缀：大日志不得全量解压（0.39.2）', () =>
   assert.equal(firstUser && firstUser.snippet, '首条用户消息就是标题', '首条用户消息在头几帧内必须可取到')
   fs.rmSync(home, { recursive: true, force: true })
 })
+
+test('元数据清理失败不再静默：删除/恢复响应带 warnings（srv-audit D15）', async (t) => {
+  // 旧实现每个 table.delete/put 各自 try/catch{}：删除会返回 ok:true 但投影行仍在，
+  // 用户看到「删了但列表还在」却无法归因。
+  const { ctx, dir } = setup(t)
+  // 让投影表删除必失败
+  const failingTable = {
+    get: () => ({ title: 'x' }),
+    delete: async () => {
+      throw new Error('domain closed')
+    },
+    put: async () => {
+      throw new Error('domain closed')
+    },
+  }
+  const failingCtx = {
+    get: name => (name === 'storageDomain' ? { get: () => ({ table: () => failingTable }) } : undefined),
+  }
+  const out = await deleteSessionToTrash(failingCtx, SID, SID)
+  assert.equal(out.ok, true, '会话文件已搬走 → 整体仍算成功')
+  assert.ok(Array.isArray(out.warnings) && out.warnings.length > 0, '必须回报元数据失败: ' + JSON.stringify(out.warnings))
+  assert.match(String(out.warnings[0]), /projection row/)
+  // 恢复同一会话：同样回报（投影行写不回去）
+  const entries = await listTrash(ctx)
+  const hit = entries.find(e => e.sessionId === SID)
+  const restored = await restoreTrash(failingCtx, hit.trashId)
+  assert.equal(restored.ok, true)
+  assert.ok(Array.isArray(restored.warnings) && restored.warnings.length > 0, '恢复也要回报: ' + JSON.stringify(restored.warnings))
+  void dir
+})

@@ -231,7 +231,25 @@ function readMetadata(ctx, sessionId) {
   }
 }
 
-async function stripMetadata(ctx, sessionId, meta) {
+/**
+ * 收集「元数据清理/恢复」失败的告警（0.43.1，srv-audit D15）。
+ *
+ * 旧实现每个 `table.delete/put`、`global.set` 各自 `try/catch{}` —— 失败被吞掉，
+ * 调用方仍看到 `ok:true`，于是「删除成功」但投影行还在、或「恢复成功」但工作区
+ * 成员丢了。这里把失败收进 `warnings` 数组并打一行 warn（诊断可见、语义不阻断：
+ * 会话文件本身已正确搬移/恢复，元数据可下次打开时由宿主重建）。
+ * @param {string[]} warnings 收集数组（会被就地 push）
+ * @param {string} what 失败的元数据项名称
+ * @param {unknown} error 原始错误
+ * @returns {void}
+ */
+function noteMetaFailure(warnings, what, error) {
+  const message = String((error && error.message) || error).slice(0, 200)
+  warnings.push(`${what}: ${message}`)
+  console.warn('[message-ops] metadata update failed (session files were moved/restored):', what, message)
+}
+
+async function stripMetadata(ctx, sessionId, meta, warnings = []) {
   const variants = sessionIdVariants(sessionId)
   const table = projectionTable(ctx)
   if (table && typeof table.delete === 'function') {
@@ -240,8 +258,9 @@ async function stripMetadata(ctx, sessionId, meta) {
     for (const key of keys) {
       try {
         if (typeof table.get !== 'function' || table.get(key) !== undefined) await table.delete(key)
-      } catch {
-        /* domain closed: the manifest still has the row */
+      } catch (error) {
+        // 投影行删除失败：删除后宿主列表可能仍显示该会话（文件已搬走）
+        noteMetaFailure(warnings, 'projection row', error)
       }
     }
   }
@@ -268,13 +287,13 @@ async function stripMetadata(ctx, sessionId, meta) {
         if (Array.isArray(next.pinnedSessionIds)) next.pinnedSessionIds = next.pinnedSessionIds.filter(x => !variants.includes(x))
         await ws.global.set(next)
       }
-    } catch {
-      /* no global slot */
+    } catch (error) {
+      noteMetaFailure(warnings, 'workspace global state', error)
     }
   }
 }
 
-async function stripProjection(ctx, sessionId, meta) {
+async function stripProjection(ctx, sessionId, meta, warnings = []) {
   const variants = sessionIdVariants(sessionId)
   const table = projectionTable(ctx)
   if (!table || typeof table.delete !== 'function') return
@@ -297,13 +316,13 @@ async function restoreProjection(ctx, sessionId, meta) {
     if (!item || typeof item.key !== 'string' || !allowed.has(item.key)) continue
     try {
       await table.put(item.key, item.row)
-    } catch {
-      /* domain closed */
+    } catch (error) {
+      noteMetaFailure(warnings, 'projection row', error)
     }
   }
 }
 
-async function restoreMetadata(ctx, sessionId, meta) {
+async function restoreMetadata(ctx, sessionId, meta, warnings = []) {
   const table = projectionTable(ctx)
   if (table && typeof table.put === 'function') {
     // 0.33.7（sec L5）：manifest 是磁盘上的不可信输入，只接受本会话自己的投影键，
@@ -313,8 +332,8 @@ async function restoreMetadata(ctx, sessionId, meta) {
       if (!item || typeof item.key !== 'string' || !allowedKeys.has(item.key)) continue
       try {
         await table.put(item.key, item.row)
-      } catch {
-        /* domain closed */
+      } catch (error) {
+        noteMetaFailure(warnings, 'projection row', error)
       }
     }
   }
@@ -337,8 +356,8 @@ async function restoreMetadata(ctx, sessionId, meta) {
           await workspaces.put(wid, { ...rec, sessionIds: rec.sessionIds.concat([sessionId]) })
         }
       }
-    } catch {
-      /* unit absent */
+    } catch (error) {
+      noteMetaFailure(warnings, 'workspace membership', error)
     }
   }
   if (ws && ws.global) {
@@ -354,8 +373,8 @@ async function restoreMetadata(ctx, sessionId, meta) {
         }
         await ws.global.set(next)
       }
-    } catch {
-      /* no global slot */
+    } catch (error) {
+      noteMetaFailure(warnings, 'workspace global state', error)
     }
   }
 }
@@ -597,6 +616,8 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
 
   const source = dirs[0].dir
   const target = path.join(root, dataRel)
+  // 0.43.1（D15）：元数据清理失败的告警（投影行/工作区成员），随响应回给调用方
+  const warnings = []
   // 0.33.11：宿主有 workspaceRegistry 时用官方 archive 做「可见性墓碑」：
   // 侧栏隐藏 + 当前视图关闭 + 刷新不反弹；不再直接写 workspace.json / global。
   const registry = workspaceRegistry(ctx)
@@ -640,6 +661,7 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
       workspaceIds: meta.workspaceIds,
       archived: true,
       pinned: meta.pinned,
+      ...(warnings.length ? { warnings } : {}),
     }
   }
   let moved = false
@@ -650,11 +672,11 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
     if (registry) {
       // archive 模式下不要动 workspace membership / global（unarchive 才是一等恢复）；
       // 只清投影行，避免陈旧标题残留。
-      await stripProjection(ctx, sessionId, meta)
+      await stripProjection(ctx, sessionId, meta, warnings)
       manifest.mode = 'archive'
       manifest.archivedVariant = archivedVariant
     } else {
-      await stripMetadata(ctx, sessionId, meta)
+      await stripMetadata(ctx, sessionId, meta, warnings)
       manifest.mode = 'legacy'
     }
     manifest.state = 'trashed'
@@ -700,6 +722,9 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
     workspaceIds: meta.workspaceIds,
     archived: meta.archived,
     pinned: meta.pinned,
+    // 0.43.1（D15）：会话文件已搬走，但若投影行/工作区成员没清理成功，把原因
+    // 明确回给调用方（旧实现全吞，UI 上「删了但列表还在」无法归因）。
+    ...(warnings.length ? { warnings } : {}),
   }
 }
 
@@ -870,12 +895,13 @@ async function restoreTrashUnderLock(ctx, trashId, peek) {
   }
   if (!sourceStat.isDirectory()) throw new OpsError('trash payload is not a directory', 500)
 
+  const warnings = []
   try {
     moveDir(source, target)
     if (!fs.existsSync(target)) throw new OpsError('restore move failed', 500)
     if (manifest.mode === 'archive') {
       // archive 模式：membership 未被剥掉，只需恢复投影行 + 取消归档（+ pin）。
-      await restoreProjection(ctx, manifest.sessionId, manifest)
+      await restoreProjection(ctx, manifest.sessionId, manifest, warnings)
       if (registry) {
         await unarchiveByVariant(registry, manifest.sessionId)
         if (manifest.pinned) {
@@ -887,7 +913,7 @@ async function restoreTrashUnderLock(ctx, trashId, peek) {
         }
       }
     } else {
-      await restoreMetadata(ctx, manifest.sessionId, manifest)
+      await restoreMetadata(ctx, manifest.sessionId, manifest, warnings)
     }
   } catch (err) {
     try {
@@ -903,7 +929,13 @@ async function restoreTrashUnderLock(ctx, trashId, peek) {
   } catch {
     /* manifest cleanup is best effort */
   }
-  return { ok: true, trashId, sessionId: manifest.sessionId, title: manifest.title || null }
+  return {
+    ok: true,
+    trashId,
+    sessionId: manifest.sessionId,
+    title: manifest.title || null,
+    ...(warnings.length ? { warnings } : {}),
+  }
 }
 
 export async function purgeTrash(ctx, trashId) {
