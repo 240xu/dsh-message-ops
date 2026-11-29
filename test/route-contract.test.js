@@ -175,3 +175,14 @@ test('参数严格化：seq/limit 必须纯整数、discard 必须布尔（srv-a
     assert.equal(res.status, 400, 'discard=' + JSON.stringify(bad) + ' 必须 400，实际 ' + res.status)
   }
 })
+
+test('seq 不存在 → 404；存在但不可见 → 409（srv-audit D19）', async () => {
+  // 旧实现两者都报 409「not visible」；现在与 /text 口径一致：不存在 = 404。
+  const missing = await call('POST', '/api/message-ops/delete', { headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: SID, seq: 999 }) })
+  assert.equal(missing.status, 404, '不存在的 seq 必须 404，实际: ' + missing.status + ' ' + JSON.stringify(missing.payload))
+  assert.match(String(missing.payload && missing.payload.error), /not found/)
+  // 结构事件（turn/start 不是 surface 消息）存在但不可见 → 409
+  const invisible = await call('POST', '/api/message-ops/delete', { headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: SID, seq: 0 }) })
+  assert.equal(invisible.status, 409, '存在但不可见必须 409，实际: ' + invisible.status)
+  assert.match(String(invisible.payload && invisible.payload.error), /not visible|not a message|host surface rewrite/)
+})

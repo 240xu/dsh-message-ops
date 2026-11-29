@@ -108,7 +108,12 @@ function surfaceHeadEventOf(surface) {
 /** planDelete：单条遮蔽，要求 seq 仍在当前 surface 上可见。 */
 export function planDelete(surface, seq) {
   const nodes = surface && Array.isArray(surface.nodes) ? surface.nodes : []
-  if (!nodes.includes(seq)) throw new OpsError(`seq ${seq} not visible on current surface`, 409)
+  if (!nodes.includes(seq)) {
+    const all = surface && Array.isArray(surface.allNodes) ? surface.allNodes : null
+    // live 面没有全量事件（只有 surface.nodes）：无法判定「不存在」时保持 409
+    if (all && !all.includes(seq)) throw new OpsError(`seq ${seq} not found in this session surface`, 404)
+    throw new OpsError(`seq ${seq} not visible on current surface`, 409)
+  }
   // 单节点遮蔽恒满足宿主的 node-0 豁免（system/message over exactly that node），
   // 故 delete 不额外拒绝；但 marker 仍不得当目标（与磁盘路径同判，planDeleteFromEvents
   // 侧有事件本体可判，这条在 live 路径由调用方给事件，见 opsCommit 的 isMarkerEvent 闸）。
@@ -1311,6 +1316,9 @@ export function planRevertFromEvents(events, targetSeq) {
  */
 export function planDeleteFromEvents(events, seq) {
   const targetEvent = (events ?? []).find(e => e && e.seq === seq)
+  // 0.41.3（srv-audit D19）：seq 根本不存在 → 404（与 /text 口径一致）；
+  // 存在但被遮蔽/非消息 → 409。旧实现两者都报 409「not visible」。
+  if (!targetEvent) throw new OpsError(`seq ${seq} not found in this session log`, 404)
   if (isMarkerEvent(targetEvent)) {
     throw new OpsError(`seq ${seq} is a revert/delete marker, not a message — restore it instead of deleting it`, 409)
   }

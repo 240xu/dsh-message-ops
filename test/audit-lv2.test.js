@@ -295,8 +295,10 @@ test('§1.6+§2.2 端到端：opsCommit 失败时错误消息含「为什么解�
     () => _internals.opsCommit(ctx, 'delete', SID, 999),
     err => {
       assert.ok(err instanceof OpsError, '必须是 OpsError（路由层靠 status 映射 HTTP）')
-      assert.equal(err.status, 409, '磁盘面判定不到目标 → 409（不变）')
-      assert.match(err.message, /not visible on current surface/, '原始语义必须保留（排障者先看结论）')
+      // 0.41.3（srv-audit D19）：seq 根本不存在 → 404（与 /text 口径一致）；
+      // 「存在但被遮蔽/非消息」才是 409。
+      assert.equal(err.status, 404, '不存在的 seq → 404')
+      assert.match(err.message, /not found in this session log/, '原始语义必须保留（排障者先看结论）')
       assert.match(err.message, /no-sessions-service/, '必须带「根本没有 sessions 服务」这一具体原因（审计 §1.6 的核心诉求）')
       assert.match(err.message, /ISessions/, '必须带 retain 面缺失的具体原因（说明为何不能走官方越界通道）')
       return true
