@@ -84,7 +84,10 @@ function errorStatusOf(err) {
   ) {
     return 409
   }
-  if (/empty or header-less session log|invalid zstd frame|unsupported session version|session log has/i.test(message)) {
+  // 0.47.0（srv-audit E20）：宿主/读取层的「日志本身坏了」是**状态问题**（可打开宿主修复），
+  // 不是内部 500。旧实现只匹配 /session log has/，漏了宿主 workspace 校验器的
+  // `corrupt session log "<path>"`（E20 实测列表/全文/写三路都落 500 并被 0.43.2 脱敏）。
+  if (/empty or header-less session log|invalid zstd frame|unsupported session version|session log has|corrupt session log|unsupported session format/i.test(message)) {
     return 409
   }
   return 500
@@ -124,6 +127,11 @@ function publicErrorOf(err, status, where = 'route') {
   const message = diagAt === -1 ? raw : raw.slice(0, diagAt).trim()
   if (diagAt !== -1) {
     console.warn('[message-ops] internal resolve diagnostic (' + where + '):', raw.slice(diagAt))
+  }
+  // 0.47.0（E20）：损坏日志的宿主文案带绝对路径 —— 409 也要脱敏（细节进日志）。
+  if (status === 409 && /corrupt session log|invalid zstd frame|unsupported session (version|format)/i.test(message)) {
+    console.warn('[message-ops] unreadable session log (' + where + '):', message)
+    return { status, error: 'session log is corrupt or unreadable; open it once in the dsh host to repair, then retry' }
   }
   if (status === 500) {
     console.error('[message-ops] internal error (' + where + '):', raw, err && err.stack ? String(err.stack).split('\n').slice(1, 4).join(' | ') : '')

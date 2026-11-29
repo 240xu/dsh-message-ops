@@ -215,3 +215,27 @@ test('错误体不泄露内部信息：500 只说 internal error，OpsError 去�
     console.warn = origWarn
   }
 })
+
+test('损坏日志映射 409 且脱敏，不再落 500（srv-audit E20）', () => {
+  const { errorStatusOf, publicErrorOf } = _internals
+  const warns = []
+  const origWarn = console.warn
+  console.warn = (...a) => warns.push(a.join(' '))
+  try {
+    // 宿主 workspace 校验器原文（带绝对路径）
+    const hostErr = new Error('corrupt session log "/home/x/.dsh/sessions/p/session-abc/session.v4.jsonl.zstd": header id and cwd disagree')
+    const pub = publicErrorOf(hostErr, errorStatusOf(hostErr))
+    assert.equal(pub.status, 409, '状态问题 → 409，不是 500')
+    assert.doesNotMatch(pub.error, /\/home\/x\/|\.zstd/, '响应体不得带绝对路径/文件名')
+    assert.match(pub.error, /corrupt or unreadable/)
+    assert.ok(warns.some(l => l.includes('/home/x/.dsh')), '原始诊断进日志')
+    // 读取层其它坏日志文案也归 409
+    for (const msg of ['empty or header-less session log', 'invalid zstd frame at offset 12', 'unsupported session version 2']) {
+      assert.equal(errorStatusOf(new Error(msg)), 409, msg)
+    }
+    // 真正未知错误仍是 500 + internal error
+    assert.equal(errorStatusOf(new Error('boom')), 500)
+  } finally {
+    console.warn = origWarn
+  }
+})
