@@ -856,9 +856,12 @@ export function buildRestoreIndex(events) {
     if (isReplayableMessage(e)) {
       // 0.26.0：判据与 planRestore 对齐 —— 首段为空但后段有内容的也算候选
       // （实测 0 条「首段空而全文非空」，但口径必须一处，否则未来必分裂）。
-      if (messageTextFull(e).trim()) {
+      // 0.49.0：只取一次全文 —— 多段消息的 messageTextFull 会 join 出新串，
+      // 旧实现调用两次等于白算一次（100k 合成事件上约 10ms 级）。
+      const text = messageTextFull(e)
+      if (text.trim()) {
         candidates.push(e.seq)
-        textBySeq.set(e.seq, messageTextFull(e))
+        textBySeq.set(e.seq, text)
       }
     }
     const markerSeq = e.data && e.data.restoresSeq
@@ -1153,15 +1156,18 @@ export function supersededByMarker(fold, markerSeq) {
  * 与 `planRestore` 的 409 闸共用同一条语义（`supersededByMarker`）。
  *
  * @param {Array} events 全量事件
+ * @param {{shadowedByMarker: Map<number, number[]>}|null} [fold] 已经折叠过的
+ *   surface 节点表（可选）。deriveFromEvents 手里有 buildRestoreIndex 的 fold，
+ *   传进来可省掉一次 foldSurfaceNodes 全量扫描（20k 事件约 6ms、100k 约 74ms）。
  * @returns {Map<number, number>} marker seq → 取代它的 marker seq
  */
-export function supersededMarkers(events) {
-  const fold = foldSurfaceNodes(events)
+export function supersededMarkers(events, fold = null) {
+  const state = fold || foldSurfaceNodes(events)
   const out = new Map()
   for (const e of Array.isArray(events) ? events : []) {
     if (!e || !Number.isSafeInteger(e.seq)) continue
     if (!readReplaceOp(e)) continue
-    const superseder = supersededByMarker(fold, e.seq)
+    const superseder = supersededByMarker(state, e.seq)
     if (superseder !== null) out.set(e.seq, superseder)
   }
   return out

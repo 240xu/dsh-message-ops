@@ -19,6 +19,7 @@ import {
   computeShadowed,
   messageText,
   messageTextFull,
+  collapsedSnippet,
   turnBounds,
   markCommitted,
   readReplaceOp,
@@ -54,7 +55,7 @@ import {
   webAuthGate,
 } from './ops-core.js'
 import { captureServices, serviceOf, resetCapturedServicesForTests } from './host-services.js'
-import { applyDerivedBatch, derivedTextsOf, primeDerivedIncremental, NotIncrementalError } from './derived-incremental.js'
+import { applyDerivedBatch, derivedTextsOf, NotIncrementalError } from './derived-incremental.js'
 import { withSessionLock, withWriteLock } from './write-lock.js'
 import { deleteSessionToTrash, listTrash, restoreTrash, purgeTrash, resolveSessionTitle } from './session-trash.js'
 
@@ -876,8 +877,96 @@ function withResolveDiag(err, diag) {
 //    缓存对象本身永不被改写 —— 跨请求零串扰。
 // 0.33.4（perf-audit #6）：16 → 48。顺序浏览 20 个会话时 16 会 0% 命中
 // （每次 miss 都把自己下次要用的条目挤出去），48 覆盖一次翻页。
+//
+// 0.49.0（内存）：条目数上限之外再加**估算字节上限**。0.48.x 的 LRU 只按条数
+// 淘汰 —— 48 条大会话全部驻留没有上界：28.2MB 日志的派生实测常驻 13.8MB（本版
+// 修掉 snippet 的 cons 链后；修前 39.3MB），48 条就是 0.66~1.9GB 堆。字节上限
+// 让「最近 N 条小会话 + 最近一条大会话」自然成立：小会话按条数上限走，大会话
+// 按字节预算淘汰最久未用的条目。淘汰只影响下次是否重算（冷读），**不改变任何
+// 对外结果**，因此不涉及语义；条目超预算时至少保留最近一条，避免单条大会话
+// 每次请求都重读。
 const DERIVED_CACHE_MAX = 48
+const DERIVED_CACHE_MAX_BYTES = 96 * 1024 * 1024
 const derivedCache = new Map() // logPath -> { mtimeMs, size, promise }
+/** derived 对象 → 估算驻留字节（与 derived 同生共死，不进 derived 字段）。 */
+const derivedBytes = new WeakMap()
+/**
+ * derived 对象 → 搜索语料估算字节（`/search` 首次访问时才建，见 searchCorpusOf）。
+ * 语料里的 `lower`（小写副本）是**额外**驻留的字符量，必须计入同一份缓存预算：
+ * 否则 48 条大会话各搜一次就是「派生 14MB + 语料 10MB」× N，字节上限形同虚设。
+ */
+const derivedCorpusBytes = new WeakMap()
+
+/** 缓存条目当前计入预算的估算字节（派生 + 搜索语料）。 */
+function entryBytesOf(entry) {
+  if (!entry || !entry.value) return 0
+  return (derivedBytes.get(entry.value) || 0) + (derivedCorpusBytes.get(entry.value) || 0)
+}
+
+/**
+ * derived 对象 → 估算驻留字节（**仅用于缓存淘汰，不进 derived 字段**）。
+ *
+ * 口径：字符串按 UTF-16 上限 2 字节/字符 + 固定开销估（V8 对纯拉丁文本实际
+ * 1 字节/字符，故这是上界）；行对象按 160 字节、文本索引条目按 48 字节、遮蔽
+ * 集合/回合表按 16/64 字节计。实测 28.2MB 日志（7572 行 / 950 万字符全文索引）
+ * 的派生对象估算 24.2MB、`--expose-gc` 实测常驻 13.8MB —— 上界约 1.75 倍，
+ * 对「防失控」这个用途足够保守，又不会把中等会话过早淘汰。
+ * 只在缓存插入 / 写后增量接管时算一次（7572 行约 0.5ms），命中路径零成本。
+ * @param {object} derived deriveFromEvents 的返回值
+ * @param {Map<number,string>|undefined} texts 消息全文索引
+ * @returns {number} 估算字节
+ */
+function estimateDerivedBytes(derived, texts) {
+  let bytes = 256 // 对象壳 / header / turnEndSeq 对象
+  const messages = Array.isArray(derived && derived.messages) ? derived.messages : []
+  for (const row of messages) {
+    bytes += 160
+    for (const key of ['type', 'role', 'id', 'snippet', 'fullText', 'sourceKind']) {
+      const value = row && row[key]
+      if (typeof value === 'string') bytes += 16 + value.length * 2
+    }
+    if (row && row.range) bytes += 64
+    if (row && Array.isArray(row.pendingTurns)) bytes += 48 * row.pendingTurns.length
+  }
+  if (texts instanceof Map) {
+    for (const text of texts.values()) {
+      bytes += 48
+      if (typeof text === 'string') bytes += text.length * 2
+    }
+  }
+  const shadowed = derived && derived.shadowed
+  if (shadowed && typeof shadowed.size === 'number') bytes += shadowed.size * 16
+  const turns = derived && derived.turnEndSeq
+  if (turns && typeof turns === 'object') bytes += Object.keys(turns).length * 64
+  return bytes
+}
+
+/**
+ * 淘汰派生缓存直到同时满足条数与字节上限；`pinKey` 对应的条目永不淘汰。
+ *
+ * 至少保留一条（即使它自己就超字节预算）：否则单个超大会话会在每次请求时
+ * 被删掉重算，把「内存上限」变成「永久冷读」。
+ * @param {string} [pinKey] 刚插入/刚命中的 logPath
+ * @returns {void}
+ */
+function trimDerivedCache(pinKey) {
+  let bytes = 0
+  for (const entry of derivedCache.values()) {
+    bytes += entryBytesOf(entry)
+  }
+  while ((derivedCache.size > DERIVED_CACHE_MAX || bytes > DERIVED_CACHE_MAX_BYTES) && derivedCache.size > 1) {
+    let victim = null
+    for (const entry of derivedCache.entries()) {
+      if (entry[0] === pinKey) continue
+      victim = entry
+      break
+    }
+    if (!victim) break
+    derivedCache.delete(victim[0])
+    bytes -= entryBytesOf(victim[1])
+  }
+}
+
 
 /**
  * derived 对象 → 消息全文索引（seq → messageTextFull）。
@@ -910,9 +999,14 @@ async function buildDerived(logPath) {
   const derived = deriveFromEvents(header, events)
   derived.frameCount = frameCount
   derived.partial = partial
-  // 0.44.0（D6）：把增量状态的建表（20k 事件约 32ms）摊进这次本来就要 19.5s 的读盘，
-  // 之后写后 apply 是稳态 ~1.5ms；失败返回 false 不影响读路径。
-  primeDerivedIncremental(derived, events)
+  // 0.49.0（内存/重复计算）：**不再在这里预建增量状态**。预建要对全部 events 再跑
+  // buildRestoreIndex + computeShadowed + turnBounds + 一次全量扫描（20k 事件实测
+  // 45ms，且 100k 事件按 O(n) 涨），而它只服务于「本次读盘之后、本插件又写了一次」
+  // 这一条路径 —— 写路径反向读盘时手里本来就有 events（runDiskWrite 的 read.events），
+  // 首次 applyDerivedBatch 会就地建状态（见 adoptIncrementalCache 的 ctx.events）。
+  // 也就是说预建只把 45ms 从「罕见的写后路径」搬到「每次冷读」，冷读是用户可见的
+  // 热点，写路径本来就要全量读盘，45ms 在 19.5s 量级的读盘里不可见。
+  // 失败语义不变：buildState 校验不通过仍抛 NotIncrementalError → 下一次 GET 全量重建。
   return derived
 }
 
@@ -937,7 +1031,9 @@ function deriveFromEvents(header, events) {
   const seqText = messages.some(m => m.marker === true) ? new Map() : null
   const restoreIndex = seqText ? buildRestoreIndex(events) : null
   // 0.27.0：一次折叠算出「已被后续回撤取代」的 marker（与 planRestore 的 409 闸同源）。
-  const superseded = seqText ? supersededMarkers(events) : null
+  // 0.49.0：复用 buildRestoreIndex 里已折好的 surface 节点表 —— 旧实现这里又
+  // foldSurfaceNodes 全量扫一遍（20k 事件实测 +9.8ms，100k 合成事件 +74ms）。
+  const superseded = seqText ? supersededMarkers(events, restoreIndex && restoreIndex.fold) : null
   for (const e of seqText ? events : []) {
     if (!e || typeof e.seq !== 'number') continue
     if (e.type !== 'user/message' && e.type !== 'assistant/message') continue
@@ -948,8 +1044,13 @@ function deriveFromEvents(header, events) {
     // （这条困惑正是 0.10.1 修 commit 生命周期的起因）。
     // `sourceKind === 'user'` 是一等字段，只放真实用户输入；assistant 全放（模型输出非注入）。
     if (e.type === 'user/message' && ((e.data || {}).source || {}).kind !== 'user') continue
+    // 0.49.0（重复计算）：预览只需前 80 字符，旧实现对每条消息的**全文**跑
+    // `trim().replace(/\s+/g,' ')` —— 28MB 夹具实测 171ms，且随文本长度线性涨。
+    // collapsedSnippet 与 `replace(/\s+/g,' ').trim().slice(0,80)` 逐字符等价
+    //（test/snippet-collapse.test.js 用旧实现做过 12000 组随机对拍），但凑满
+    // 80 字符即停：同一夹具 171ms → 19ms。
     const t = messageText(e)
-    if (t && t.trim()) seqText.set(e.seq, t.trim().replace(/\s+/g, ' ').slice(0, 80))
+    if (t && t.trim()) seqText.set(e.seq, collapsedSnippet(t, 80))
   }
   // 0.9.1：**reverted** = opencode 语义「回撤边界及其后」。
   //
@@ -1165,13 +1266,17 @@ async function loadDerived(logPath) {
   const entry = { mtimeMs: st.mtimeMs, size: st.size, promise: null, value: null }
   entry.promise = buildDerived(logPath).then(derived => {
     entry.value = derived
+    // 0.49.0：派生对象解析完才知道字节估算（估算要读 rows/texts），这里登记并按
+    // 「条数 + 估算字节」双重上限裁剪；`loadDerived` 自身是最新条目，pin 住不裁。
+    derivedBytes.set(derived, estimateDerivedBytes(derived, derivedTexts.get(derived)))
+    trimDerivedCache(logPath)
     return derived
   })
   derivedCache.delete(logPath)
   derivedCache.set(logPath, entry)
-  while (derivedCache.size > DERIVED_CACHE_MAX) {
-    derivedCache.delete(derivedCache.keys().next().value)
-  }
+  // 在途条目没有 value（字节按 0 计）：插入时只裁剪已解析的旧条目，保证条数上限
+  // 在并发冷读时也不会被突破。
+  trimDerivedCache(logPath)
   // 失败不粘住：读错/半截文件只影响本次，下次 stat 仍会重试。
   entry.promise.catch(() => {
     if (derivedCache.get(logPath) === entry) derivedCache.delete(logPath)
@@ -1254,6 +1359,12 @@ async function opsList(targetCtx, sessionId, opts = {}) {
         committed: m.committed === true,
         // 0.27.0：已被后续回撤取代的 marker —— dock 必须隐藏（同 planRestore 的 409 闸）
         superseded: m.superseded === true,
+        // 0.49.0：恢复重放出的副本（`source.replayedFrom` 原消息 seq）。它在 surface 上、
+        // 是合法回滚目标（planRevert 只要求 seq 在 surface），但面板需要能把它与真人
+        // 这次发言区分开（例如标注「恢复副本」）。全量视图早已带这两个字段，compact
+        // 之前漏投影 → 面板拿不到。
+        replayed: m.replayed === true,
+        replayedFrom: Number.isSafeInteger(m.replayedFrom) ? m.replayedFrom : null,
       }))
     : messages
 
@@ -1302,8 +1413,11 @@ function searchCorpusOf(derived) {
   const texts = derivedTexts.get(derived) || new Map()
   const { messages, shadowed } = derived
   const corpus = []
+  let lowerChars = 0
   for (const m of messages) {
     const text = texts.get(m.seq) || m.snippet || ''
+    const lower = text.toLowerCase()
+    lowerChars += lower.length
     corpus.push({
       seq: m.seq,
       type: m.type,
@@ -1311,10 +1425,17 @@ function searchCorpusOf(derived) {
       marker: m.marker === true,
       shadowed: shadowed.has(m.seq),
       text,
-      lower: text.toLowerCase(),
+      lower,
     })
   }
   searchCorpusCache.set(derived, corpus)
+  // 0.49.0（内存）：语料的小写副本计入缓存预算（`text` 是既有字符串的引用，不重复计）。
+  // 估算口径同 estimateDerivedBytes：2 字节/字符（上界）+ 每行 128 字节。
+  derivedCorpusBytes.set(derived, corpus.length * 128 + lowerChars * 2)
+  // 建语料可能把总预算顶破（大会话的语料实测 10MB 级）：立刻按同一上限裁剪。
+  // 刚被 /search 用过的条目是 Map 里最新的（loadDerived 命中会 LRU touch），
+  // 因此裁掉的是更久未用的条目，而不是当前会话。
+  trimDerivedCache()
   return corpus
 }
 
@@ -1488,8 +1609,12 @@ function adoptIncrementalCache(logPath, preEvents, batch, statBefore) {
     if (registered && !derivedTexts.has(next)) derivedTexts.set(next, registered)
     statFile(logPath)
       .then(st => {
+        // 0.49.0：增量结果也要登记字节估算并重新裁缓存 —— 写后条目与全量重建的
+        // 条目按同一口径参与预算，否则连续写会让缓存悄悄突破字节上限。
+        derivedBytes.set(next, estimateDerivedBytes(next, derivedTexts.get(next)))
         derivedCache.delete(logPath)
         derivedCache.set(logPath, { mtimeMs: st.mtimeMs, size: st.size, promise: Promise.resolve(next), value: next })
+        trimDerivedCache(logPath)
       })
       .catch(() => {
         /* 拿不到新 stat 就不动缓存：下一次 GET 会因 mtime 不符而重建 */
@@ -1554,6 +1679,20 @@ export const _internals = {
   loadDerived,
   derivedTexts,
   derivedCache,
+  // 0.49.0：缓存字节预算的观测口（测试与 bench/memory.mjs 用来验证「按规模淘汰」）。
+  derivedBytesOf: derived => derivedBytes.get(derived),
+  derivedCorpusBytesOf: derived => derivedCorpusBytes.get(derived),
+  derivedCacheBytes: () => {
+    let bytes = 0
+    for (const entry of derivedCache.values()) bytes += entryBytesOf(entry)
+    return bytes
+  },
+  // 测试钩子：直接对缓存条目做一次预算裁剪（不需要构造 >96MB 的真实派生）。
+  trimDerivedCache,
+  derivedBytes,
+  estimateDerivedBytes,
+  DERIVED_CACHE_MAX,
+  DERIVED_CACHE_MAX_BYTES,
   searchCorpusOf,
 }
 

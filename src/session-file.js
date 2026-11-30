@@ -363,6 +363,13 @@ export function findSessionDirs(sessionId) {
  * 语义必须保持：首部空白丢弃、连续空白折叠为一个空格、上限**包含**可能的尾部空格
  *（旧实现先 trim 再 slice，故第 limit 位若是空格会保留）。
  *
+ * 0.49.0（内存）：按**连续非空白 run** 追加，末尾一次性 flatten（`(' ' + out).slice(1)`
+ * 会先复制成扁平串）。为什么必须 flatten：`out += ch` 逐字符追加会在 V8 里留下
+ * `limit` 个 ConsString 节点 —— 单个 160 字符摘要实测占约 3.3KB 堆（20 倍字符量），
+ * 7572 行的派生结果因此多驻留约 25MB（逐行 `flatten` 后 heap 从 39.3MB 降到 14.0MB）。
+ * 派生缓存（LRU 48）会把这些摘要长期留在服务端，所以这里不能用 cons 链。
+ * run 切片在 flatten 前只是临时引用；结果与逐字符版本逐字相等（见 test/snippet-collapse）。
+ *
  * @param {string} text 原始文本
  * @param {number} [limit] 摘要字符上限（默认 160）
  * @returns {string} 折叠后的摘要
@@ -375,22 +382,28 @@ export function collapsedSnippet(text, limit = 160) {
     ch === '\u205f' || ch === '\u3000' || ch === '\ufeff' || (ch >= '\u2000' && ch <= '\u200a')
   let out = ''
   let pendingSpace = false
-  for (let i = 0; i < text.length; i += 1) {
-    if (out.length >= limit) break
+  let i = 0
+  while (i < text.length && out.length < limit) {
     const ch = text[i]
     if (isSpace(ch)) {
       if (out.length > 0) pendingSpace = true
+      i += 1
       continue
     }
+    let end = i + 1
+    while (end < text.length && !isSpace(text[end])) end += 1
     if (pendingSpace) {
       if (out.length >= limit) break
       out += ' '
       pendingSpace = false
       if (out.length >= limit) break
     }
-    out += ch
+    const take = Math.min(end - i, limit - out.length)
+    out += text.slice(i, i + take)
+    i = end
   }
-  return out
+  // 空串不 flatten（保持 '' 的常量身份，调用方拿它做数组元素时零分配）。
+  return out.length === 0 ? out : (' ' + out).slice(1)
 }
 
 /**

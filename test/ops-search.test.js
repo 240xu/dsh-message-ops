@@ -178,3 +178,51 @@ test('标题口径：`session/title` 事件优先于「首条用户消息」启�
   const out = await _internals.opsList({ get: () => undefined }, SID_T)
   assert.equal(out.session.confirmTitle, '分配专家子代理并推进（改）', '必须取**最后一条** session/title（宿主同源）')
 })
+
+test('compact 投影带 replayed / replayedFrom（面板识别恢复副本，0.49.0）', async (t) => {
+  // 全量视图一直有这两个字段；compact 漏投影 → 面板无法区分「恢复副本」与真人发言。
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-compact-replayed-'))
+  const prev = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  t.after(() => {
+    if (prev === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prev
+    fs.rmSync(home, { recursive: true, force: true })
+  })
+  const SID = 'session-7e91a4ed-2222-4333-8444-555566667777'
+  const dir = path.join(home, 'sessions', '--tmp-cr--', SID)
+  fs.mkdirSync(dir, { recursive: true })
+  const ev = (seq, type, data, extra) => ({ type, seq, time: 1790000000000 + seq, data, ...(extra || {}) })
+  const events = [
+    ev(0, 'turn/start', { turn: 1 }),
+    ev(1, 'step/start', { turn: 1, step: 1 }),
+    ev(2, 'user/message', { id: 'u2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '原件问题' }] }, { surfaceOp: 'append' }),
+    ev(3, 'step/end', { turn: 1, step: 1 }),
+    ev(4, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+    // 恢复重放出的副本：source 带 replayedFrom
+    ev(5, 'turn/start', { turn: 2, reason: 'message-ops' }),
+    ev(6, 'step/start', { turn: 2, step: 1 }),
+    ev(
+      7,
+      'user/message',
+      { id: 'u2-copy', role: 'user', source: { kind: 'user', replayedFrom: 2 }, content: [{ type: 'text', text: '副本问题' }] },
+      { surfaceOp: 'append' },
+    ),
+    ev(8, 'step/end', { turn: 2, step: 1 }),
+    ev(9, 'turn/end', { turn: 2, reason: { kind: 'completed' } }),
+  ]
+  fs.writeFileSync(
+    path.join(dir, 'session.v4.jsonl.zstd'),
+    encodeSessionFile({ type: 'session', version: 4, id: SID, createdAt: 1, cwd: '/tmp/cr', delegationDepth: 0 }, events),
+  )
+  const full = await _internals.opsList({ get: () => undefined }, SID)
+  const compact = await _internals.opsList({ get: () => undefined }, SID, { view: 'compact' })
+  const copyFull = full.messages.find(m => m.seq === 7)
+  const copyCompact = compact.messages.find(m => m.seq === 7)
+  assert.equal(copyFull.replayed, true, '全量视图必须标出副本')
+  assert.equal(copyCompact.replayed, true, 'compact 视图也要标出副本')
+  assert.equal(copyCompact.replayedFrom, 2)
+  // 原件不是副本
+  assert.equal(full.messages.find(m => m.seq === 2).replayed, false)
+  assert.equal(compact.messages.find(m => m.seq === 2).replayedFrom, null)
+})
