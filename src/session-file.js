@@ -154,7 +154,11 @@ export function scanZstdFrames(buf) {
     const start = offset
     if (buf.length - offset < 4) return { frames, tornStart: start }
     if (buf.readUInt32LE(offset) !== ZSTD_MAGIC) {
-      throw new Error(`corrupt zstd session log: invalid frame magic at byte ${offset}`)
+      // 0.52.1（disk-audit）：文案必须能被 index.js 的 `errorStatusOf` 认出是**日志状态**
+      // （409 + 可操作提示），而不是内部 500。旧文案「corrupt zstd session log」两个
+      // 匹配正则都不命中（`corrupt session log` 中间隔了 zstd），宿主只看到
+      // 「internal error (details in the dsh server log)」，没有任何修复指引。
+      throw new Error(`corrupt session log: invalid zstd frame magic at byte ${offset}`)
     }
     const parsed = zstdFrameEnd(buf, offset)
     if (parsed.error === 'truncated') {
@@ -162,7 +166,7 @@ export function scanZstdFrames(buf) {
       return { frames, tornStart: start }
     }
     if (parsed.error) {
-      throw new Error(`corrupt zstd session log: malformed frame at byte ${offset}`)
+      throw new Error(`corrupt session log: malformed zstd frame at byte ${offset}`)
     }
     frames.push({ start, end: parsed.end })
     offset = parsed.end

@@ -12,6 +12,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mountClient } from './_render.js'
 import { readSource } from './_source.js'
+import { waitFor } from './_timers.js'
 
 const src = readSource()
 const SID = 'session-52525252-1111-4222-8333-444455556666'
@@ -36,13 +37,17 @@ function tailMessages() {
 
 function backend(payload) {
   const res = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body })
-  return url => {
+  const calls = []
+  const fetch = url => {
     const u = String(url)
+    calls.push(u)
     if (u.includes('/api/message-ops/messages')) return res(200, payload)
     if (u.includes('/api/message-ops/search')) return res(200, { ok: true, query: '', total: 0, truncated: false, results: [] })
     if (u.includes('/api/message-ops/session/trash')) return res(200, { ok: true, entries: [] })
     return res(200, { ok: true })
   }
+  fetch.calls = calls
+  return fetch
 }
 
 const openPanel = h => h.g.window.dispatchEvent(new h.g.CustomEvent(OPEN_EVENT, { detail: { sessionId: SID, title: '大会话' } }))
@@ -54,8 +59,12 @@ test('面板：partial 响应 → 只读横幅（窗口大小 + 行数）+ 写�
     await h.settle()
     openPanel(h)
     await h.settle()
-    await new Promise(r => setTimeout(r, 120))
-    await h.settle()
+    // 等「只读横幅已渲染」这个可观测不变量，不 sleep 固定 120ms。
+    const bannerShown = await waitFor(async () => {
+      await h.settle()
+      return h.findAll(n => n.props && String(n.props.className || '') === 'mopsPartial').length === 1
+    })
+    assert.ok(bannerShown, '只读横幅必须在有限时间内渲染（partial 响应）')
 
     const banner = h.findAll(n => n.props && String(n.props.className || '') === 'mopsPartial')[0]
     assert.ok(banner, '必须渲染只读横幅')
@@ -82,12 +91,19 @@ test('贴条：partial 响应 → 收起，不渲染任何恢复行', async () =
     ],
     ...PARTIAL,
   }
-  const h = mountClient(src, { fetch: backend(payload) })
+  const be = backend(payload)
+  const h = mountClient(src, { fetch: be })
   try {
     h.mount(h.component(DOCK_ID), {})
     await h.settle()
     h.g.window.dispatchEvent(new h.g.CustomEvent('dsh:session-change', { detail: { sessionId: SID } }))
-    await new Promise(r => setTimeout(r, 200))
+    // 负向断言（0 个恢复入口）必须先等一个**正向**可观测事件（只读 /messages 已读到），
+    // 否则「还没开始加载」也会让 0 恒真（旧写法 sleep(200) 在快机上是假绿、慢机上是假红）。
+    const settled = await waitFor(async () => {
+      await h.settle()
+      return be.calls.some(u => u.includes('/api/message-ops/messages'))
+    })
+    assert.ok(settled, '贴条必须在有限时间内读到只读 /messages')
     await h.settle()
     const restoreLabels = h.findAll(n => String(n || '').includes('恢复'))
     assert.equal(restoreLabels.length, 0, '只读模式下贴条必须收起（0 个「恢复」入口）')

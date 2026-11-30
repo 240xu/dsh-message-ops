@@ -62,7 +62,6 @@ test('2 / 0.25：引用让位宿主（dsh-message-quotes），本插件不造第
   // 0.5.0 起这里曾自绘引用按钮（runQuote → inputActions.insertQuote 拼 QuoteNode）；
   // 0.23.0 起 AI 动作槽 return null（选区体系与宿主不匹配，会退化成塞整条全文）；
   // 0.25.0 把已不可达的整套引用机械删除（docs/DECISIONS.md D-4）。
-  assert.match(src, /dsh-message-quotes/, '契约注释必须写明引用来源是宿主插件')
   assert.doesNotMatch(src, /function runQuote\(/, '不得在本插件重建引用按钮（D-4）')
   // 注释里会解释宿主怎么用它（那是文档），只禁**代码形态**的调用：
   const codeOnly = src

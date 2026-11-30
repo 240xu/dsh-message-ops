@@ -16,12 +16,24 @@
  * 手法：手写极小 DOM（只实现生产代码用到的选择器形态 + 事件/观察器计数），
  * `new Function` 加载 `src/client.js` 真执行；同一 `window` 上二次求值模拟 HMR。
  */
-import test from 'node:test'
+import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { blockAt } from './_source.js'
+import { quarantineTimers } from './_timers.js'
+import { captureTimers } from './_timers.js'
 
 const src = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
+
+// 文件级定时器隔离：插件安装/渲染排出的 toast（3.5s）/ note（4s）定时器不是断言对象，
+// 留着只会让测试进程等满 4s 才退出（实测本文件白付 ~4s）。
+let fileTimers = null
+before(() => {
+  fileTimers = quarantineTimers()
+})
+after(() => {
+  fileTimers.restore()
+})
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 极小 DOM：逗号选择器 / closest / 事件与 MutationObserver 计数
@@ -482,7 +494,6 @@ const flush = async (n = 10) => {
   for (let i = 0; i < n; i += 1) await new Promise(r => setTimeout(r, 0))
 }
 
-const sleep = ms => new Promise(r => setTimeout(r, ms))
 
 /** 会话消息夹具（full 视图字段）。 */
 function sessionPayload(sid, rows) {
@@ -598,8 +609,12 @@ test('1 apply 两次：DOM 监听器 / MutationObserver 不翻倍，安装记录
   assert.equal(docMouseover, 1, '第一次 apply 后 mouseover 监听器恰好 1 个')
   assert.equal(winScroll, 1, '第一次 apply 后 scroll 监听器恰好 1 个')
   assert.equal(observers, 2, '第一次 apply 后恰好 2 个 MutationObserver（注入器 + 侧栏）')
-  assert.ok(install && typeof install === 'object', '安装记录必须是带 token 的记录对象')
-  assert.ok(sidebar && typeof sidebar === 'object', '侧栏安装记录必须是带 token 的记录对象')
+  // 记录对象光「是对象」抓不到「布尔标记」回归：必须点名 token + dispose 两项能力
+  // （HMR 判重靠同 token、接管靠旧 dispose），否则 `= true` 的一次性标记也能过。
+  assert.deepEqual(Object.keys(install).sort(), ['dispose', 'token'], '安装记录必须恰好是 {token, dispose}（布尔标记无法支撑 HMR 判重/接管）')
+  assert.equal(typeof install.dispose, 'function', '安装记录必须带 dispose（HMR 时旧监听器才卸得掉）')
+  assert.deepEqual(Object.keys(sidebar).sort(), ['dispose', 'token'], '侧栏安装记录必须恰好是 {token, dispose}')
+  assert.equal(typeof sidebar.dispose, 'function', '侧栏安装记录必须带 dispose')
 
   // 同一 ctx 再 apply 一次（profile 重复 insert / 测试重复调用）
   api.apply(ctx)
@@ -719,8 +734,11 @@ test('4 插件自己的写入不命中 MO_SEL / attributeFilter：注入期 0 �
   const moEnd = src.indexOf('var scanPendingSince', moAt)
   const MO_SEL = new Function('HOST_CLS', src.slice(moAt, moEnd) + '; return MO_SEL')(HOST_CLS)
   counter.reset()
+  // 确定性推进 200ms trailing 防抖（不 sleep 墙钟）：插件自触发若有排程，flush 会真的跑出 scan。
+  const scanTimers = captureTimers()
   const delivery = deliverMutations(env)
-  await sleep(260) // 越过 200ms trailing 防抖
+  await scanTimers.flush()
+  scanTimers.restore()
   counter.restore()
 
   // 插件确实写了属性（否则「不自触发」是空断言）
@@ -787,10 +805,15 @@ test('4b 对照：宿主新增节点确实会被 MO 投递并触发 1 次扫描�
   mutationLog = []
   // 宿主新增一条用户消息（真实外部变更）
   buildMessage(env, { kind: 'user', key: '13:input-messageB' })
-  const delivery = deliverMutations(env)
-  assert.ok(delivery.delivered >= 1, '宿主新增的 user flowItem 必须被 MO 投递')
-  await sleep(260)
-  counter.restore()
+  const scanTimers = captureTimers()
+  try {
+    const delivery = deliverMutations(env)
+    assert.ok(delivery.delivered >= 1, '宿主新增的 user flowItem 必须被 MO 投递')
+    await scanTimers.flush()
+  } finally {
+    scanTimers.restore()
+    counter.restore()
+  }
   assert.equal(counter.count, 1, '一次宿主变更必须恰好触发 1 次扫描（200ms trailing 防抖合并）')
 })
 

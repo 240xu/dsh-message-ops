@@ -4,10 +4,21 @@
  * 用 test/_render.js 的极小 hooks 运行时真正 mount 组件：执行 load effect、
  * 渲染行、点击「恢复」、处理 500、切会话。此前 client.js 只有源码文本锁。
  */
-import test from 'node:test'
+import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { mountClient } from './_render.js'
 import { readSource } from './_source.js'
+import { quarantineTimers } from './_timers.js'
+
+// 文件级定时器隔离：mount 时排出的 toast（3.5s）/ dock note（4s）定时器不是断言对象，
+// 留着只会让测试进程等满 4s 才退出（实测每个文件白付 ~3.9s）。
+let fileTimers = null
+before(() => {
+  fileTimers = quarantineTimers()
+})
+after(() => {
+  fileTimers.restore()
+})
 
 const src = readSource()
 const SID = 'session-aaaaaaaa-1111-4222-8333-444455556666'

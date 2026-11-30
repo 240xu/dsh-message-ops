@@ -138,9 +138,14 @@ test('ensureActionsHost：hash 漂移时复用宿主动作行，不新建自建�
 test('ensureUserActions 只在一处建行（回滚按钮与铅笔共用宿主）', () => {
   // 静态不变量：`document.createElement('div')` + className mopsUserActionsRow 只出现在
   // ensureActionsHost 一处；两个按钮工厂都通过它拿 host（旧实现各自建一行 → 撑裂行高）。
-  const ensureUserActionsSrc = blockAt(src, 'var ensureUserActions = ')
-  const factoryCalls = (ensureUserActionsSrc.match(/ensureActionsHost\(/g) || []).length
-  assert.ok(factoryCalls >= 0)
+  // 0.49.0（test-quality）：旧断言 `assert.ok(factoryCalls >= 0)` 恒真 ——
+  // 两个按钮工厂各自调 ensureActionsHost，ensureUserActions 块里 count 恒为 0。
+  // 改成点名两个工厂都必须走共享的宿主行工厂（删掉任一调用即红）。
+  const ensureBtnSrc = blockAt(src, 'var ensureBtn =')
+  const ensureEditBtnSrc = blockAt(src, 'var ensureEditBtn =')
+  assert.ok(ensureBtnSrc && ensureEditBtnSrc, '找不到 ensureBtn / ensureEditBtn')
+  assert.match(ensureBtnSrc, /ensureActionsHost\(block\)/, '回撤按钮必须走共享的宿主行工厂')
+  assert.match(ensureEditBtnSrc, /ensureActionsHost\(block\)/, '铅笔按钮必须走共享的宿主行工厂')
   const createCount = (src.match(/createElement\('div'\)/g) || []).length
   const selfRowCreate = src.split('\n').filter(line => /className\s*=\s*'mopsUserActionsRow'/.test(line)).length
   assert.equal(selfRowCreate, 1, '自建动作行只允许一处创建（实际 ' + selfRowCreate + ' 处；createElement(div) 全局 ' + createCount + '）')

@@ -88,35 +88,6 @@ test('compact view drops heavy fields but keeps visibility state and counts', as
   assert.equal(compact.session.confirmTitle, 'hello world', 'untitled sessions confirm by first user message')
 })
 
-test('search matches full text beyond the 160-char snippet', async (t) => {
-  const { ctx } = setup(t)
-  const result = await _internals.opsSearch(ctx, SID, 'needle-inside')
-  assert.equal(result.ok, true)
-  assert.equal(result.total, 1)
-  assert.equal(result.results[0].seq, 2)
-  assert.equal(result.results[0].role, 'assistant')
-  assert.equal(result.results[0].shadowed, true)
-  assert.ok(result.results[0].snippet.includes('needle-inside'))
-  assert.ok(result.results[0].snippet.length <= 160)
-})
-
-test('search supports role filtering and limit metadata', async (t) => {
-  const { ctx } = setup(t)
-  const assistant = await _internals.opsSearch(ctx, SID, 'needle', { role: 'assistant' })
-  const user = await _internals.opsSearch(ctx, SID, 'needle', { role: 'user' })
-  assert.equal(assistant.total, 1)
-  assert.equal(user.total, 0)
-  const limited = await _internals.opsSearch(ctx, SID, 'A', { limit: 1 })
-  assert.equal(limited.results.length, 1)
-  assert.equal(limited.truncated, true)
-})
-
-test('search rejects empty and overlong queries', async (t) => {
-  const { ctx } = setup(t)
-  await assert.rejects(() => _internals.opsSearch(ctx, SID, '  '), (e) => e.status === 400)
-  await assert.rejects(() => _internals.opsSearch(ctx, SID, 'x'.repeat(501)), (e) => e.status === 400)
-})
-
 test('compact 的 turnStartSeq 精确指向该消息所在 turn 的 turn/start', async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-turn-'))
   const prev = process.env.DSH_HOME

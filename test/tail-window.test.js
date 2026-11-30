@@ -351,20 +351,25 @@ test('写入仍 413：/revert /delete /restore（磁盘面与 live 面同一道�
   assert.equal(restored.status, 413)
 })
 
-test('其他读接口仍 413：/search /text（尾窗语料不完整，检索/全文会给错结果）', async t => {
+test('0.53.0：/search 降级为「尾窗内检索」并标 partial；/text 仍 413', async t => {
   withSmallLogLimit(t)
+  // 不带 tailWindow 的调用（如内部直调、工具）仍是 413 —— 闸还在。
   await assert.rejects(() => _internals.opsSearch(plainCtx, SID_TAIL, '用户'), err => {
     assert.equal(err.status, 413)
     assert.match(err.message, /session log too large to load safely/)
     return true
   })
-  const search = await call('GET', `/api/message-ops/search?sessionId=${SID_TAIL}&q=x`)
-  assert.equal(search.status, 413)
+  // HTTP 路由传 tailWindow=true → 只在尾窗内检索并标记 partial（不再 413）。
+  const search = await call('GET', `/api/message-ops/search?sessionId=${SID_TAIL}&q=用户`)
+  assert.equal(search.status, 200)
+  assert.equal(search.payload.partial, true)
+  assert.equal(search.payload.partialReason, 'log-too-large')
+  assert.ok(search.payload.results.length >= 1, '尾窗内的命中必须能查到')
+  // `/text` 仍 413：尾窗无法保证「任意 seq 都能取到全文」。
   const text = await call('GET', `/api/message-ops/text?sessionId=${SID_TAIL}&seq=9`)
   assert.equal(text.status, 413)
-  // 文案与 0.51.0 一致（含实际大小 / 上限 / 放宽方式）。
-  assert.match(search.payload.error, /compressed, limit /)
-  assert.match(search.payload.error, /raising config\.maxLogBytes/)
+  assert.match(text.payload.error, /compressed, limit /)
+  assert.match(text.payload.error, /raising config\.maxLogBytes/)
 })
 
 test('torn tail：尾部半帧被丢弃，不抛 500', async t => {

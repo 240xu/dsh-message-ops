@@ -131,7 +131,18 @@ function loadDiskAppend() {
   const block = blockAt(src, 'async function diskAppend')
   assert.ok(block, 'diskAppend 必须存在（磁盘写入口）')
   // eslint-disable-next-line no-new-func
-  return new Function('fsConstants', 'openFile', 'statFile', 'truncateFile', 'zstdCompressSync', 'OpsError', block + '\nreturn diskAppend;')
+  // 0.53.0：回滚逻辑抽成 rollbackAppend（支持部分写），这里连同它一起注入。
+  const rollbackBlock = blockAt(src, 'async function rollbackAppend')
+  assert.ok(rollbackBlock, 'rollbackAppend 必须存在（追加失败的回滚单点）')
+  return new Function(
+    'fsConstants',
+    'openFile',
+    'statFile',
+    'truncateFile',
+    'zstdCompressSync',
+    'OpsError',
+    `${rollbackBlock}\n${block}\nreturn diskAppend;`,
+  )
 }
 
 /** 注入桩：返回 { diskAppend, truncations, opened, closed, setSizes } */

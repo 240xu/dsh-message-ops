@@ -1,10 +1,21 @@
 /**
  * 0.38.0：头栏按钮（OpsButton）与贴条 404/折叠分支的真执行测试。
  */
-import test from 'node:test'
+import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { mountClient } from './_render.js'
 import { readSource } from './_source.js'
+import { quarantineTimers } from './_timers.js'
+
+// 文件级定时器隔离：mount 时排出的 toast（3.5s）/ dock note（4s）定时器不是断言对象，
+// 留着只会让测试进程等满 4s 才退出（实测每个文件白付 ~3.9s）。
+let fileTimers = null
+before(() => {
+  fileTimers = quarantineTimers()
+})
+after(() => {
+  fileTimers.restore()
+})
 
 const src = readSource()
 const SID = 'session-eeeeeeee-1111-4222-8333-444455556666'

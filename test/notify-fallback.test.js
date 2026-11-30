@@ -5,10 +5,21 @@
  * 而 `notifyDone` 只走 devkit → 所有回滚/恢复/编辑反馈在真实 UI 里都是**静默**的。
  * 现在 devkit 缺席时自绘 toast；这里锁住两条路径（宿主优先 / 自绘兜底）。
  */
-import test from 'node:test'
+import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { withDom, loadPlugin } from './_dom.js'
+import { quarantineTimers } from './_timers.js'
+
+// 文件级定时器隔离：mount 时排出的 toast（3.5s）/ dock note（4s）定时器不是断言对象，
+// 留着只会让测试进程等满 4s 才退出（实测每个文件白付 ~3.9s）。
+let fileTimers = null
+before(() => {
+  fileTimers = quarantineTimers()
+})
+after(() => {
+  fileTimers.restore()
+})
 
 const src = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
 

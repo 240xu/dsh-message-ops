@@ -46,3 +46,85 @@ export function quarantineTimers() {
     },
   }
 }
+
+/**
+ * 捕获「延迟类」定时器而不真正等待，由测试显式推进（确定性时序）。
+ *
+ * 为什么需要：防抖/重试类用例若用 `await sleep(防抖窗口 + ε)` 等真实墙钟，
+ * 慢机上一次事件循环延迟就会让断言落空（假红），或者让「尚未发生」类断言
+ * 恒真（假绿）。这里只拦截 `[minDelay, maxDelay]` 区间的 `setTimeout`
+ * （防抖/重试的典型量级），0ms 调度与更长的超时定时器仍走真实定时器 ——
+ * 后者是请求超时（默认 15s），推进它会把请求 abort 掉。
+ *
+ * @param {{minDelay?: number, maxDelay?: number}} [options] 捕获区间（毫秒）
+ * @returns {{pending: Array<{fn: Function, delay: number, cleared: boolean}>,
+ *   delays: number[], live: Array, flush: () => Promise<void>, restore: () => void}}
+ *   捕获句柄；必须在用例结束时 restore()
+ */
+export function captureTimers({ minDelay = 100, maxDelay = 5000 } = {}) {
+  const realSetTimeout = globalThis.setTimeout
+  const realClearTimeout = globalThis.clearTimeout
+  const pending = []
+
+  globalThis.setTimeout = (fn, delay, ...args) => {
+    const ms = Number(delay) || 0
+    if (ms >= minDelay && ms <= maxDelay) {
+      const entry = { fn: () => fn(...args), delay: ms, cleared: false }
+      entry.timer = { __captured: true, entry }
+      pending.push(entry)
+      return entry.timer
+    }
+    return realSetTimeout(fn, delay, ...args)
+  }
+  globalThis.clearTimeout = timer => {
+    if (timer && timer.__captured) {
+      timer.entry.cleared = true
+      return
+    }
+    realClearTimeout(timer)
+  }
+
+  const live = () => pending.filter(entry => !entry.cleared)
+
+  return {
+    pending,
+    get delays() {
+      return live().map(entry => entry.delay)
+    },
+    get live() {
+      return live()
+    },
+    /** 依次执行尚未撤销的捕获回调；每次之间让出真实的 0ms 拍以结算 promise 链。 */
+    async flush() {
+      for (;;) {
+        const entry = live()[0]
+        if (!entry) return
+        entry.cleared = true
+        entry.fn()
+        await new Promise(resolve => realSetTimeout(resolve, 0))
+      }
+    },
+    restore() {
+      globalThis.setTimeout = realSetTimeout
+      globalThis.clearTimeout = realClearTimeout
+    },
+  }
+}
+
+/**
+ * 轮询直到条件成立（可观测不变量），避免用固定 `sleep(阈值+ε)` 赌事件循环。
+ *
+ * 条件返回真 → 立刻返回 true；超过 timeoutMs 仍未成立 → 返回 false（由调用方断言）。
+ * 每次轮询之间让出真实的 `stepMs` 一拍，让出微任务/渲染。
+ * @param {() => (boolean|Promise<boolean>)} condition 条件（可为 async）
+ * @param {{timeoutMs?: number, stepMs?: number}} [options] 超时与轮询间隔
+ * @returns {Promise<boolean>} 条件是否在超时前成立
+ */
+export async function waitFor(condition, { timeoutMs = 3000, stepMs = 20 } = {}) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (await condition()) return true
+    if (Date.now() >= deadline) return false
+    await new Promise(resolve => setTimeout(resolve, stepMs))
+  }
+}

@@ -617,6 +617,53 @@ function isRunning(ctx, sessionId) {
  * encode → open('a') → write+sync，失败按持久层同款按 size 回滚）。
  * 仅用于 store-miss 的 lazy-view 会话——无并发生命周期游标可竞争。
  */
+/**
+ * 追加失败后的回滚（0.53.0）。
+ *
+ * 两种失败形态都要处理，且都**不能**伤到并发写者的数据：
+ *  - 整帧写成功但 fsync 失败（size == before + frame.length）→ 截回 before；
+ *  - **部分写**（磁盘满/被杀，size 落在 (before, before+frame.length)）→ 只有当
+ *    「从 before 到文件尾的字节恰好是我们这帧的前缀」时才截回；否则说明有并发写者
+ *    在我们之后追加过字节，宁可留下半帧（读侧容忍 torn tail、写入口 409 挡住后续
+ *    追加）也不能截掉别人的数据。
+ * 旧实现只处理第一种：部分写会直接抛 `append rollback skipped`，被路由脱敏成 500
+ * 且日志尾部留半帧，错误也不可操作。
+ * @param {string} logPath 会话日志
+ * @param {number} before 追加前的大小
+ * @param {Buffer} frame 本次要追加的完整帧
+ * @returns {Promise<{truncated:boolean, reason:string}>} 回滚结论（不抛 = 已安全恢复）
+ */
+async function rollbackAppend(logPath, before, frame) {
+  const after = await statFile(logPath)
+  if (after.size === before + frame.length) {
+    await truncateFile(logPath, before)
+    return { truncated: true, reason: 'full-frame' }
+  }
+  const partial = after.size - before
+  if (partial > 0 && partial < frame.length) {
+    const handle = await openFile(logPath, 'r')
+    let read = 0
+    let isOurs = false
+    try {
+      const tail = Buffer.allocUnsafe(partial)
+      while (read < partial) {
+        const { bytesRead } = await handle.read(tail, read, partial - read, before + read)
+        if (bytesRead === 0) break
+        read += bytesRead
+      }
+      isOurs = read === partial && tail.equals(frame.subarray(0, partial))
+    } finally {
+      await handle.close()
+    }
+    if (isOurs) {
+      await truncateFile(logPath, before)
+      return { truncated: true, reason: 'partial-own-prefix' }
+    }
+    throw new Error(`append rollback skipped: trailing ${partial} byte(s) are not this frame's prefix (concurrent writer?)`)
+  }
+  throw new Error(`append rollback skipped: size ${after.size} != expected ${before + frame.length} (concurrent writer?)`)
+}
+
 async function diskAppend(logPath, newEvents) {
   if (!Array.isArray(newEvents) || newEvents.length === 0) throw new OpsError('diskAppend: empty batch', 400)
   const jsonl = newEvents.map(e => JSON.stringify(e)).join('\n') + '\n'
@@ -640,12 +687,7 @@ async function diskAppend(logPath, newEvents) {
         await closeHandle()
         // 0.33.1：只在「文件确实是 before + 我们这一帧」时才回滚。并发写者可能已在
         // 之后追加了自己的帧，无条件 truncate(before) 会把对方的数据一并截掉。
-        const after = await statFile(logPath)
-        if (after.size === before + frame.length) {
-          await truncateFile(logPath, before)
-        } else {
-          throw new Error(`append rollback skipped: size ${after.size} != expected ${before + frame.length} (concurrent writer?)`)
-        }
+        await rollbackAppend(logPath, before, frame)
       } catch (rollbackError) {
         throw new AggregateError([error, rollbackError], `failed to roll back append to "${logPath}"`)
       }
@@ -969,6 +1011,130 @@ function trimDerivedCache(pinKey) {
     if (!victim) break
     derivedCache.delete(victim[0])
     bytes -= entryBytesOf(victim[1])
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 0.53.0 · 尾窗派生缓存（超大会话只读尾窗的重复解压）
+// ---------------------------------------------------------------------------
+//
+// 背景：0.52.0 的只读尾窗（GET /messages 与 agent 工具 list，见 buildTailDerived）
+// 每次请求都从日志尾部重读窗口 + 逐帧解压 + 派生。131MB 真实会话实测热态
+// 0.56~0.76s / 单次 RSS 增量 68~70MB；agent 工具 list 与外部客户端会反复查询同一
+// 会话，等于把同一份尾部窗口重复解压 N 次。尾窗结果只依赖「文件状态 × 窗口参数」，
+// 是天然可缓存的。
+//
+// 为什么**不复用** derivedCache：那张表的条目身份是「全量派生」，key 只有
+// logPath + mtime + size，没有「尾窗」维度。`config.maxLogBytes` 改大后同一文件会
+// 切成全量派生；若把尾窗条目当成全量命中，响应会少行且没有 partial 标记。所以
+// 这里另建一张小表，key 显式带上窗口参数。
+//
+// 设计：
+//  - key = logPath | mtimeMs | size | 窗口参数 token。mtime+size 来自**本次请求**的
+//    stat（derivedAndLive / opsSearch 在读盘闸处刚打过），窗口参数由
+//    tailWindowKeyOf 归一化（framesPerYield 只影响让出粒度、不改变结果，不进 key）。
+//  - 值 = { derived, tail }（与现算返回同形）。**不缓存 raw events**：4MB 窗口解压
+//    后的事件数组是 30MB 级短命分配，缓存会把它变成常驻；尾窗派生本身只有几十行。
+//  - 上限 = 2 条 + 估算字节 48MB（估算口径同 estimateDerivedBytes），超出按 LRU
+//    淘汰最旧；至少保留一条（单个超大会话不能每次请求都冷读）。
+//  - 文件一改（mtime 或 size 变）key 就不同 → 天然失效，写路径无需清缓存；
+//    `setMaxLogBytes` 改上限不影响已缓存的尾窗结果（它只依赖文件 + 窗口参数）。
+//  - 尾窗不可用（unavailable）与计算失败**不缓存**：negative caching 会改变 413
+//    的可恢复性（放宽配置/追加日志后必须立刻重算）。
+//  - 命中返回的 derived 与全量派生一样归缓存所有，调用方不得原地修改（opsList /
+//    opsSearch 只在每请求副本上挂 visible/shadowed，见上方「刻意不进缓存」注释块）。
+const TAIL_CACHE_MAX = 2
+const TAIL_CACHE_MAX_BYTES = 48 * 1024 * 1024
+/** key -> { derived, tail, bytes, ... }；Map 插入序 = LRU 序。 */
+const tailCache = new Map()
+const tailCacheCounters = { hits: 0, misses: 0, evictions: 0 }
+/** 测试/bench 钩子：false = 查找与登记都绕过缓存（用于「与现算逐字段对拍」）。 */
+let __tailCacheEnabled = true
+
+/**
+ * 把 readSessionTail 的窗口参数归一化成缓存 key 的一段。
+ * @param {object} [options] readSessionTail 选项（缺省 = 模块默认值）
+ * @returns {string} 形如 `4194304:8388608:67108864:40`
+ */
+function tailWindowKeyOf(options) {
+  const o = options || {}
+  const pick = (value, fallback) => (Number.isFinite(value) ? value : fallback)
+  return [
+    pick(o.minWindowBytes, TAIL_WINDOW_MIN_BYTES),
+    pick(o.targetWindowBytes, TAIL_WINDOW_BYTES),
+    pick(o.maxWindowBytes, TAIL_WINDOW_MAX_BYTES),
+    pick(o.minMessages, TAIL_WINDOW_MIN_MESSAGES),
+  ].join(':')
+}
+
+/**
+ * 尾窗缓存 key：文件身份（路径 + mtime + size）与窗口参数一起进 key。
+ * @param {string} logPath 日志路径
+ * @param {{mtimeMs:number, size:number}} st 本次请求读到的文件 stat
+ * @param {string} windowKey tailWindowKeyOf 的结果
+ * @returns {string}
+ */
+function tailCacheKeyOf(logPath, st, windowKey) {
+  return logPath + '|' + st.mtimeMs + '|' + st.size + '|' + windowKey
+}
+
+/** 尾窗缓存当前计入预算的估算字节。 */
+function tailCacheBytes() {
+  let bytes = 0
+  for (const entry of tailCache.values()) bytes += entry.bytes || 0
+  return bytes
+}
+
+/**
+ * 淘汰尾窗缓存直到同时满足条数与字节上限；`pinKey` 对应的条目永不淘汰。
+ *
+ * 至少保留一条（即使它自己就超字节预算）：否则单个超大会话每次请求都会被
+ * 删掉重算，把「内存上限」变成「永久冷读」。只影响下次是否重算，不改变响应语义。
+ * @param {string} [pinKey] 刚命中/刚插入的 key
+ * @returns {void}
+ */
+function trimTailCache(pinKey) {
+  while (tailCache.size > TAIL_CACHE_MAX || tailCacheBytes() > TAIL_CACHE_MAX_BYTES) {
+    if (tailCache.size <= 1) break
+    let victim = null
+    for (const key of tailCache.keys()) {
+      if (key === pinKey) continue
+      victim = key
+      break
+    }
+    if (victim === null) break
+    tailCache.delete(victim)
+    tailCacheCounters.evictions += 1
+  }
+}
+
+/**
+ * 尾窗缓存观测口（测试 / bench / 真机验证用，非公开 API）。
+ * @returns {{enabled:boolean, entries:number, bytes:number, hits:number, misses:number,
+ *   evictions:number, maxEntries:number, maxBytes:number, items:Array<object>}}
+ */
+function tailCacheStats() {
+  const items = []
+  for (const entry of tailCache.values()) {
+    items.push({
+      logPath: entry.logPath,
+      mtimeMs: entry.mtimeMs,
+      size: entry.size,
+      windowKey: entry.windowKey,
+      bytes: entry.bytes || 0,
+      messages: Array.isArray(entry.derived && entry.derived.messages) ? entry.derived.messages.length : 0,
+    })
+  }
+  return {
+    enabled: __tailCacheEnabled,
+    entries: tailCache.size,
+    bytes: tailCacheBytes(),
+    hits: tailCacheCounters.hits,
+    misses: tailCacheCounters.misses,
+    evictions: tailCacheCounters.evictions,
+    maxEntries: TAIL_CACHE_MAX,
+    maxBytes: TAIL_CACHE_MAX_BYTES,
+    items,
   }
 }
 
@@ -1392,14 +1558,34 @@ function rawTailRows(events) {
  * 与 loadDerived 的区别：
  *  - 只读尾部有界窗口（readSessionTail），不把整份日志读进内存；
  *  - 派生异常**不抛**：降级为尾部原始消息行（见 deriveTailFallback）；
- *  - **不进 derivedCache**：尾窗派生只服务单个超大会话，且缓存条目不携带「尾窗」
- *    身份（配置改大后会被误当成全量派生复用），宁可每次重算。
+ *  - **不进 derivedCache**：那张表的条目身份是全量派生（配置改大后会被误当成
+ *    全量复用）；尾窗结果进独立的 **tailCache**（0.53.0，key 带文件 mtime+size 与
+ *    窗口参数，见上方「尾窗派生缓存」注释块）。
+ *
+ * 命中缓存时返回的 `derived` 与现算结果**逐字段一致**（同一文件 + 同一窗口参数），
+ * 只是跳过重读/解压；缓存条目本身归缓存所有，调用方不得原地修改。
  * @param {string} logPath 日志路径
- * @param {{size:number}} st 读前 stat（用于 413 文案与判定）
+ * @param {{size:number, mtimeMs:number}} st 本次请求读前 stat（用于 413 文案、判定与
+ *   缓存 key）
  * @param {object} [tailWindowOptions] 尾窗参数（测试用小窗口注入）
  * @returns {Promise<{derived:object, tail:{windowBytes:number, fromSeq:number|null, complete:boolean, tornTail:boolean}}>}
  */
 async function buildTailDerived(logPath, st, tailWindowOptions) {
+  const windowKey = tailWindowKeyOf(tailWindowOptions)
+  let cacheKey = null
+  const lookup = __tailCacheEnabled && Number.isFinite(st && st.mtimeMs) && Number.isFinite(st && st.size)
+  if (lookup) {
+    cacheKey = tailCacheKeyOf(logPath, st, windowKey)
+    const hit = tailCache.get(cacheKey)
+    if (hit) {
+      // LRU touch：Map 插入序 = LRU 序。
+      tailCache.delete(cacheKey)
+      tailCache.set(cacheKey, hit)
+      tailCacheCounters.hits += 1
+      return { derived: hit.derived, tail: hit.tail }
+    }
+    tailCacheCounters.misses += 1
+  }
   const tail = await readSessionTail(logPath, tailWindowOptions)
   if (tail.unavailable) throw tooLargeLogError(st.size)
   let derived
@@ -1410,10 +1596,34 @@ async function buildTailDerived(logPath, st, tailWindowOptions) {
     derived = deriveTailFallback(tail.header, tail.events)
   }
   derived.frameCount = tail.frames
-  return {
+  const value = {
     derived,
     tail: { windowBytes: tail.windowBytes, fromSeq: tail.fromSeq, complete: tail.complete, tornTail: tail.tornTail },
   }
+  if (cacheKey) {
+    try {
+      // 只在「读完文件状态仍等于 key 里的 stat」时登记：读到一半被追加的窗口
+      // 不写进缓存（否则会以旧 key 存一份更新的内容，舍入语义不可核对）。
+      const after = await statFile(logPath)
+      if (after.mtimeMs === st.mtimeMs && after.size === st.size) {
+        const entry = {
+          derived,
+          tail: value.tail,
+          bytes: estimateDerivedBytes(derived, derivedTexts.get(derived)) + 256,
+          logPath,
+          mtimeMs: st.mtimeMs,
+          size: st.size,
+          windowKey,
+        }
+        tailCache.delete(cacheKey)
+        tailCache.set(cacheKey, entry)
+        trimTailCache(cacheKey)
+      }
+    } catch {
+      // 登记失败只影响下一次是否重算；本次响应照常返回，不改变任何对外字段。
+    }
+  }
+  return value
 }
 
 /**
@@ -1659,8 +1869,29 @@ async function opsSearch(targetCtx, sessionId, query, opts = {}) {
   }
   const limit = Number.isSafeInteger(opts && opts.limit) ? Math.max(1, Math.min(100, opts.limit)) : 50
   const { logPath } = pickSessionDir(sessionId)
-  // 与 /messages 共用同一条缓存：命中时为 0 读盘、语料重建 2.0ms。
-  const corpus = searchCorpusOf((await derivedAndLive(targetCtx, sessionId, logPath)).derived)
+  // 0.53.0：超大会话的 `/search` 也降级为「只在尾窗内检索」，并在响应里标记 partial。
+  // 旧行为是 413 —— 用户/外部客户端连「最近消息里有没有这个词」都查不了。
+  // 与 /messages 不同：检索结果**只覆盖尾窗**，必须让调用方明确知道（否则会误判「没有」）。
+  let derived
+  let partialInfo = null
+  if (opts && opts.tailWindow === true) {
+    const st = await statFile(logPath)
+    if (st.size > __maxLogBytes) {
+      const built = await buildTailDerived(logPath, st, opts.tailWindowOptions)
+      derived = built.derived
+      partialInfo = {
+        partial: true,
+        partialReason: 'log-too-large',
+        partialWindowBytes: built.tail.windowBytes,
+        partialFromSeq: built.tail.fromSeq ?? null,
+      }
+    }
+  }
+  if (!derived) {
+    // 与 /messages 共用同一条缓存：命中时为 0 读盘、语料重建 2.0ms。
+    derived = (await derivedAndLive(targetCtx, sessionId, logPath)).derived
+  }
+  const corpus = searchCorpusOf(derived)
   const needle = q.toLowerCase()
   const results = []
   let total = 0
@@ -1680,7 +1911,16 @@ async function opsSearch(targetCtx, sessionId, query, opts = {}) {
       snippet: searchSnippet(row.text, needle),
     })
   }
-  return { ok: true, query: q, role, limit, total, truncated: total > results.length, results }
+  return {
+    ok: true,
+    query: q,
+    role,
+    limit,
+    total,
+    truncated: total > results.length,
+    results,
+    ...(partialInfo || {}),
+  }
 }
 
 /**
@@ -1898,10 +2138,25 @@ export const _internals = {
   // 0.52.0：尾窗只读降级（测试与真机验证用；非公开 API）。
   readSessionTail,
   buildTailDerived,
+  rollbackAppend,
   TAIL_WINDOW_MIN_BYTES,
   TAIL_WINDOW_BYTES,
   TAIL_WINDOW_MAX_BYTES,
   TAIL_WINDOW_MIN_MESSAGES,
+  // 0.53.0：尾窗派生缓存的观测/测试钩子（非公开 API）。
+  // tailCacheStats 给出命中/未命中/驻留字节；setTailCacheEnabledForTests(false)
+  // 让 buildTailDerived 完全绕过缓存，用于与「现算」逐字段对拍。
+  tailCacheStats,
+  tailCache,
+  tailCacheBytes,
+  trimTailCache,
+  tailWindowKeyOf,
+  tailCacheKeyOf,
+  setTailCacheEnabledForTests: enabled => {
+    __tailCacheEnabled = enabled === true
+  },
+  TAIL_CACHE_MAX,
+  TAIL_CACHE_MAX_BYTES,
   fence,
   diskAppend,
   loadDerived,
@@ -2568,6 +2823,8 @@ export function apply(ctx, config) {
                 await opsSearch(targetCtx, url.searchParams.get('sessionId') || '', url.searchParams.get('q') || '', {
                   role: url.searchParams.get('role') || null,
                   limit,
+                  // 0.53.0：只读检索可以用尾窗；写路径不受影响。
+                  tailWindow: true,
                 }),
               )
             } catch (err) {

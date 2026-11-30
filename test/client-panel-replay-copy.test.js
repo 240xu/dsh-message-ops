@@ -14,10 +14,21 @@
  *   · 搜索态行按已加载 compact 行补齐副本标记（/search 投影没有该字段）；
  *   · 贴条（RevertDock）的待恢复行只来自 marker.pendingTurns，副本不造成重复/错序。
  */
-import test from 'node:test'
+import test, { after as afterAll, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { mountClient } from './_render.js'
 import { readSource } from './_source.js'
+import { quarantineTimers, waitFor } from './_timers.js'
+
+// 文件级定时器隔离：mount 时排出的 toast（3.5s）/ dock note（4s）定时器不是断言对象，
+// 留着只会让测试进程等满 4s 才退出（实测每个文件白付 ~3.9s）。
+let fileTimers = null
+before(() => {
+  fileTimers = quarantineTimers()
+})
+afterAll(() => {
+  fileTimers.restore()
+})
 
 const src = readSource()
 const SID = 'session-12121212-1111-4222-8333-444455556666'
@@ -137,10 +148,12 @@ const focusables = h =>
       (n.type === 'button' && !(n.props && n.props.disabled)) ||
       (n.props && Number.isSafeInteger(n.props.tabIndex) && n.props.tabIndex >= 0),
   )
-const after = async (h, ms = 200) => {
-  await new Promise(r => setTimeout(r, ms))
-  await h.settle()
-}
+// 等「详情区真的渲染出该 seq 的全文」这一可观测事件，而不是 sleep(220) 赌 150ms 防抖。
+const waitText = (h, needle) =>
+  waitFor(async () => {
+    await h.settle()
+    return h.text().includes(needle)
+  })
 
 function mountPanel(opts) {
   return mountClient(src, opts)
@@ -233,14 +246,14 @@ test('详情区：选中副本行解释「恢复重放出的副本，原件在 s
     await h.settle()
 
     h.click(rowNode(h, 9))
-    await after(h, 220)
+    assert.ok(await waitText(h, '全文9'), '副本行详情必须在有限时间内取到全文')
     const info = detailReplay(h)
     assert.ok(info, '副本行详情必须有一行副本说明')
     assert.equal(h.textOf(info), zhFrom(2), '说明必须等于 zhDict[panel.replayedFrom]（含原件 seq 2）')
     assert.match(h.text(), /#9/, '详情仍显示副本自己的 seq')
 
     h.click(rowNode(h, 11))
-    await after(h, 220)
+    assert.ok(await waitText(h, '全文11'), '切到普通行后详情必须取到该行全文')
     assert.equal(detailReplay(h), undefined, '普通行详情不得有副本说明')
     assert.doesNotMatch(h.text(), new RegExp(zhFrom(2)), '切到普通行后不得残留副本文案')
   } finally {
@@ -308,7 +321,7 @@ test('i18n：副本文案 zh / en 两本字典都有；en 端真执行不是硬�
     assert.match(String(copyRow.props.title), new RegExp(enFrom(2).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'en 行 title 必须带 en 说明')
 
     h.click(copyRow)
-    await after(h, 220)
+    assert.ok(await waitText(h, '全文9'), 'en 端详情必须在有限时间内取到全文')
     const info = detailReplay(h)
     assert.ok(info, 'en 端详情同样要有副本说明')
     assert.equal(h.textOf(info), enFrom(2), 'en 详情说明必须等于 enDict[panel.replayedFrom]')
@@ -328,7 +341,11 @@ test('搜索态：/search 命中行也带副本标识（按已加载 compact 行
     const input = h.findAll(n => n.type === 'input' && n.props.className === 'mopsSearch')[0]
     input.props.onChange({ target: { value: '问题' } })
     h.flush()
-    await after(h, 260)
+    const searched = await waitFor(async () => {
+      await h.settle()
+      return !!rowNode(h, 9)
+    })
+    assert.ok(searched, '搜索结果必须在有限时间内渲染（200ms 防抖 + /search）')
 
     const searchRow = rowNode(h, 9)
     assert.ok(searchRow, '搜索结果必须渲染副本 seq 的行')

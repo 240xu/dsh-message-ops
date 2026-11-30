@@ -16,7 +16,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mountClient } from './_render.js'
 import { readSource } from './_source.js'
-import { quarantineTimers } from './_timers.js'
+import { quarantineTimers, waitFor } from './_timers.js'
 
 const src = readSource()
 const BARE = '22222222-3333-4444-8555-666666666666'
@@ -216,10 +216,13 @@ test('写操作 409：面板切「运行中」→ 有限重查同步权威 runni
     assert.equal(buttonOf(h, 'mopsDanger').props.disabled, true, '运行中禁止删整会话')
     assert.equal(h.findAll(n => n.type === 'section')[0].props['aria-busy'], undefined, '动作落地后不再 busy')
 
-    // 1s/3s/8s 有限重查：服务端报告已停止 → 自动解锁（PA-1）
-    await new Promise(r => setTimeout(r, 1200))
-    await h.settle()
-    assert.doesNotMatch(h.text(), /会话正在运行/, '重查把 running 同步回权威值后横幅消失')
+    // 1s/3s/8s 有限重查：服务端报告已停止 → 自动解锁（PA-1）。
+    // 等「横幅消失」这个可观测不变量，而不是 sleep(1200) 赌 1s 定时器按时触发。
+    const unlocked = await waitFor(async () => {
+      await h.settle()
+      return !/会话正在运行/.test(h.text())
+    })
+    assert.ok(unlocked, '有限重查必须把 running 同步回权威值（3s 内横幅仍未消失）')
     assert.equal(buttonOf(h, 'mopsAction primary', /回滚到此条/).props.disabled, false, '停止运行后按钮重新可用')
     assert.equal(h.findAll(n => n.type === 'section')[0].props['aria-busy'], undefined)
   } finally {
@@ -272,7 +275,13 @@ test('分叉按钮条件：仅用户消息 + 未遮蔽 + 非运行中；成功�
 
     await pickRow(h, 2)
     h.click(forkBtn())
-    await new Promise(r => setTimeout(r, 220)) // 等全文取数（150ms 尾随防抖）
+    // 等全文取数（150ms 尾随防抖）真正完成：以 sessions.fork 被调用为可观测事件，
+    // 不再 sleep(220) 赌防抖定时器在慢机上按时触发。
+    const forked = await waitFor(async () => {
+      await h.settle()
+      return forks.length > 0
+    })
+    assert.ok(forked, '分叉必须真的调用 sessions.fork（3s 内未发生 = 全文取数/防抖卡住）')
     await h.settle()
 
     assert.deepEqual(forks, [{ sessionId: SID, atSeq: 4, increaseTitle: true }], 'atSeq = turnStartSeq-1（before 语义的闭区间边界）')
@@ -306,14 +315,23 @@ test('分叉取全文失败：点名「不会用摘要代替」，且不得调�
     openPanel(h)
     await h.settle()
     await pickRow(h, 2)
-    await new Promise(r => setTimeout(r, 220)) // 详情全文取数失败落地（snippet 回退）
+    // 等「摘要回退提示」出现（可观测不变量），不赌 150ms 防抖 + 失败落地的墙钟。
+    const noteShown = await waitFor(async () => {
+      await h.settle()
+      return h.findAll(n => n.props && n.props.className === 'mopsDetailNote').length === 1
+    })
+    assert.ok(noteShown, '全文取数失败必须在有限时间内回退并标注「只是摘要」')
     await h.settle()
     const note = h.findAll(n => n.props && n.props.className === 'mopsDetailNote')
     assert.equal(note.length, 1, '全文失败必须显式标注「这只是摘要」')
     assert.equal(h.textOf(note[0]), '原文读取失败，这里只是前 160 字摘要，不是完整消息。')
 
     h.click(buttonOf(h, 'mopsAction', /从此条分叉/))
-    await new Promise(r => setTimeout(r, 220))
+    const refused = await waitFor(async () => {
+      await h.settle()
+      return /读取原文失败，无法分叉/.test(h.text())
+    })
+    assert.ok(refused, '取全文失败必须在有限时间内给出「无法分叉」文案')
     await h.settle()
     assert.equal(forks.length, 0, '取不到全文时绝不 fork（那会把 160 字摘要写进新会话）')
     assert.match(h.text(), /读取原文失败，无法分叉（不会用摘要代替）。/)

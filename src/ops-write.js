@@ -182,7 +182,8 @@ export function materializeDisk(script, { startSeq, baseTime, version = 4 }) {
  * 调用方据 `state.windowOpened` 决定是否推进宿主 turn 游标。
  * @param {object} session 宿主会话（append 接口）
  * @param {object} script buildCommitScript / buildRestoreScript 的结果
- * @param {{windowOpened?:boolean, closed?:boolean, emitted?:Array}} [state] 跨 catch 读取的落盘状态
+ * @param {{windowOpened?:boolean, closed?:boolean, emitted?:Array, pendingStep?:{turn:number,step:number}|null,
+ *   stepOpened?:number|null, replayedSeqs?:number[], accountingWritten?:boolean}} [state] 跨 catch 读取的落盘状态
  * @returns {{windowOpened:boolean, closed:boolean, emitted:Array}} 状态（与入参同一对象）
  */
 export function applyScriptLive(session, script, state = {}) {
@@ -193,6 +194,10 @@ export function applyScriptLive(session, script, state = {}) {
   // 0.35.2（BUG-1/2）：记录**实际打开**的 step；失败时只能按它闭合。
   // null = 没有打开的 step（preamble 未执行 / step/start 抛错 / advance 的 step/end 已写）。
   if (!('stepOpened' in state)) state.stepOpened = null
+  // 0.52.1（disk-audit）：最后一次「已发 step/end、待开 step」的坐标。advance 的
+  // step/start 失败时 stepOpened 已是 null，但失败前落盘的重放副本仍需记账；
+  // 宿主只接受带**打开 step** 的 system/message，所以 catch 会按这个坐标重开一次。
+  if (!('pendingStep' in state)) state.pendingStep = null
   // 0.39.5（srv-audit D2）：postamble 被引擎拒绝时不能谎报 closed=true —— 日志会停在
   // 「turn/step 开、无闭合」，宿主下一次真实轮次后整份日志不可加载。失败明细进
   // state.closeFailures，调用方据此**不推进 turn 游标**并向上报 partial。
@@ -260,7 +265,9 @@ export function applyScriptLive(session, script, state = {}) {
         case 'advance':
           emit('step/end', { turn: step.turn, step: step.fromStep })
           state.stepOpened = null // step/end 已落，尚未开新 step
+          state.pendingStep = { turn: step.turn, step: step.toStep }
           emit('step/start', { turn: step.turn, step: step.toStep })
+          state.pendingStep = null
           state.stepOpened = step.toStep
           break
         case 'replay': {
@@ -278,8 +285,31 @@ export function applyScriptLive(session, script, state = {}) {
   } catch (error) {
     // 失败记账：重放已经落盘的副本必须被记录，否则进度会按「计划全部恢复」或
     // 「全未恢复」两头都错（前者剩余轮永久 409，后者重试产生重复副本）。
-    const stepOpen = typeof state.stepOpened === 'number'
-    if (script.kind === 'restore' && stepOpen && state.replayedSeqs.length > 0 && !state.accountingWritten) {
+    let accountingStep = typeof state.stepOpened === 'number' ? state.stepOpened : null
+    // 0.52.1（disk-audit）：advance 的 step/end 已落、step/start 被拒时 stepOpened=null，
+    // 而此前已有重放副本落盘 —— 旧实现因此**一条记账 notice 都不写**，下一次 restore
+    // 把同一批消息再重放一遍（真执行构造：3 条副本已落盘、进度 restoredSeqs=[]，
+    // 重试计划重放全部 4 条）。这里重试刚刚失败的那一次 step/start（step/end 之后
+    // 引擎期望的正是同一个 step 号），成功则补记账并正常闭合，失败则如实记录原因。
+    if (
+      script.kind === 'restore' &&
+      accountingStep === null &&
+      state.windowOpened &&
+      state.replayedSeqs.length > 0 &&
+      !state.accountingWritten &&
+      state.pendingStep
+    ) {
+      const retry = state.pendingStep
+      try {
+        emit('step/start', { turn: retry.turn, step: retry.step })
+        state.pendingStep = null
+        state.stepOpened = retry.step
+        accountingStep = retry.step
+      } catch (reopenError) {
+        state.accountingFailed = String((reopenError && reopenError.message) || reopenError).slice(0, 200)
+      }
+    }
+    if (script.kind === 'restore' && accountingStep !== null && state.replayedSeqs.length > 0 && !state.accountingWritten) {
       try {
         const pl = script.plan || {}
         const partialText =
@@ -288,7 +318,7 @@ export function applyScriptLive(session, script, state = {}) {
         const built = buildRestoreNoticeEvent({
           seq: 0,
           time: 0,
-          turnStep: { turn: script.win.turn, step: typeof state.stepOpened === 'number' ? state.stepOpened : script.win.step },
+          turnStep: { turn: script.win.turn, step: accountingStep },
           version: 4,
           text: partialText,
           restoreSeq: pl.restoreSeq,

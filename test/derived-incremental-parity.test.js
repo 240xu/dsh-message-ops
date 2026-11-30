@@ -324,6 +324,12 @@ test('性能：20k 事件派生 + 5 事件写批次的增量合并 ≤ 2ms 量�
   // 全量派生：读盘 + deriveFromEvents（写路径本来就要付这份成本，不计入增量预算）。
   const logPath = writeLog(events)
   const derived = await _internals.loadDerived(logPath)
+  // 同进程、同负载下校准「一次全量派生」的耗时：增量合并的成本必须远小于它。
+  // 绝对毫秒阈值在 CI 高负载下会假红（实测并行跑测试时单次采样 57ms），
+  // 而「增量 ≈ 全量」才是真正要抓的回归 —— 用比值把负载因子约掉。
+  const calibStart = performance.now()
+  _internals.deriveFromEvents(HEADER, events)
+  const calibMs = performance.now() - calibStart
   const primeOk = primeDerivedIncremental(derived, events)
   assert.equal(primeOk, true, 'prime 失败：事件与派生对不上')
   // 一次 revert 的 5 事件批次（synthetic turn/start + step/start + marker + step/end + turn/end）。
@@ -359,9 +365,14 @@ test('性能：20k 事件派生 + 5 事件写批次的增量合并 ≤ 2ms 量�
     samples.sort((a, b) => a - b)
     const warm = samples[2]
     const warmMax = samples[samples.length - 1]
-    assert.ok(cold <= 50, `增量合并（首次）耗时 ${cold.toFixed(3)}ms 超过 50ms 上限（目标 2ms 量级；审计口径全量重读 19.5s）`)
-    assert.ok(warm <= 50, `增量合并（稳态中位）耗时 ${warm.toFixed(3)}ms 超过 50ms 上限（目标 2ms 量级；审计口径全量重读 19.5s）`)
-    assert.ok(warmMax <= 50, `增量合并（稳态单次最大）耗时 ${warmMax.toFixed(3)}ms 超过 50ms 上限`)
+    // 预算 = max(绝对下限, 全量派生耗时 × 比例)：负载把两边一起放大，比值仍稳。
+    // 增量若退化成全量重算，warm/cold ≈ calibMs 必定超过 calibMs×0.5。
+    const mergeBudget = Math.max(50, calibMs * 0.5)
+    assert.ok(cold <= mergeBudget, `增量合并（首次）耗时 ${cold.toFixed(3)}ms 超过预算 ${mergeBudget.toFixed(1)}ms（全量派生 ${calibMs.toFixed(1)}ms；目标 2ms 量级；审计口径全量重读 19.5s）`)
+    assert.ok(warm <= mergeBudget, `增量合并（稳态中位）耗时 ${warm.toFixed(3)}ms 超过预算 ${mergeBudget.toFixed(1)}ms（全量派生 ${calibMs.toFixed(1)}ms；目标 2ms 量级；审计口径全量重读 19.5s）`)
+    // 单次最大值只兜 GC 抖动：预算远宽于中位数（12 倍负载实测 57ms 仍属噪声）。
+    const jitterBudget = Math.max(250, calibMs * 2)
+    assert.ok(warmMax <= jitterBudget, `增量合并（稳态单次最大）耗时 ${warmMax.toFixed(3)}ms 超过抖动预算 ${jitterBudget.toFixed(1)}ms`)
     assert.deepEqual(incWarm.messages, inc.messages, '同一 base 的重复 apply 必须幂等')
     assert.equal(inc.messages.length, derived.messages.length + 1, '批次应只新增 1 条消息行（marker），派生错误地重算了整份日志')
     assert.equal(inc.frameCount, derived.frameCount + 1)
@@ -376,13 +387,13 @@ test('性能：20k 事件派生 + 5 事件写批次的增量合并 ≤ 2ms 量�
     const started2 = performance.now()
     const inc2 = applyDerivedBatch(inc, restoreBatch, { texts: derivedTextsOf(inc), framesAdded: 1 })
     const elapsed2 = performance.now() - started2
-    assert.ok(elapsed2 <= 50, `第二次（restore）增量合并耗时 ${elapsed2.toFixed(3)}ms 超过 50ms 上限`)
+    assert.ok(elapsed2 <= mergeBudget, `第二次（restore）增量合并耗时 ${elapsed2.toFixed(3)}ms 超过预算 ${mergeBudget.toFixed(1)}ms（全量派生 ${calibMs.toFixed(1)}ms）`)
     const restoreRows = restoreBatch.filter(e => ['user/message', 'assistant/message', 'system/message', 'developer/message', 'tool/call'].includes(e.type)).length
     assert.equal(inc2.messages.length, inc.messages.length + restoreRows, 'restore 批次应逐条追加副本+notice 行')
     // 把实测数字带进测试输出，便于与审计数据对照。
     console.log(
       `[perf] 20k 事件 derived：revert 5 事件批次 冷 ${cold.toFixed(3)}ms / 稳态中位 ${warm.toFixed(3)}ms（5 次采样，最大 ${warmMax.toFixed(3)}ms），` +
-        `restore ${restoreBatch.length} 事件批次 ${elapsed2.toFixed(3)}ms（全量冷读审计 19.5s）`,
+        `restore ${restoreBatch.length} 事件批次 ${elapsed2.toFixed(3)}ms（全量派生基线 ${calibMs.toFixed(1)}ms；全量冷读审计 19.5s）`,
     )
   } finally {
     fs.promises.readFile = realReadFile

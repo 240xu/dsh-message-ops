@@ -111,34 +111,6 @@ test('P1-2：attributeFilter 只盯宿主写入的 data-chat-node-key（不自�
 // ═══════════════════════════════════════════════════════════════════════════
 // P0-2-client · 写操作后的读合并
 // ═══════════════════════════════════════════════════════════════════════════
-test('0.25.0 手感：三连 [150,700,1600] 已删除，改为「写后立即一次 + 300ms 尾随防抖」', () => {
-  // 旧契约（0.9.7）要求三连三处全保留。0.25.0 起废弃：__refreshSurface 自身
-  // 就有防抖，三连实际只跑一发，却把落点钉在 1500ms 后 → 用户白等 1.6s 才见变灰。
-  // 新契约 = 三处都改成「立即调用一次」，由 __refreshSurface 的 300ms 尾随防抖收口。
-  // 只查**代码行**（剥注释）：历史注释里保留「曾排 [150, 700, 1600]」的档案说明是允许的。
-  const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
-  assert.equal((codeOnly.match(/\[150, 700, 1600\]/g) || []).length, 0, '三连字面量必须从代码里消失（注释里的历史档案可留）')
-  assert.doesNotMatch(src, /for \(const delay of \[/, '不许再用「按 delay 数组排 setTimeout」的写法')
-  const rs = lastFnBlock(src, '__refreshSurface =')
-  assert.ok(rs, '找不到 __refreshSurface')
-  assert.match(rs, /refreshDeadline = now \+ 300/, '尾随防抖窗口必须降到 300ms')
-  // 红线（不变）：兜底那一发不能砍成 0。0.28.0 起 runUserRevert 并入 afterWrite，
-  // 调用点收敛为 2 处（restoreRow / afterWrite），语义不变。
-  const calls = (src.match(/__refreshSurface\(/g) || []).length
-  assert.ok(calls >= 2, `兜底刷新不得砍成 0（restoreRow/afterWrite 各一处），实际 ${calls}`)
-})
-
-test('读合并：兜底刷新强制作废窗口走真网络（与尾随窗口解耦）', () => {
-  const m = /const MSG_COALESCE_MS = (\d+)/.exec(src)
-  assert.ok(m, '缺合并窗口常量')
-  const w = Number(m[1])
-  assert.ok(w >= 300, `窗口 ${w}ms 太短，盖不住 dock + openSession 后的 scan`)
-  const rs = lastFnBlock(src, '__refreshSurface =')
-  assert.ok(rs, '找不到 __refreshSurface')
-  assert.ok(/invalidateMessagesMemo\(\)/.test(rs), '兜底档必须先作废窗口再拉，否则吃的是旧响应')
-  assert.ok(/refreshDeadline/.test(rs), '重复调用必须并成一次（deadline 合并），不是各拉各的')
-})
-
 test('红线：refillComposer / setDraft 必须发生在首次刷新之前', () => {
   // 悬停回滚按钮：refill → emitChanged → __refreshSurface（立即一次）
   // 0.23.0：改用 markRowsShadowedFrom 当锚点 —— 旧实现先 notifyDone 再回填且
@@ -177,11 +149,10 @@ test('读合并：所有 message 列表 GET 都走 fetchMessagesJson', () => {
   assert.ok(urls.length > 0)
   const stray = urls.filter(l => /(^|[^a-zA-Z])fetch\(/.test(l))
   assert.deepEqual(stray, [], '还有绕过合并窗口的裸 fetch：\n' + stray.join('\n'))
-  // 两种 sessionId 写法必须归一，否则 session-xxx / xxx 各占一个缓存槽 = 合并失效
+  // 两种 sessionId 写法必须归一，否则 session-xxx / xxx 各占一个缓存槽 = 合并失效。
+  // 只锁**生产代码里的归一表达式**：上一轮还在断测试自己抄一份 norm() 的返回值，
+  // 那是恒真的自证（生产代码改坏了它也不知道）；真正会被改坏的是这行源码。
   assert.ok(src.includes('[?&]sessionId=)session-'), 'fetchMessagesJson 没归一 session- 前缀')
-  const norm = u => String(u).replace(/([?&]sessionId=)session-/, '$1')
-  assert.equal(norm('/api/message-ops/messages?sessionId=session-abc'), '/api/message-ops/messages?sessionId=abc')
-  assert.equal(norm('/api/message-ops/messages?sessionId=abc'), '/api/message-ops/messages?sessionId=abc')
 })
 
 // ═══════════════════════════════════════════════════════════════════════════

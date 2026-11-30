@@ -192,9 +192,51 @@ test('(a) advance 的 step/start 抛错：只写 advance 的一次 step/end，�
   assert.equal(state.closed, true)
   assert.equal(state.stepOpened, null, 'step/start 失败后没有打开的 step')
   assert.equal(attempts.filter(a => a.type === 'step/end').length, 1, 'advance 的 step/end 一次；闭合不得再写')
-  assert.equal(attempts.filter(a => a.type === 'step/start' && a.step === 2).length, 1, '失败的 step/start 不得重试')
+  // 0.52.1（disk-audit）：此前的重放副本已落盘，但 step 没开就写不了记账 notice。
+  // 唯一合法的补救是重开刚刚被拒的那个 step（同一个 step 号）→ 至多重试一次；
+  // 引擎持续拒绝时如实记 accountingFailed，不伪造新 step 号。
+  assert.equal(
+    attempts.filter(a => a.type === 'step/start' && a.step === 2).length,
+    2,
+    '失败的 step/start 只允许为补记账重试一次',
+  )
+  assert.equal(state.accountingWritten, false, 'step 打不开就不能写记账 notice')
+  assert.ok(state.accountingFailed, '重开失败必须留下可诊断原因')
+  assert.equal(attempts.filter(a => a.type === 'step/start' && a.step === 3).length, 0, '不得伪造新的 step 号')
   assert.equal(attempts.filter(a => a.type === 'turn/end').length, 1)
   if (HOST_PRESENT) assert.doesNotThrow(() => validateAppended(log), 'turn/end 可在无 open step 时闭合')
+})
+
+test('0.52.1：advance 的 step/start 瞬时失败 → 重开 step 补记账，重试不再重复重放', { skip: hostSkip }, () => {
+  // disk-audit 构造：此前的重放副本已落盘，但 advance 的 step/start 被拒 → 没有打开的
+  // step 就写不了 system/message 记账 notice。旧实现直接放弃记账，下一次 restore 的
+  // restoredSeqs 为空 → 把同一批消息再重放一遍（重复副本）。修复：按刚刚失败的那个
+  // step 号重开一次（step/end 之后引擎期望的正是它），补记账后正常闭合。
+  _resetReplaceShape()
+  const script = buildRestoreScript({ win: WIN, plan: restorePlan() })
+  const { session, attempts, log } = makeSession()
+  const realAppend = session.append
+  let failedOnce = false
+  session.append = (type, data, opts) => {
+    if (type === 'step/start' && data && data.step === 2 && !failedOnce) {
+      failedOnce = true
+      throw new Error('transient flush failure')
+    }
+    return realAppend(type, data, opts)
+  }
+  const state = { windowOpened: false, closed: false, emitted: [] }
+  assert.throws(() => applyScriptLive(session, script, state), /transient flush failure/, '原始错误必须原样上抛')
+  assert.equal(state.closed, true, '补记账后窗口必须正常闭合')
+  assert.equal(state.accountingWritten, true, '重开 step 成功 → 记账 notice 必须落盘')
+  assert.equal(state.accountingFailed, undefined)
+  const notice = log.find(e => e.type === 'system/message' && e.data.restoresSeq === 20)
+  assert.ok(notice, '必须有记账 notice')
+  assert.deepEqual(notice.data.restoredSourceSeqs, [3, 4, 5], '只记账实际落盘的三条副本')
+  assert.equal(notice.data.step, 2, '记账写在重开的 step')
+  assert.equal(attempts.filter(a => a.type === 'step/start').length, 2, '重开恰好一次')
+  assert.equal(attempts.filter(a => a.type === 'step/end').length, 2, 'advance 的 step/end + 闭合重开 step')
+  assert.equal(attempts.filter(a => a.type === 'turn/end').length, 1, '闭合只写一次')
+  assert.doesNotThrow(() => validateAppended(log), '宿主校验器必须接受「重开 step + 记账 + 闭合」的日志')
 })
 
 test('(d) postamble step/end 被拒：吞掉、不重试、整体不抛，但**不得谎报 closed**', () => {

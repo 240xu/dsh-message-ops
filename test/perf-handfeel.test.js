@@ -11,6 +11,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readSource, blockAt } from './_source.js'
+import { captureTimers } from './_timers.js'
 
 const src = readSource()
 
@@ -202,6 +203,11 @@ test('1a 形状：三连 [150,700,1600] 彻底消失，且不再有「按 delay 
   // 0.28.0：runUserRevert 的收尾并入 afterWrite —— 调用点从 3 处收敛为 2 处
   // （afterWrite 与 restoreRow），语义不变：写操作后仍有兜底重算隐藏。
   assert.ok(sites.length >= 2, `兜底刷新调用必须保留（restoreRow / afterWrite），实际 ${sites.length} 处`)
+  // 只数「全文件 >=2 处」会被面板自己的成功回调用满：afterWrite 那一发被删掉也仍然绿。
+  // 必须点名 afterWrite（写操作收尾单点）里仍有兜底刷新。
+  const afterWrite = blockAt(src, 'var afterWrite =')
+  assert.ok(afterWrite, '找不到 afterWrite（写后收尾单点）')
+  assert.match(afterWrite, /__refreshSurface\(bare\)/, 'afterWrite 必须仍触发兜底重算隐藏')
 })
 
 test('1b 形状：__refreshSurface 尾随防抖 = 300ms，且仍是「真网络 + 重算隐藏」', () => {
@@ -209,6 +215,10 @@ test('1b 形状：__refreshSurface 尾随防抖 = 300ms，且仍是「真网络 
   assert.ok(rs, '找不到 __refreshSurface')
   assert.match(rs, /refreshDeadline = now \+ 300/, '尾随窗口必须降到 300ms')
   assert.doesNotMatch(rs, /now \+ 1500/, '1500ms 落点必须消失')
+  // 合并窗口必须盖得住「dock 写完 → openSession → scan」这一段（否则兜底那一发吃的是旧响应）。
+  const coalesce = /const MSG_COALESCE_MS = (\d+)/.exec(src)
+  assert.ok(coalesce, '缺读合并窗口常量 MSG_COALESCE_MS')
+  assert.ok(Number(coalesce[1]) >= 300, `合并窗口 ${coalesce[1]}ms 太短，盖不住 dock + openSession 后的 scan`)
   // 0.50.0：兜底档的约束从「必须打网络」精确化为「必须是写后真值」——
   // 写后刚拉到的那发缓存可以复用（省一次重复 GET），早于本次写盘的缓存必须作废。
   assert.match(rs, /if \(!memoIsPostWrite\(\)\) invalidateMessagesMemo\(\)/, '兜底必须按「是否写后真值」决定是否作废缓存')
@@ -217,7 +227,7 @@ test('1b 形状：__refreshSurface 尾随防抖 = 300ms，且仍是「真网络 
   assert.match(rs, /if \(rowsCache\) rowsCache\.at = 0/, '调用当下就要作废行缓存')
 })
 
-test('1c 真执行：__refreshSurface 连调 3 次只发 1 次请求（防抖合并）', async () => {
+test('1c 真执行：__refreshSurface 连调 3 次只留 1 个尾随任务（防抖合并，不依赖墙钟）', async () => {
   const at = src.indexOf('var refreshTimer = null')
   const end = src.indexOf('var scan = () =>', at)
   assert.ok(at >= 0 && end > at, '找不到刷新器闭包')
@@ -228,8 +238,17 @@ test('1c 真执行：__refreshSurface 连调 3 次只发 1 次请求（防抖合
     fetches += 1
     return Promise.resolve({ sid: String(sid).replace(/^session-/, ''), idx: { total: 0, shadowed: new Set(), visibleTurns: new Set() } })
   }
-  // 抽出的闭包通过 arguments 注入外部依赖：rowsCache / bareSessionId /
-  // __currentSessionId / invalidateMessagesMemo / fetchRows / applySurfaceVisibility / document
+  // 注入假定时器取代墙钟：断言「排了几次 / 留下哪一次 / 落点多少」全部确定性，
+  // 慢机上不会因为事件循环延迟而假红（旧写法 sleep 180ms + 断言「还没发」）。
+  const scheduled = []
+  const fakeSetTimeout = (fn, delay) => {
+    const timer = { fn, delay, cleared: false }
+    scheduled.push(timer)
+    return timer
+  }
+  const fakeClearTimeout = timer => {
+    if (timer) timer.cleared = true
+  }
   // eslint-disable-next-line no-new-func
   const make = new Function(
     'rowsCache',
@@ -240,6 +259,8 @@ test('1c 真执行：__refreshSurface 连调 3 次只发 1 次请求（防抖合
     'fetchRows',
     'applySurfaceVisibility',
     'document',
+    'setTimeout',
+    'clearTimeout',
     `${src.slice(at, end)}; return __refreshSurface`,
   )
   const refresh = make(
@@ -253,15 +274,20 @@ test('1c 真执行：__refreshSurface 连调 3 次只发 1 次请求（防抖合
       applied += 1
     },
     { body: new El('body') },
+    fakeSetTimeout,
+    fakeClearTimeout,
   )
   assert.equal(typeof refresh, 'function', '抽出的 __refreshSurface 必须可调用')
   refresh('session-abc')
   refresh('session-abc')
   refresh('session-abc')
-  // 防抖落点在 ~300ms：200ms 时还一发都没发（证明不再白等 1.6s）
-  await new Promise(r => setTimeout(r, 180))
-  assert.equal(fetches, 0, `180ms 时不应已发请求（旧实现要等 1.6s，新实现 300ms 时才发）`)
-  await new Promise(r => setTimeout(r, 220))
+  const liveTimers = scheduled.filter(timer => !timer.cleared)
+  assert.equal(scheduled.length, 3, '每次调用都必须重新排程（尾随语义 = 等最后一次）')
+  assert.equal(liveTimers.length, 1, `连调 3 次只许留 1 个待触发任务（实际 ${liveTimers.length} 个）`)
+  const delay = liveTimers[0].delay
+  assert.ok(delay > 0 && delay <= 500, `尾随落点必须是「几百毫秒」量级（旧实现 1600ms），实际 ${delay}ms`)
+  liveTimers[0].fn()
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(fetches, 1, `连调 3 次必须只发 1 次请求（实际 ${fetches} 次）`)
   assert.equal(applied, 1, '隐藏重算必须跑且只跑一次')
 })
@@ -272,24 +298,39 @@ test('1d 真执行：尾随刷新跨会话必须丢弃（不把旧会话 idx 刷
   let fetches = 0
   let applied = 0
   const rowsCache = { sid: null, rows: null, at: 0, running: false }
+  // `__currentSessionId` 注入带 toString 的对象：闭包每次读都通过 String() 取到当前会话，
+  // 因此可以在同一条用例里真正模拟「刷新排程后用户切走」（旧夹具传普通对象，
+  // bareSessionId 恒为 '[object Object]'，会话门从一开始就不成立 = 假绿）。
+  const current = { id: 'session-old', toString() { return this.id } }
+  const scheduled = []
+  const fakeSetTimeout = (fn, delay) => {
+    const timer = { fn, delay, cleared: false }
+    scheduled.push(timer)
+    return timer
+  }
+  const fakeClearTimeout = timer => {
+    if (timer) timer.cleared = true
+  }
   // eslint-disable-next-line no-new-func
   const make = new Function(
     'rowsCache',
     'bareSessionId',
     '__currentSessionId',
     'invalidateMessagesMemo',
+    'memoIsPostWrite',
     'fetchRows',
     'applySurfaceVisibility',
     'document',
+    'setTimeout',
+    'clearTimeout',
     `${src.slice(at, end)}; return __refreshSurface`,
   )
-  // 注意：闭包里读的是「当时的」__currentSessionId —— 这里用 getter 模拟会话已切走
-  const holder = { id: 'session-old' }
   const refresh = make(
     rowsCache,
     id => String(id || '').replace(/^session-/, ''),
-    holder,
+    current,
     () => {},
+    () => false,
     sid => {
       fetches += 1
       return Promise.resolve({ sid, idx: {} })
@@ -298,12 +339,28 @@ test('1d 真执行：尾随刷新跨会话必须丢弃（不把旧会话 idx 刷
       applied += 1
     },
     { body: new El('body') },
+    fakeSetTimeout,
+    fakeClearTimeout,
   )
+  // 对照：会话没切走时，同样的流程必须真的发出请求（证明下面的 0 不是恒真）。
   refresh('session-old')
-  holder.id = 'session-new'
-  await new Promise(r => setTimeout(r, 420))
-  assert.equal(fetches, 0, '会话已切走 → 尾随刷新必须放弃（否则旧 idx 污染新会话）')
-  assert.equal(applied, 0)
+  const firstLive = scheduled.filter(timer => !timer.cleared)
+  assert.equal(firstLive.length, 1, '尾随任务必须已排程')
+  firstLive[0].cleared = true
+  firstLive[0].fn()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(fetches, 1, '会话未切走时尾随刷新必须生效（对照）')
+  assert.equal(applied, 1)
+  // 真正切走：刷新排程后 `__currentSessionId` 变了，尾随任务必须放弃。
+  refresh('session-old')
+  current.id = 'session-new'
+  const liveTimers = scheduled.filter(timer => !timer.cleared)
+  assert.equal(liveTimers.length, 1, '切会话前尾随任务必须已排程（否则本条是空断言）')
+  liveTimers[0].cleared = true
+  liveTimers[0].fn()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(fetches, 1, '会话已切走 → 尾随刷新必须放弃（否则旧 idx 污染新会话）')
+  assert.equal(applied, 1)
 })
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -453,37 +510,53 @@ test('4c 真执行：同一 seq 两次 pick 只发 1 次 /text（命中缓存零
     return { ok: true, status: 200, json: async () => ({ ok: true, text: 'FULL TEXT of ' + String(url) }) }
   })
   const load = testApi.loadPanelText
-  assert.equal(typeof load, 'function', '__test.loadPanelText 必须导出（否则本条真执行蒸发）')
-  const debounce = testApi.PANEL_TEXT_DEBOUNCE_MS
-  assert.ok(debounce <= 200, `尾随防抖必须 ≤200ms，实际 ${debounce}ms`)
+  const timers = captureTimers()
+  try {
+    assert.equal(typeof load, 'function', '__test.loadPanelText 必须导出（否则本条真执行蒸发）')
+    assert.ok(testApi.PANEL_TEXT_DEBOUNCE_MS <= 200, `尾随防抖必须 ≤200ms，实际 ${testApi.PANEL_TEXT_DEBOUNCE_MS}ms`)
 
-  const first = await load('session-abc', 7)
-  assert.equal(first, 'FULL TEXT of ' + calls[0], '必须拿到 /text 的全文（不是 null、不是 snippet）')
-  assert.equal(calls.length, 1, '第一次 pick 必须发 1 次请求')
+    const p1 = load('session-abc', 7)
+    assert.equal(timers.live.length, 1, '首次取数必须排一个尾随任务（不是立刻发请求）')
+    await timers.flush()
+    const first = await p1
+    assert.equal(first, 'FULL TEXT of ' + calls[0], '必须拿到 /text 的全文（不是 null、不是 snippet）')
+    assert.equal(calls.length, 1, '第一次 pick 必须发 1 次请求')
 
-  const second = await load('session-abc', 7)
-  assert.equal(second, first, '第二次 pick 必须命中缓存、返回同一份全文')
-  assert.equal(calls.length, 1, `同一 seq 两次 pick 只许 1 次请求（实际 ${calls.length} 次）`)
+    const second = await load('session-abc', 7)
+    assert.equal(second, first, '第二次 pick 必须命中缓存、返回同一份全文')
+    assert.equal(timers.live.length, 0, '缓存命中不得再排任何取数任务')
+    assert.equal(calls.length, 1, `同一 seq 两次 pick 只许 1 次请求（实际 ${calls.length} 次）`)
 
-  await load('session-xyz', 7)
-  assert.equal(calls.length, 2, '不同会话必须各自取数（缓存键带 sessionId，不许串台）')
+    const p3 = load('session-xyz', 7)
+    await timers.flush()
+    await p3
+    assert.equal(calls.length, 2, '不同会话必须各自取数（缓存键带 sessionId，不许串台）')
+  } finally {
+    timers.restore()
+  }
 })
 
-test('4d 真执行：150ms 内连换两条只发最后一次请求，前一次以 null 收尾', async () => {
+test('4d 真执行：防抖窗口内连换两条只发最后一次，前一次以 null 收尾', async () => {
   const calls = []
   const testApi = loadPlugin(async url => {
     calls.push(String(url))
     return { ok: true, status: 200, json: async () => ({ ok: true, text: 'FULL:' + String(url) }) }
   })
   const load = testApi.loadPanelText
-  const p1 = load('s', 1)
-  await new Promise(r => setTimeout(r, 40))
-  const p2 = load('s', 2)
-  const [r1, r2] = await Promise.all([p1, p2])
-  assert.equal(r1, null, '被取代的那次必须以 null 收尾（调用方按 detailReq 丢弃）')
-  assert.match(String(r2), /seq=2/, '停下来看的那条必须拿到全文')
-  assert.equal(calls.length, 1, `划动过程中只许发 1 次请求（实际 ${calls.length} 次）`)
-  assert.match(calls[0], /seq=2/, '发出去的必须是最后停留的那条')
+  const timers = captureTimers()
+  try {
+    const p1 = load('s', 1)
+    const p2 = load('s', 2) // 同一拍内改选 → 前一次被取代
+    assert.equal(timers.live.length, 1, '被取代的那次必须撤回定时器（只留最后一次）')
+    await timers.flush()
+    const [r1, r2] = await Promise.all([p1, p2])
+    assert.equal(r1, null, '被取代的那次必须以 null 收尾（调用方按 detailReq 丢弃）')
+    assert.match(String(r2), /seq=2/, '停下来看的那条必须拿到全文')
+    assert.equal(calls.length, 1, `划动过程中只许发 1 次请求（实际 ${calls.length} 次）`)
+    assert.match(calls[0], /seq=2/, '发出去的必须是最后停留的那条')
+  } finally {
+    timers.restore()
+  }
 })
 
 test('4e 真执行：失败不缓存（一次抖动不许把详情永久钉在 snippet 上）', async () => {
@@ -495,13 +568,22 @@ test('4e 真执行：失败不缓存（一次抖动不许把详情永久钉在 s
     return { ok: true, status: 200, json: async () => ({ ok: true, text: 'RECOVERED' }) }
   })
   const load = testApi.loadPanelText
-  const bad = await load('s', 9)
-  assert.equal(bad, null, '失败必须返回 null（pick 回退 snippet，保持「不是全文」语义）')
-  assert.equal(calls.length, 1)
-  fail = false
-  const good = await load('s', 9)
-  assert.equal(good, 'RECOVERED', '失败结果不许进缓存 —— 重试必须能真的取到')
-  assert.equal(calls.length, 2, '重试必须真的再发一次请求')
+  const timers = captureTimers()
+  try {
+    const badP = load('s', 9)
+    await timers.flush()
+    const bad = await badP
+    assert.equal(bad, null, '失败必须返回 null（pick 回退 snippet，保持「不是全文」语义）')
+    assert.equal(calls.length, 1)
+    fail = false
+    const goodP = load('s', 9)
+    await timers.flush()
+    const good = await goodP
+    assert.equal(good, 'RECOVERED', '失败结果不许进缓存 —— 重试必须能真的取到')
+    assert.equal(calls.length, 2, '重试必须真的再发一次请求')
+  } finally {
+    timers.restore()
+  }
 })
 
 test('4f 真执行：清缓存后同一 seq 必须重新取数（emitChanged 的失效路径）', async () => {
@@ -512,31 +594,51 @@ test('4f 真执行：清缓存后同一 seq 必须重新取数（emitChanged 的
   })
   const load = testApi.loadPanelText
   const clear = testApi.clearPanelTextCache
-  assert.equal(typeof clear, 'function', '__test.clearPanelTextCache 必须导出')
-  await load('s', 5)
-  assert.equal(calls.length, 1)
-  clear()
-  const after = await load('s', 5)
-  assert.equal(calls.length, 2, `清缓存后必须重新取数（实际仍是 ${calls.length} 次 = 没清）`)
-  assert.equal(after, 'T2', '重新取到的必须是新数据')
+  const timers = captureTimers()
+  try {
+    assert.equal(typeof clear, 'function', '__test.clearPanelTextCache 必须导出')
+    const p1 = load('s', 5)
+    await timers.flush()
+    await p1
+    assert.equal(calls.length, 1)
+    clear()
+    const p2 = load('s', 5)
+    await timers.flush()
+    const after = await p2
+    assert.equal(calls.length, 2, `清缓存后必须重新取数（实际仍是 ${calls.length} 次 = 没清）`)
+    assert.equal(after, 'T2', '重新取到的必须是新数据')
+  } finally {
+    timers.restore()
+  }
 })
 
 test('4g 真执行：同一 seq 在途请求共享一个 promise（单飞，不重复发）', async () => {
   const calls = []
+  let release = null
+  const gate = new Promise(resolve => {
+    release = resolve
+  })
   const testApi = loadPlugin(async url => {
     calls.push(String(url))
-    await new Promise(r => setTimeout(r, 30))
+    await gate
     return { ok: true, status: 200, json: async () => ({ ok: true, text: 'ONE' }) }
   })
   const load = testApi.loadPanelText
-  const p1 = load('s', 3)
-  // 等过防抖窗口，让第一条真正进入「在飞」状态
-  await new Promise(r => setTimeout(r, 170))
-  const p2 = load('s', 3)
-  const [a, b] = await Promise.all([p1, p2])
-  assert.equal(a, 'ONE')
-  assert.equal(b, 'ONE')
-  assert.equal(calls.length, 1, `在途请求必须共享，实际发了 ${calls.length} 次`)
+  const timers = captureTimers()
+  try {
+    const p1 = load('s', 3)
+    await timers.flush() // 防抖窗口过去，请求进入在途（被 gate 挡住）
+    assert.equal(calls.length, 1, '首次取数必须已进入在途（否则单飞断言是空转）')
+    const p2 = load('s', 3)
+    assert.equal(timers.live.length, 0, '在途命中不得再排取数任务（单飞）')
+    release()
+    const [a, b] = await Promise.all([p1, p2])
+    assert.equal(a, 'ONE')
+    assert.equal(b, 'ONE')
+    assert.equal(calls.length, 1, `在途请求必须共享，实际发了 ${calls.length} 次`)
+  } finally {
+    timers.restore()
+  }
 })
 
 // ═══════════════════════════════════════════════════════════════════════════

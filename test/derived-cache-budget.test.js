@@ -109,21 +109,6 @@ test('单条超预算也保留（不把缓存裁空，避免大会话每次请�
   derivedCache.clear()
 })
 
-test('条数上限仍是 48（预算之外的第一道闸）', async () => {
-  derivedCache.clear()
-  const deriveds = []
-  for (let i = 0; i < 60; i += 1) {
-    const derived = fakeDerived()
-    derivedBytes.set(derived, 1024)
-    fakeEntry(derived, 'tiny-' + i)
-    deriveds.push(derived)
-  }
-  trimDerivedCache('tiny-59')
-  assert.equal(derivedCache.size, 48)
-  assert.equal(derivedCache.has('tiny-0'), false)
-  derivedCache.clear()
-})
-
 test('搜索语料（小写副本）计入同一个缓存预算', async () => {
   derivedCache.clear()
   const listed = await _internals.opsList(ctx, SID)

@@ -294,15 +294,31 @@ async function stripMetadata(ctx, sessionId, meta, warnings = []) {
 
   const ws = workspaceDomain(ctx)
   if (ws && typeof ws.table === 'function') {
+    let workspaces = null
     try {
-      const workspaces = ws.table('workspaces')
-      for (const [wid, rec] of workspaces.entries()) {
-        if (!rec || !Array.isArray(rec.sessionIds)) continue
-        const next = rec.sessionIds.filter(x => !variants.includes(x))
-        if (next.length !== rec.sessionIds.length) await workspaces.put(wid, { ...rec, sessionIds: next })
+      workspaces = ws.table('workspaces')
+    } catch (error) {
+      noteMetaFailure(warnings, 'workspace membership', error)
+    }
+    if (workspaces && typeof workspaces.entries === 'function') {
+      // 0.52.1（disk-audit）：旧实现用一个 try 包住整个循环并静默吞错 —— 某一条
+      // workspace 记录更新失败时「会话文件已搬走、成员却还在」，UI 上就是
+      // 「workspace 里有会话、磁盘没有」的幽灵行，而且响应里连 warning 都没有。
+      // 逐条收集，失败可见（语义仍不阻断：文件已经搬走，元数据可由宿主重建）。
+      try {
+        for (const [wid, rec] of workspaces.entries()) {
+          if (!rec || !Array.isArray(rec.sessionIds)) continue
+          const next = rec.sessionIds.filter(x => !variants.includes(x))
+          if (next.length === rec.sessionIds.length) continue
+          try {
+            await workspaces.put(wid, { ...rec, sessionIds: next })
+          } catch (error) {
+            noteMetaFailure(warnings, `workspace ${wid} membership`, error)
+          }
+        }
+      } catch (error) {
+        noteMetaFailure(warnings, 'workspace membership', error)
       }
-    } catch {
-      /* unit absent */
     }
   }
   if (ws && ws.global) {
@@ -406,22 +422,108 @@ async function restoreMetadata(ctx, sessionId, meta, warnings = []) {
   }
 }
 
+/**
+ * 把底层存储错误转成**可操作**的 OpsError。
+ *
+ * 0.52.1（disk-audit）：此前 ENOSPC/EACCES 原样上抛，`publicErrorOf` 把非 OpsError
+ * 一律 500 并脱敏成「internal error」——用户只看到「内部错误」，不知道是磁盘满了还是
+ * 目录没权限，也没有「日志本身未损坏」这条关键信息。recovery 状态（会话文件是否已
+ * 搬走）由调用方决定措辞，这里只保证状态码与建议可见。
+ * @param {string} action 正在做的事（出现在错误文案里）
+ * @param {string} target 涉及的路径
+ * @param {unknown} error 原始错误
+ * @returns {OpsError} 带状态码与建议的错误
+ */
+function storageError(action, target, error) {
+  const code = error && error.code
+  const detail = String((error && error.message) || error).slice(0, 200)
+  if (code === 'ENOSPC' || code === 'EDQUOT') {
+    return new OpsError(`${action} failed: ${target} is out of disk space (${detail}); free space, then retry — the session log itself is unchanged`, 507)
+  }
+  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+    return new OpsError(`${action} failed: permission denied on ${target} (${detail}); fix the permissions of the dsh data directory, then retry`, 403)
+  }
+  return new OpsError(`${action} failed for ${target}: ${detail}`, 500)
+}
+
+/**
+ * 搬目录（同盘 rename；跨盘退回 copy+delete）。
+ *
+ * 跨盘复制失败时必须清掉**本次新建**的目标目录：目标是 `sessions/<slug>/<id>/`，
+ * 半份复制会让宿主看到一个日志损坏/缺失的会话，并且再次 restore 会被
+ * 「session directory already exists」永久挡住（0.52.1 disk-audit 实测构造）。
+ * 目标在复制前已存在时不删（那是别人的数据，`errorOnExist` 语义照旧）。
+ * @param {string} src 源目录
+ * @param {string} dst 目标目录
+ * @returns {void}
+ */
 function moveDir(src, dst) {
   fs.mkdirSync(path.dirname(dst), { recursive: true })
   try {
     fs.renameSync(src, dst)
+    return
   } catch (err) {
     if (!err || err.code !== 'EXDEV') throw err
-    fs.cpSync(src, dst, { recursive: true, errorOnExist: true })
-    fs.rmSync(src, { recursive: true, force: true })
   }
+  const dstExisted = fs.existsSync(dst)
+  try {
+    fs.cpSync(src, dst, { recursive: true, errorOnExist: true })
+  } catch (copyError) {
+    if (!dstExisted) {
+      try {
+        fs.rmSync(dst, { recursive: true, force: true })
+      } catch {
+        /* 保留原始错误：残留目标最多是空目录，源目录仍完整 */
+      }
+    }
+    throw copyError
+  }
+  fs.rmSync(src, { recursive: true, force: true })
 }
 
+/**
+ * 原子写回收站清单：tmp → fsync → rename（再尽力 fsync 目录）。
+ *
+ * `writeFileSync` + rename 只保证「不出现半个 manifest.json」，不保证 rename 之后
+ * 内容已落盘：断电可能留下空/旧的清单（条目变 corrupt 或回退到上一状态）。这里
+ * 在 rename 前对 tmp 做 fsync；失败路径一定删掉 tmp，避免半写文件被 `listTrash`
+ * 当「损坏条目」反复暴露。
+ * @param {string} dir 回收站条目目录
+ * @param {object} manifest 清单内容
+ * @returns {void}
+ * @throws {OpsError} 磁盘满/无权限/IO 错误（带恢复建议）
+ */
 function writeManifest(dir, manifest) {
-  fs.mkdirSync(dir, { recursive: true })
   const tmp = path.join(dir, 'manifest.json.tmp')
-  fs.writeFileSync(tmp, JSON.stringify(manifest, null, 2))
-  fs.renameSync(tmp, path.join(dir, 'manifest.json'))
+  const target = path.join(dir, 'manifest.json')
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+    const fd = fs.openSync(tmp, 'w')
+    try {
+      fs.writeSync(fd, JSON.stringify(manifest, null, 2))
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
+    fs.renameSync(tmp, target)
+  } catch (error) {
+    try {
+      fs.rmSync(tmp, { force: true })
+    } catch {
+      /* tmp 残留最多占几十字节，不影响正确性 */
+    }
+    throw storageError('write trash manifest', dir, error)
+  }
+  try {
+    const dirFd = fs.openSync(dir, 'r')
+    try {
+      fs.fsyncSync(dirFd)
+    } finally {
+      fs.closeSync(dirFd)
+    }
+  } catch {
+    /* 部分平台不支持目录 fsync（Windows）；文件内容已经 fsync，rename 由内核保证原子 */
+  }
 }
 
 function assertTrashId(trashId) {
@@ -639,7 +741,18 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
   }
   // srv-audit D9：state=moving 是「还没搬完」的中间态。回滚失败时 trash 里只剩这一份
   // 副本，listTrash 的过期清理因此永不自动删除 moving 条目（需要人工 purge）。
-  writeManifest(root, manifest)
+  try {
+    writeManifest(root, manifest)
+  } catch (error) {
+    // 清单都写不出来就没有任何「已搬走」的凭据：清掉本次新建的条目目录，
+    // 别让一个只有 tmp 残片的目录被 listTrash 当成损坏条目永久列出。
+    try {
+      fs.rmSync(root, { recursive: true, force: true })
+    } catch {
+      /* best effort */
+    }
+    throw error
+  }
 
   const source = dirs[0].dir
   const target = path.join(root, dataRel)
@@ -677,7 +790,24 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
     manifest.mode = 'archive'
     manifest.archivedVariant = archivedVariant
     manifest.liveVariant = live
-    writeManifest(root, manifest)
+    try {
+      writeManifest(root, manifest)
+    } catch (error) {
+      // 文件从未搬走，清单也没写成功 → archive 这步必须撤回，否则侧栏隐藏、
+      // 回收站里只剩一个无法 restore 的 moving 条目（0.52.1 disk-audit）。
+      try {
+        await unarchiveByVariant(registry, sessionId)
+        if (meta.pinned) await registry.pinSession(archivedVariant)
+      } catch {
+        /* best effort */
+      }
+      try {
+        fs.rmSync(root, { recursive: true, force: true })
+      } catch {
+        /* best effort */
+      }
+      throw error
+    }
     return {
       ok: true,
       trashId,
@@ -709,15 +839,7 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
     manifest.state = 'trashed'
     writeManifest(root, manifest)
   } catch (err) {
-    // archive 成功但后续步骤失败 → 回滚 archive（否则文件还在、UI 已消失）。
-    if (archivedVariant && !moved) {
-      try {
-        await unarchiveByVariant(registry, sessionId)
-        if (meta.pinned) await registry.pinSession(archivedVariant)
-      } catch {
-        /* best effort */
-      }
-    }
+    // 先把数据回滚回来，再决定 archive 墓碑的去留：墓碑必须反映磁盘事实。
     let dataBack = !moved && fs.existsSync(source) && !fs.existsSync(target)
     let metadataBack = dataBack
     if (moved) {
@@ -730,6 +852,18 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
         /* leave the manifest for manual restore */
       }
     }
+    // 0.52.1（disk-audit）：旧实现只在 **move 未发生**时取消 archive。若 move 已成功、
+    // 后续写清单失败而目录被回滚回 sessions/，会话文件与元数据都回来了、墓碑却还在：
+    // 侧栏隐藏 + 回收站条目已被清掉 = 用户在 UI 上彻底看不到也恢复不了这条会话。
+    // 现在只要数据真的回到 sessions/（dataBack），就同步取消 archive（并恢复 pin）。
+    if (archivedVariant && dataBack) {
+      try {
+        await unarchiveByVariant(registry, sessionId)
+        if (meta.pinned) await registry.pinSession(archivedVariant)
+      } catch {
+        /* best effort */
+      }
+    }
     if (dataBack && metadataBack) {
       try {
         fs.rmSync(root, { recursive: true, force: true })
@@ -737,7 +871,7 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
         /* best effort */
       }
     }
-    throw err
+    throw err instanceof OpsError ? err : storageError('delete session', source, err)
   }
 
   return {
@@ -753,6 +887,44 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
     // 明确回给调用方（旧实现全吞，UI 上「删了但列表还在」无法归因）。
     ...(warnings.length ? { warnings } : {}),
   }
+}
+
+/**
+ * 自动清理一个过期条目（0.52.1，disk-audit）。
+ *
+ * 旧实现直接在 `listTrash` 里 `rmSync`：清理不参与会话锁，与同一会话的
+ * restore/purge 并发时可能在 restore 正把数据搬回（或跨盘复制到一半）的窗口里
+ * 删掉唯一副本 —— 用户点「恢复」却永久丢数据。现在：
+ *   ① 按会话锁串行（与 restore/purge/commit 同一把锁）；
+ *   ② 锁内**重读清单**，只有仍然过期且状态仍在自动清理白名单里才删；
+ *   ③ 删失败静默留到下次（与旧行为一致）。
+ * @param {string} sessionId 条目所属会话 id
+ * @param {string} trashId 条目名
+ * @param {number} now 判定过期的时刻
+ * @returns {Promise<void>} 无返回值
+ */
+async function purgeExpiredEntry(sessionId, trashId, now) {
+  await withSessionLock(sessionId, async () => {
+    let peek
+    try {
+      peek = readManifestEntry(trashId)
+    } catch {
+      return /* 条目在等待锁时已被 restore/purge 处理掉 */
+    }
+    if (peek.corrupt) {
+      // 清单损坏时读不出可信状态/期限：交给官方 purge 或损坏分支处理，自动清理不动它。
+      return
+    }
+    const fresh = peek.manifest
+    const state = typeof fresh.state === 'string' && fresh.state ? fresh.state : 'trashed'
+    if (!AUTO_PURGE_STATES.has(state)) return
+    if (typeof fresh.expiresAt !== 'number' || fresh.expiresAt > now) return
+    try {
+      fs.rmSync(path.join(trashRoot(), trashId), { recursive: true, force: true })
+    } catch {
+      /* retry next time */
+    }
+  })
 }
 
 /**
@@ -815,11 +987,9 @@ export async function listTrash(ctx, { purgeExpired = false, now = Date.now() } 
     const manifest = peek.manifest
     const state = typeof manifest.state === 'string' && manifest.state ? manifest.state : 'trashed'
     if (purgeExpired && AUTO_PURGE_STATES.has(state) && typeof manifest.expiresAt === 'number' && manifest.expiresAt <= now) {
-      try {
-        fs.rmSync(entryPath, { recursive: true, force: true })
-      } catch {
-        /* retry next time */
-      }
+      // 0.52.1（disk-audit）：自动清理必须与 restore/purge 共用会话锁，否则会把
+      // 「正在恢复」的唯一副本删掉；决策也在锁内按**重读**的清单重做。
+      await purgeExpiredEntry(manifest.sessionId, name.name, now)
       continue
     }
     entries.push({
@@ -866,8 +1036,14 @@ export async function restoreTrash(ctx, trashId) {
   const peek = readManifestEntry(trashId)
   // D10：清单损坏时恢复无从下手，但必须给明确出口（旧实现是 500「corrupt trash manifest」）。
   if (peek.corrupt) throw new OpsError('trash entry is corrupt (unreadable manifest); purge it by id instead of restoring', 409)
-  // 先读清单拿到 sessionId，再进锁（清单本身在锁外读一次是安全的：trashId 唯一）
-  return withSessionLock(peek.manifest.sessionId, () => restoreTrashUnderLock(ctx, trashId, peek.manifest))
+  // 先读清单只为拿到 sessionId 参与会话锁；**真正执行的清单必须在锁内重读** ——
+  // 0.52.1（disk-audit）：锁外快照可能落后（delete 正把 state=moving 推进到 trashed），
+  // 用快照决策会在锁内动作时按旧状态做错事（实测：清单已变 moving 仍把目录搬回去）。
+  return withSessionLock(peek.manifest.sessionId, () => {
+    const fresh = readManifestEntry(trashId)
+    if (fresh.corrupt) throw new OpsError('trash entry is corrupt (unreadable manifest); purge it by id instead of restoring', 409)
+    return restoreTrashUnderLock(ctx, trashId, fresh.manifest)
+  })
 }
 
 async function restoreTrashUnderLock(ctx, trashId, peek) {
@@ -948,13 +1124,15 @@ async function restoreTrashUnderLock(ctx, trashId, peek) {
     } catch {
       /* leave both for manual recovery */
     }
-    throw err
+    throw err instanceof OpsError ? err : storageError('restore session from trash', target, err)
   }
 
   try {
     fs.rmSync(root, { recursive: true, force: true })
-  } catch {
-    /* manifest cleanup is best effort */
+  } catch (error) {
+    // 数据已回到 sessions/，残留条目只是清单+空目录：留着会让再次 restore 撞
+    // 「session directory already exists」。删不掉也至少把原因回给调用方。
+    noteMetaFailure(warnings, 'trash entry cleanup', error)
   }
   return {
     ok: true,
@@ -971,10 +1149,26 @@ export async function purgeTrash(ctx, trashId) {
   // D10：清单损坏时 sessionId 不可知（也就不可能再有会话锁）；按目录名删除是唯一能让
   // 损坏条目退出回收站的方式（旧实现读清单 500，条目永远清不掉）。
   if (peek.corrupt) {
-    fs.rmSync(path.join(trashRoot(), trashId), { recursive: true, force: true })
+    try {
+      fs.rmSync(path.join(trashRoot(), trashId), { recursive: true, force: true })
+    } catch (error) {
+      throw storageError('purge trash entry', path.join(trashRoot(), trashId), error)
+    }
     return { ok: true, trashId, corrupt: true }
   }
-  return withSessionLock(peek.manifest.sessionId, () => purgeTrashUnderLock(ctx, trashId, peek.manifest))
+  // 同 restoreTrash：锁外快照只用于拿 sessionId，执行用锁内重读的清单。
+  return withSessionLock(peek.manifest.sessionId, () => {
+    const fresh = readManifestEntry(trashId)
+    if (fresh.corrupt) {
+      try {
+        fs.rmSync(path.join(trashRoot(), trashId), { recursive: true, force: true })
+      } catch (error) {
+        throw storageError('purge trash entry', path.join(trashRoot(), trashId), error)
+      }
+      return { ok: true, trashId, corrupt: true }
+    }
+    return purgeTrashUnderLock(ctx, trashId, fresh.manifest)
+  })
 }
 
 async function purgeTrashUnderLock(ctx, trashId, peek) {
@@ -989,10 +1183,14 @@ async function purgeTrashUnderLock(ctx, trashId, peek) {
     const { target } = restoreTarget(manifest)
     try {
       fs.rmSync(target, { recursive: true, force: true })
-    } catch {
-      /* best effort */
+    } catch (error) {
+      throw storageError('purge session files', target, error)
     }
   }
-  fs.rmSync(root, { recursive: true, force: true })
+  try {
+    fs.rmSync(root, { recursive: true, force: true })
+  } catch (error) {
+    throw storageError('purge trash entry', root, error)
+  }
   return { ok: true, trashId }
 }

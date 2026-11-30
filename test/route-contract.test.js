@@ -239,3 +239,21 @@ test('损坏日志映射 409 且脱敏，不再落 500（srv-audit E20）', () =
     console.warn = origWarn
   }
 })
+
+test('POST /restore：upToSeq 必须是安全整数 → 否则 400（不得强转成「猜出来的轮次」）', async () => {
+  const headers = { 'content-type': 'application/json' }
+  // 0.33.2：upToSeq 只能是安全整数。旧实现用 Number() 强转，"2"/true/[] 都会被接受，
+  // 于是「恢复到第 2 轮」变成「恢复到 playground 猜出来的某轮」。
+  // （discard 必须布尔的同口径校验由「参数严格化」用例覆盖，这里只补 upToSeq 这条。）
+  for (const bad of ['2', true, 2.5, [2]]) {
+    const r = await call('POST', '/api/message-ops/restore', {
+      headers,
+      body: JSON.stringify({ sessionId: SID, seq: 2, upToSeq: bad }),
+    })
+    assert.equal(r.status, 400, `upToSeq=${JSON.stringify(bad)} 必须 400（实际 ${r.status}: ${JSON.stringify(r.payload)}）`)
+    assert.match(r.payload.error, /invalid upToSeq/, '必须点名 upToSeq 非法')
+  }
+  // 不传 / null 是合法形状（整段恢复），不得被这条校验误伤。
+  const nullOk = await call('POST', '/api/message-ops/restore', { headers, body: JSON.stringify({ sessionId: SID, seq: 999, upToSeq: null }) })
+  assert.equal(nullOk.status, 404, '形状合法时进入业务层（seq 不存在 → 404），而不是 400')
+})

@@ -2,10 +2,21 @@
  * 0.39.0：贴条「放弃恢复（丢弃）」入口 —— 服务端 discard 早已支持，UI 此前没有入口。
  * 真执行：展开 → 点丢弃 → 二次确认 → POST {discard:true} → 贴条消失 + toast。
  */
-import test from 'node:test'
+import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { mountClient } from './_render.js'
 import { readSource } from './_source.js'
+import { quarantineTimers } from './_timers.js'
+
+// 文件级定时器隔离：mount 时排出的 toast（3.5s）/ dock note（4s）定时器不是断言对象，
+// 留着只会让测试进程等满 4s 才退出（实测每个文件白付 ~3.9s）。
+let fileTimers = null
+before(() => {
+  fileTimers = quarantineTimers()
+})
+after(() => {
+  fileTimers.restore()
+})
 
 const src = readSource()
 const SID = 'session-dddddddd-2222-4333-8444-555566667777'

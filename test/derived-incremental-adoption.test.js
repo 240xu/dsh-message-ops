@@ -10,6 +10,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { zstdCompressSync, constants } from 'node:zlib'
 
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-incr-adopt-'))
 
@@ -98,26 +99,49 @@ test('写盘后：下一次 /messages 零读盘，且结果与全量重建一致
   }
 })
 
-test('缓存陈旧时不接管（交给全量重建），不得产出错误派生', async () => {
+test('缓存陈旧时不接管（宿主在缓存之后又写过）：交给全量重建，不得产出错误派生', async () => {
   seed()
   _internals.derivedCache.clear()
   const ctx = { get: () => undefined }
-  await _internals.opsList(ctx, SID) // 建立缓存
-  // 模拟「宿主在缓存之后又写了」：直接往文件追加一帧（缓存 stat 与读前 stat 不一致）
-  const foreign = [
-    ev(11, 'turn/start', { turn: 3 }),
-    ev(12, 'step/start', { turn: 3, step: 1 }),
-    ev(13, 'user/message', { id: 'u13', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '宿主新增' }] }, { surfaceOp: 'append' }),
-  ]
-  const { compressFrame } = await import('../src/session-file.js').catch(() => ({}))
-  void compressFrame
-  // 用 encodeSessionFile 拼一帧不方便，直接 append 我们自己的写路径产物形态：
-  // 改为：先用 opsCommit 写一次（缓存仍是旧的），再断言旧缓存被丢弃、下一次 GET 读到新内容。
-  await _internals.opsCommit(ctx, 'revert', SID, 2)
-  // 手工清一次缓存后再读：结果必须包含刚写的 marker（不允许拿陈旧派生）
+  const before = await _internals.opsList(ctx, SID) // 建立缓存（此时日志是 seed() 的 10 条事件）
+  assert.equal(before.total, 3)
+  // 宿主在**缓存建立之后**又追加了一帧真实事件：缓存条目记录的是旧 mtime/size。
+  // （旧实现给这一步造了事件却从没写进文件 —— 于是本条从未走到「陈旧」分支。）
+  const foreign = ev(
+    10,
+    'user/message',
+    { id: 'u10', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '宿主新增：在缓存之后' }] },
+    { surfaceOp: 'append' },
+  )
+  const frame = zstdCompressSync(Buffer.from(JSON.stringify(foreign) + '\n', 'utf8'), { params: { [constants.ZSTD_c_checksumFlag]: 1 } })
+  fs.appendFileSync(LOG, frame)
+  const entry = _internals.derivedCache.get(LOG)
+  assert.ok(entry, '缓存条目必须仍存在（否则测不到「陈旧」分支）')
+  assert.notEqual(entry.size, fs.statSync(LOG).size, '缓存 stat 必须已落后于文件（夹具自检：陈旧状态成立）')
+
+  // 写（回撤 seq 2）：写路径锁内读盘 → adopt 必须发现 stat 不一致并放弃增量。
+  const commit = await _internals.opsCommit(ctx, 'revert', SID, 2)
+  assert.equal(commit.ok, true)
+  assert.equal(commit.disk, true)
+
   const listed = await _internals.opsList(ctx, SID)
-  assert.ok(listed.markerCount >= 1, '必须看到刚写入的 marker')
-  void foreign
+  assert.ok(
+    listed.messages.some(m => String(m.snippet).includes('宿主新增')),
+    '外部追加的消息必须出现在下一次 GET（说明没有拿陈旧派生，走了全量重建）',
+  )
+  assert.ok(listed.markerCount >= 1, '本次写入的 marker 必须已并入派生')
+  // 逐字段等价：清缓存全量重建后必须与之一致（陈旧派生若被误用，这里会不等）。
+  _internals.derivedCache.clear()
+  const full = await _internals.opsList(ctx, SID)
+  const strip = x => ({
+    total: x.total,
+    visibleCount: x.visibleCount,
+    shadowedCount: x.shadowedCount,
+    markerCount: x.markerCount,
+    frames: x.frames,
+    rows: x.messages.map(m => [m.seq, m.visible, m.shadowed, m.marker, m.role, m.type]),
+  })
+  assert.deepEqual(strip(listed), strip(full), '陈旧缓存被误用会在这里暴露（与全量重建不等价）')
 })
 
 test('连续两次写（revert→restore）后，缓存仍与全量重建等价', async () => {
