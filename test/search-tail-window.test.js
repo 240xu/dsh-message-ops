@@ -62,10 +62,15 @@ function seed() {
 }
 
 test('/search 超大会话：只在尾窗内检索，响应带 partial 三个字段', async t => {
-  seed()
+  const sizes = seed()
   t.after(() => _internals.setMaxLogBytes(_internals.DEFAULT_MAX_LOG_BYTES))
   _internals.setMaxLogBytes(1024) // 触发降级（绕过 config 下限，直接测行为）
-  const res = await _internals.opsSearch(ctx, SID, '新关键词', { tailWindow: true })
+  // 窗口只容纳最后一帧 → 早期帧被跳过（complete=false），这才是真 partial。
+  const win = sizes.lateBytes + 64
+  const res = await _internals.opsSearch(ctx, SID, '新关键词', {
+    tailWindow: true,
+    tailWindowOptions: { minWindowBytes: win, targetWindowBytes: win, maxWindowBytes: win, minMessages: 1 },
+  })
   assert.equal(res.ok, true)
   assert.equal(res.partial, true, '必须标记 partial')
   assert.equal(res.partialReason, 'log-too-large')

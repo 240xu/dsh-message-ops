@@ -1955,11 +1955,16 @@ async function opsSearch(targetCtx, sessionId, query, opts = {}) {
       } else {
         const built = await buildTailDerived(logPath, st, opts.tailWindowOptions)
         derived = built.derived
-        partialInfo = {
-          partial: true,
-          partialReason: 'log-too-large',
-          partialWindowBytes: built.tail.windowBytes,
-          partialFromSeq: built.tail.fromSeq ?? null,
+        // 0.56.0：窗口恰好覆盖整份日志时**内容并没有缺**（真机实测 1.19MB 会话被标
+        // partial 且 49 条消息全在窗口内，用户会以为被截断）。此时只保留
+        // `derivedFrom:'disk-tail'`（仍是尾窗路径，写闸照旧），不标 partial。
+        if (built.tail.complete !== true) {
+          partialInfo = {
+            partial: true,
+            partialReason: 'log-too-large',
+            partialWindowBytes: built.tail.windowBytes,
+            partialFromSeq: built.tail.fromSeq ?? null,
+          }
         }
       }
     }

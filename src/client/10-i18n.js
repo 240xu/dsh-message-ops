@@ -29,6 +29,11 @@
       'edit.failed': '回撤失败：',
       'edit.doneSubmitted': '已回撤，改后的消息已提交',
       'edit.manual': '已回撤，改后的文本已放进输入框——请按回车发送',
+      // 0.55.1：诚实反馈 —— 降级路径回读失败 / 草稿写不进去时不许说「已放进输入框」。
+      'edit.manualUnsaved': '已回撤，但改后的文本没能放进输入框——请先复制文本再手动发送',
+      // 0.55.1：编辑中的消息被别处回滚/删除时，编辑框必须关掉并说明（旧实现静默留一个看不见的框）。
+      'edit.targetGone': '这条消息已被回滚或删除，编辑框已关闭',
+      'edit.targetGoneKept': '这条消息已被回滚或删除，编辑框已关闭；你的改动已放回输入框',
       'edit.running': '会话正在运行：可以先改文字，但要等它停下来才能撤销并发送',
       'edit.replaceHint':
         '发送会先回撤此条及其之后的全部可见消息，再把改后的文本作为新消息发出。注意：这不是删除——AI 看不到被回撤的内容，但原文仍保留在本地会话文件、可被恢复，直接翻看会话文件仍能读到。',
@@ -130,10 +135,16 @@
       'panel.confirmDelete': '确认删除',
       'panel.deleting': '删除中…',
       'panel.deleted': '会话已移入回收站',
+      'panel.deletedDeferred': '会话已移入回收站（宿主重启后才会真正删除文件）',
       'panel.trashEmpty': '回收站是空的。',
       'panel.untitled': '未命名会话',
       'panel.restore': '恢复',
       'panel.purge': '永久删除',
+      // 0.56.0（a11y）：回收站每行的两个按钮可见文案完全相同（恢复 / 永久删除），
+      // 读屏按名字列按钮时无法区分是哪一条会话 —— 这两条模板给按钮带上标题。
+      'panel.restoreEntry': '恢复会话「{title}」',
+      'panel.purgeEntry': '永久删除会话「{title}」',
+      'panel.purgeConfirmEntry': '再次点击永久删除会话「{title}」（不可撤销）',
       // 0.42.0（srv-audit D9/D10）：回收站条目异常态（moving=删除中断留孤本；corrupt=清单损坏）
       'panel.trashMoving': '删除中断，仅存副本留作人工恢复',
       'panel.trashCorrupt': '清单损坏，只能永久删除',
@@ -174,6 +185,9 @@
       'edit.failed': 'Revert failed: ',
       'edit.doneSubmitted': 'Reverted; the edited message has been submitted',
       'edit.manual': 'Reverted; the edited text is in the composer — press Enter to send',
+      'edit.manualUnsaved': 'Reverted, but the edited text could not be put in the composer — copy it and send it manually',
+      'edit.targetGone': 'This message was reverted or deleted; the editor has been closed',
+      'edit.targetGoneKept': 'This message was reverted or deleted; the editor has been closed and your edits are back in the composer',
       'edit.running': 'The session is running: edit freely, but Undo and send waits until it stops',
       'edit.replaceHint':
         'Sending reverts this message and every visible message after it, then sends the edited text as a new message. Note: this is not deletion — the AI will not see the reverted content, but the original text stays in the local session file, can be restored, and is still readable by opening that file directly.',
@@ -271,10 +285,17 @@
       'panel.confirmDelete': 'Delete',
       'panel.deleting': 'Deleting…',
       'panel.deleted': 'Session moved to trash',
+      'panel.deletedDeferred': 'Session moved to trash (files are purged after the host restarts)',
       'panel.trashEmpty': 'Trash is empty.',
       'panel.untitled': 'Untitled session',
       'panel.restore': 'Restore',
       'panel.purge': 'Delete forever',
+      // 0.56.0 (a11y): both per-entry buttons carry identical visible words (Restore /
+      // Delete forever), so a screen reader listing buttons cannot tell which session an
+      // entry belongs to. These templates put the title into the name of each button.
+      'panel.restoreEntry': 'Restore session "{title}"',
+      'panel.purgeEntry': 'Delete session "{title}" forever',
+      'panel.purgeConfirmEntry': 'Click again to delete session "{title}" forever (cannot be undone)',
       'panel.trashMoving': 'Delete was interrupted; the only copy is kept for manual recovery',
       'panel.trashCorrupt': 'Manifest is corrupt; only deleting forever is possible',
       'panel.trashManual': 'Needs manual handling',

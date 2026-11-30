@@ -254,14 +254,21 @@
           '.mopsChips{display:flex;gap:6px;padding:0 18px 10px;flex-wrap:wrap;align-items:center}',
           '.mopsChip{height:26px;padding:0 9px;border:1px solid var(--dsw-alias-border-l2,#d8d8d8);background:transparent;cursor:pointer;font-size:11px;color:var(--dsw-alias-label-secondary,#6b6b70)}',
           '.mopsChip.on{border-color:var(--dsw-alias-label-primary,#0f1115);background:var(--dsw-alias-label-primary,#0f1115);color:var(--dsw-alias-bg-layer-1,#fff)}',
-          '.mopsToggle{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--dsw-alias-label-secondary,#6b6b70);margin-left:auto;cursor:pointer}',
+          // 0.56.0（a11y/2.5.8）：<label> 是勾选框真正的点击目标，只有 ~16px 高 ——
+          // 低于 24px 最小目标尺寸，且与同一行的 chip 相距 6px，间距例外也过不了。
+          // min-height 只加命中区：chips 行本来就 26px 高（chip 26px），视觉不变。
+          '.mopsToggle{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--dsw-alias-label-secondary,#6b6b70);margin-left:auto;min-height:24px;cursor:pointer}',
           '.mopsToggle input{accent-color:var(--dsw-alias-brand-primary,#4d6bfe)}',
           '.mopsList{flex:1;min-height:0;overflow-y:auto;position:relative;border-top:1px solid var(--dsw-alias-border-l1,#efefef)}',
           '.mopsList:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:-2px}',
           '.mopsRow{position:absolute;left:0;right:0;display:grid;grid-template-columns:44px 26px minmax(0,1fr) 48px;align-items:center;gap:8px;width:100%;border:0;border-bottom:1px solid var(--dsw-alias-border-l1,#f0f0f0);background:transparent;text-align:left;cursor:pointer;padding:0 12px 0 18px;color:inherit;font:inherit}',
           '.mopsRow:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(15,17,21,.045))}',
           '.mopsRow.on{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 10%,transparent);box-shadow:inset 2px 0 0 var(--dsw-alias-brand-primary,#4d6bfe)}',
-          '.mopsRow.shadowed{opacity:.42}',
+          // 0.56.0（a11y/1.4.3）：.42 把正文压到 2.78:1（浅色）/ 3.82:1（深色），低于 AA 的
+          // 4.5:1 —— 已回滚行仍然可选中、且是找回原文的唯一线索，不是装饰文字。
+          // .6 → 4.95:1（浅色，label-primary #0f1115 on #fff）/ 6.29:1（深色，bluish-50 on bluish-875），
+          // 仍然明显灰于正常行（18.90:1）。
+          '.mopsRow.shadowed{opacity:.6}',
           '.mopsSeq{font-variant-numeric:tabular-nums;font-size:10px;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
           '.mopsRole{width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--dsw-alias-border-l2,#d8d8d8);font-size:9px;font-weight:500;color:var(--dsw-alias-label-secondary,#6b6b70)}',
           '.mopsSnippet{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}',
@@ -307,6 +314,9 @@
           // 0.42.0：异常态条目（moving / corrupt）不提供 Restore，改显一行说明
           '.mopsTrashNote{flex:none;max-width:150px;font-size:10px;line-height:1.4;text-align:right;color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
           '@media(max-width:760px){.mopsPanelScrim{padding:0}.mopsPanel{width:100%;height:100%;max-width:100%;max-height:100%;border:0}.mopsDetail{max-height:42%}}',
+          // 0.56.0（a11y）：只给读屏的常驻播报区/文案。clip 方案保留文本进入可访问树，
+          // 不占布局、不改变任何可见尺寸。
+          '.mopsSrOnly{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}',
         ].join('')
         document.head.appendChild(tag)
       } catch {

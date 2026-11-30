@@ -454,6 +454,11 @@ window.__ModuleLoader__.load({
       'edit.failed': '回撤失败：',
       'edit.doneSubmitted': '已回撤，改后的消息已提交',
       'edit.manual': '已回撤，改后的文本已放进输入框——请按回车发送',
+      // 0.55.1：诚实反馈 —— 降级路径回读失败 / 草稿写不进去时不许说「已放进输入框」。
+      'edit.manualUnsaved': '已回撤，但改后的文本没能放进输入框——请先复制文本再手动发送',
+      // 0.55.1：编辑中的消息被别处回滚/删除时，编辑框必须关掉并说明（旧实现静默留一个看不见的框）。
+      'edit.targetGone': '这条消息已被回滚或删除，编辑框已关闭',
+      'edit.targetGoneKept': '这条消息已被回滚或删除，编辑框已关闭；你的改动已放回输入框',
       'edit.running': '会话正在运行：可以先改文字，但要等它停下来才能撤销并发送',
       'edit.replaceHint':
         '发送会先回撤此条及其之后的全部可见消息，再把改后的文本作为新消息发出。注意：这不是删除——AI 看不到被回撤的内容，但原文仍保留在本地会话文件、可被恢复，直接翻看会话文件仍能读到。',
@@ -555,10 +560,16 @@ window.__ModuleLoader__.load({
       'panel.confirmDelete': '确认删除',
       'panel.deleting': '删除中…',
       'panel.deleted': '会话已移入回收站',
+      'panel.deletedDeferred': '会话已移入回收站（宿主重启后才会真正删除文件）',
       'panel.trashEmpty': '回收站是空的。',
       'panel.untitled': '未命名会话',
       'panel.restore': '恢复',
       'panel.purge': '永久删除',
+      // 0.56.0（a11y）：回收站每行的两个按钮可见文案完全相同（恢复 / 永久删除），
+      // 读屏按名字列按钮时无法区分是哪一条会话 —— 这两条模板给按钮带上标题。
+      'panel.restoreEntry': '恢复会话「{title}」',
+      'panel.purgeEntry': '永久删除会话「{title}」',
+      'panel.purgeConfirmEntry': '再次点击永久删除会话「{title}」（不可撤销）',
       // 0.42.0（srv-audit D9/D10）：回收站条目异常态（moving=删除中断留孤本；corrupt=清单损坏）
       'panel.trashMoving': '删除中断，仅存副本留作人工恢复',
       'panel.trashCorrupt': '清单损坏，只能永久删除',
@@ -599,6 +610,9 @@ window.__ModuleLoader__.load({
       'edit.failed': 'Revert failed: ',
       'edit.doneSubmitted': 'Reverted; the edited message has been submitted',
       'edit.manual': 'Reverted; the edited text is in the composer — press Enter to send',
+      'edit.manualUnsaved': 'Reverted, but the edited text could not be put in the composer — copy it and send it manually',
+      'edit.targetGone': 'This message was reverted or deleted; the editor has been closed',
+      'edit.targetGoneKept': 'This message was reverted or deleted; the editor has been closed and your edits are back in the composer',
       'edit.running': 'The session is running: edit freely, but Undo and send waits until it stops',
       'edit.replaceHint':
         'Sending reverts this message and every visible message after it, then sends the edited text as a new message. Note: this is not deletion — the AI will not see the reverted content, but the original text stays in the local session file, can be restored, and is still readable by opening that file directly.',
@@ -696,10 +710,17 @@ window.__ModuleLoader__.load({
       'panel.confirmDelete': 'Delete',
       'panel.deleting': 'Deleting…',
       'panel.deleted': 'Session moved to trash',
+      'panel.deletedDeferred': 'Session moved to trash (files are purged after the host restarts)',
       'panel.trashEmpty': 'Trash is empty.',
       'panel.untitled': 'Untitled session',
       'panel.restore': 'Restore',
       'panel.purge': 'Delete forever',
+      // 0.56.0 (a11y): both per-entry buttons carry identical visible words (Restore /
+      // Delete forever), so a screen reader listing buttons cannot tell which session an
+      // entry belongs to. These templates put the title into the name of each button.
+      'panel.restoreEntry': 'Restore session "{title}"',
+      'panel.purgeEntry': 'Delete session "{title}" forever',
+      'panel.purgeConfirmEntry': 'Click again to delete session "{title}" forever (cannot be undone)',
       'panel.trashMoving': 'Delete was interrupted; the only copy is kept for manual recovery',
       'panel.trashCorrupt': 'Manifest is corrupt; only deleting forever is possible',
       'panel.trashManual': 'Needs manual handling',
@@ -968,14 +989,21 @@ window.__ModuleLoader__.load({
           '.mopsChips{display:flex;gap:6px;padding:0 18px 10px;flex-wrap:wrap;align-items:center}',
           '.mopsChip{height:26px;padding:0 9px;border:1px solid var(--dsw-alias-border-l2,#d8d8d8);background:transparent;cursor:pointer;font-size:11px;color:var(--dsw-alias-label-secondary,#6b6b70)}',
           '.mopsChip.on{border-color:var(--dsw-alias-label-primary,#0f1115);background:var(--dsw-alias-label-primary,#0f1115);color:var(--dsw-alias-bg-layer-1,#fff)}',
-          '.mopsToggle{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--dsw-alias-label-secondary,#6b6b70);margin-left:auto;cursor:pointer}',
+          // 0.56.0（a11y/2.5.8）：<label> 是勾选框真正的点击目标，只有 ~16px 高 ——
+          // 低于 24px 最小目标尺寸，且与同一行的 chip 相距 6px，间距例外也过不了。
+          // min-height 只加命中区：chips 行本来就 26px 高（chip 26px），视觉不变。
+          '.mopsToggle{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--dsw-alias-label-secondary,#6b6b70);margin-left:auto;min-height:24px;cursor:pointer}',
           '.mopsToggle input{accent-color:var(--dsw-alias-brand-primary,#4d6bfe)}',
           '.mopsList{flex:1;min-height:0;overflow-y:auto;position:relative;border-top:1px solid var(--dsw-alias-border-l1,#efefef)}',
           '.mopsList:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:-2px}',
           '.mopsRow{position:absolute;left:0;right:0;display:grid;grid-template-columns:44px 26px minmax(0,1fr) 48px;align-items:center;gap:8px;width:100%;border:0;border-bottom:1px solid var(--dsw-alias-border-l1,#f0f0f0);background:transparent;text-align:left;cursor:pointer;padding:0 12px 0 18px;color:inherit;font:inherit}',
           '.mopsRow:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(15,17,21,.045))}',
           '.mopsRow.on{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 10%,transparent);box-shadow:inset 2px 0 0 var(--dsw-alias-brand-primary,#4d6bfe)}',
-          '.mopsRow.shadowed{opacity:.42}',
+          // 0.56.0（a11y/1.4.3）：.42 把正文压到 2.78:1（浅色）/ 3.82:1（深色），低于 AA 的
+          // 4.5:1 —— 已回滚行仍然可选中、且是找回原文的唯一线索，不是装饰文字。
+          // .6 → 4.95:1（浅色，label-primary #0f1115 on #fff）/ 6.29:1（深色，bluish-50 on bluish-875），
+          // 仍然明显灰于正常行（18.90:1）。
+          '.mopsRow.shadowed{opacity:.6}',
           '.mopsSeq{font-variant-numeric:tabular-nums;font-size:10px;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
           '.mopsRole{width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--dsw-alias-border-l2,#d8d8d8);font-size:9px;font-weight:500;color:var(--dsw-alias-label-secondary,#6b6b70)}',
           '.mopsSnippet{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}',
@@ -1021,6 +1049,9 @@ window.__ModuleLoader__.load({
           // 0.42.0：异常态条目（moving / corrupt）不提供 Restore，改显一行说明
           '.mopsTrashNote{flex:none;max-width:150px;font-size:10px;line-height:1.4;text-align:right;color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
           '@media(max-width:760px){.mopsPanelScrim{padding:0}.mopsPanel{width:100%;height:100%;max-width:100%;max-height:100%;border:0}.mopsDetail{max-height:42%}}',
+          // 0.56.0（a11y）：只给读屏的常驻播报区/文案。clip 方案保留文本进入可访问树，
+          // 不占布局、不改变任何可见尺寸。
+          '.mopsSrOnly{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}',
         ].join('')
         document.head.appendChild(tag)
       } catch {
@@ -1053,6 +1084,21 @@ window.__ModuleLoader__.load({
      */
     function replayCopyText(t, from) {
       return Number.isSafeInteger(from) ? t('panel.replayedFrom', { seq: String(from) }) : t('panel.replayedUnknown')
+    }
+
+    /**
+     * 行可访问名称里的角色词。可见列仍用 U/A/T 单字母代码（宽度预算不变），
+     * 但读屏在中文界面里念英文 "user/assistant" 是外语噪音 —— 用字典词。
+     * 未知角色原样透出：宁可念英文，也不静默吞掉一个角色。
+     * @param {(key: string) => string} t 字典函数
+     * @param {string} role 行角色
+     * @returns {string} 本地化角色词
+     */
+    function roleLabel(t, role) {
+      if (role === 'user') return t('panel.user')
+      if (role === 'assistant') return t('panel.assistant')
+      if (role === 'tool') return t('panel.tool')
+      return role || ''
     }
 
     // 副本徽标是行内 span：字号/颜色/边框全部沿用面板既有 --dsw-* 令牌与 10px 刻度，
@@ -1121,6 +1167,9 @@ window.__ModuleLoader__.load({
       // 1s 后的静默重查成功会 setError(null)，把刚显示的 409 横幅清掉。
       const [actionError, setActionError] = useState(null)
       const [done, setDone] = useState('')
+      // 0.56.0（a11y）：只有「面板内横幅」这一条反馈通道的结果（恢复/永久删除）才写这里
+      // —— 回滚/分叉/删除另有 toast 播报，再写一遍就是同一结果播两次。
+      const [announce, setAnnounce] = useState('')
       const [scrollTop, setScrollTop] = useState(0)
       const [viewport, setViewport] = useState(480)
       const listRef = useRef(null)
@@ -1169,6 +1218,7 @@ window.__ModuleLoader__.load({
             setError(null)
             setActionError(null)
             setDone('')
+            setAnnounce('')
             setScrollTop(0)
             return
           }
@@ -1203,6 +1253,7 @@ window.__ModuleLoader__.load({
           setError(null)
           setActionError(null)
           setDone('')
+          setAnnounce('')
           setScrollTop(0)
         }
         window.addEventListener(EVENT, handler)
@@ -1828,8 +1879,12 @@ window.__ModuleLoader__.load({
             throw opsError(r.status, r.data)
           }
           setConfirmDelete(false)
-          setDone(t('panel.deleted'))
-          notifyDone(t('panel.deleted'))
+          // 0.56.0（0.2.3 真机回归）：宿主里正打开的会话只能「先归档」，
+          // 日志文件要等宿主重启后才清 —— 旧文案一律说「已移入回收站」，
+          // 用户以为文件已经搬走，purge 时却撞 409。
+          const deletedMsg = r.data && r.data.deferred === true ? t('panel.deletedDeferred') : t('panel.deleted')
+          setDone(deletedMsg)
+          notifyDone(deletedMsg)
           emitChanged()
           // 0.33.13：archive 会经 workspace feed 让侧栏隐藏并关闭当前视图，
           // 不再需要整页 reload（用户会看到「Loading plugins…」且丢掉 SPA 状态）。
@@ -1863,6 +1918,9 @@ window.__ModuleLoader__.load({
             setTrash(prev => prev.filter(x => x.trashId !== trashId))
             // 0.47.3：面板内已有绿色横幅，不要再弹同文案 toast（真机复核 finding #1）。
             setDone(t('panel.restored'))
+            // 0.56.0（a11y）：这条成功**没有** toast，横幅又不是 live region（下面统一
+            // 播报区才是）—— 旧实现读屏用户听不到「已恢复」。写进常驻 polite 区。
+            setAnnounce(t('panel.restored'))
             emitChanged()
             // 0.33.13：unarchive 后宿主 feed 会把行放回侧栏，无需整页 reload。
           } catch (reason) {
@@ -1900,6 +1958,7 @@ window.__ModuleLoader__.load({
             setPurgeId(null)
             // 0.47.3：同上 —— 横幅已可见，去掉重复 toast。
             setDone(t('panel.purged'))
+            setAnnounce(t('panel.purged'))
           } catch (reason) {
             setError(timeoutText(reason, t('errorPrefix')))
             // 0.51.1：与 restoreEntry 同口径（见上面注释）。
@@ -2032,6 +2091,21 @@ window.__ModuleLoader__.load({
               '×',
             ),
           ),
+          // 0.56.0（a11y）：常驻礼貌播报区。恢复/永久删除**只有**面板内绿色横幅这一条
+          // 反馈通道（0.47.3 刻意不弹同文案 toast），旧实现下读屏用户听不到结果；
+          // 回滚/分叉/删除已有 toast 播报，这里不再写同一句，避免同一结果播两遍。
+          // 必须常驻：ARIA live region 只有在「先存在、后变化」时才保证播报 ——
+          // 随文案一起插入的 role=status 横幅在多数读屏里会被吞掉。
+          React.createElement(
+            'div',
+            {
+              className: 'mopsSrOnly',
+              role: 'status',
+              'aria-live': 'polite',
+              'aria-atomic': 'true',
+            },
+            announce,
+          ),
           React.createElement(
             'div',
             { className: 'mopsTabs', role: 'tablist', 'aria-label': t('dialog.title') },
@@ -2065,7 +2139,10 @@ window.__ModuleLoader__.load({
                     className: 'mopsTab' + (tab === 'messages' ? ' on' : ''),
                     role: 'tab',
                     'aria-selected': tab === 'messages',
-                    'aria-controls': 'mops-tabpanel-messages',
+                    // 未选中的 tabpanel 整块卸载（见下方条件渲染），写死的 aria-controls
+                    // 就成了指向不存在 id 的悬空 IDREF。APG 允许省略 aria-controls；
+                    // 指向空气比不指更糟，故只在选中（面板真的存在）时给。
+                    'aria-controls': tab === 'messages' ? 'mops-tabpanel-messages' : undefined,
                     tabIndex: tab === 'messages' ? 0 : -1,
                     onKeyDown: onTabKey,
                     onClick: () => switchTab('messages', false),
@@ -2081,7 +2158,7 @@ window.__ModuleLoader__.load({
                     className: 'mopsTab' + (tab === 'trash' ? ' on' : ''),
                     role: 'tab',
                     'aria-selected': tab === 'trash',
-                    'aria-controls': 'mops-tabpanel-trash',
+                    'aria-controls': tab === 'trash' ? 'mops-tabpanel-trash' : undefined,
                     tabIndex: tab === 'trash' ? 0 : -1,
                     onKeyDown: onTabKey,
                     onClick: () => switchTab('trash', false),
@@ -2263,7 +2340,9 @@ window.__ModuleLoader__.load({
                                   key: m.seq,
                                   id: 'mops-opt-' + m.seq,
                                   role: 'option',
-                                  'aria-selected': pickedLive && pickedLive.seq === m.seq,
+                                  // 显式 false：listbox 的 option 要么 true 要么 false，
+                                  // 缺省（undefined → 无属性）会让部分读屏报「未定义」。
+                                  'aria-selected': !!(pickedLive && pickedLive.seq === m.seq),
                                   'aria-setsize': rows.length,
                                   'aria-posinset': start + i + 1,
                                   tabIndex: -1,
@@ -2291,7 +2370,7 @@ window.__ModuleLoader__.load({
                                     '#' +
                                     m.seq +
                                     ' ' +
-                                    (m.role || '') +
+                                    roleLabel(t, m.role) +
                                     (m.shadowed ? ' ' + t('panel.shadowed') : '') +
                                     ' · ' +
                                     (m.snippet || '') +
@@ -2598,14 +2677,18 @@ window.__ModuleLoader__.load({
                       )
                     : trash.length === 0
                       ? React.createElement('div', { className: 'mopsEmpty' }, t('panel.trashEmpty'))
-                      : trash.map(item =>
-                          React.createElement(
+                      : trash.map(item => {
+                          // 0.56.0（a11y）：每行两个按钮的可见文案完全一样，读屏按名字列
+                          // 按钮时分不清是哪条会话 —— 名称里补标题（title 缺失用「未命名会话」，
+                          // 与可见标题同一口径）。
+                          const entryTitle = item.title || t('panel.untitled')
+                          return React.createElement(
                             'div',
                             { className: 'mopsTrashItem', key: item.trashId },
                             React.createElement(
                               'div',
                               { className: 'mopsTrashMain' },
-                              React.createElement('div', { className: 'mopsTrashTitle' }, item.title || t('panel.untitled')),
+                              React.createElement('div', { className: 'mopsTrashTitle' }, entryTitle),
                               React.createElement(
                                 'div',
                                 { className: 'mopsTrashMeta' },
@@ -2633,6 +2716,7 @@ window.__ModuleLoader__.load({
                                   {
                                     type: 'button',
                                     className: 'mopsAction',
+                                    'aria-label': t('panel.restoreEntry', { title: entryTitle }),
                                     disabled: !!busy,
                                     onClick: () => restoreEntry(item.trashId),
                                   },
@@ -2643,6 +2727,10 @@ window.__ModuleLoader__.load({
                               {
                                 type: 'button',
                                 className: 'mopsAction danger',
+                                'aria-label':
+                                  purgeId === item.trashId
+                                    ? t('panel.purgeConfirmEntry', { title: entryTitle })
+                                    : t('panel.purgeEntry', { title: entryTitle }),
                                 disabled: !!busy,
                                 onClick: () => purgeEntry(item.trashId),
                               },
@@ -2652,8 +2740,8 @@ window.__ModuleLoader__.load({
                                   ? t('panel.purgeConfirm')
                                   : t('panel.purge'),
                             ),
-                          ),
-                        ),
+                          )
+                        }),
               ),
         ),
       )
@@ -2893,6 +2981,71 @@ window.__ModuleLoader__.load({
     /** 当前打开的编辑器。宿主重建块时会换掉 DOM，靠它按 seq 重挂（文本不丢）。 */
     let inlineEdit = null
 
+    /**
+     * 我们自己通过 `stageDraft` 写进宿主草稿键的文本（sessionId → 文本）。
+     *
+     * 用途：官方发送成功时把**这一份**同值草稿清掉。没有它就只能靠「草稿文本等于
+     * 刚发出的文本」来猜，会误删用户本来就在 composer 里手打的同名字串。
+     */
+    const __stagedDrafts = new Map()
+
+    /**
+     * IME 闸：compositionstart/end 状态 + keyup 复位 + window blur 复位。
+     *
+     * 语义与宿主 `@deepseek-ai/dsh-client-ui-primitives` 的 `observeComposition`
+     * 一致（`guards(event)` 为 true 表示这次按键属于组词，且**消费**一次
+     * compositionend 标记）。只看 `event.isComposing / keyCode` 不够：
+     * Safari 在 compositionend **之后**才派发确认用的 Enter keydown，那时
+     * `isComposing` 已是 false —— 真执行复现见
+     * `test/client-inline-edit-audit.test.js` 的 IME 用例。
+     *
+     * @param ta - 编辑框（textarea）
+     * @returns `{guards, dispose}`；dispose 必须在关闭编辑器时调用
+     */
+    function createInlineComposition(ta) {
+      let composing = false
+      let ended = false
+      const start = () => {
+        composing = true
+      }
+      const end = () => {
+        composing = false
+        ended = true
+      }
+      const release = () => {
+        ended = false
+      }
+      const blur = () => {
+        composing = false
+        ended = false
+      }
+      try {
+        ta.addEventListener('compositionstart', start)
+        ta.addEventListener('compositionend', end)
+        ta.addEventListener('keyup', release)
+        window.addEventListener('blur', blur)
+      } catch (e) {
+        /* 老宿主/受限 DOM：装不上闸也不阻断编辑（事件字段仍是兜底判据） */
+      }
+      return {
+        guards(event) {
+          const guarded = composing || ended || event.isComposing === true || event.keyCode === 229
+          ended = false
+          return guarded
+        },
+        dispose() {
+          try {
+            ta.removeEventListener('compositionstart', start)
+            ta.removeEventListener('compositionend', end)
+            ta.removeEventListener('keyup', release)
+            window.removeEventListener('blur', blur)
+          } catch (e) {
+            /* 已卸载 */
+          }
+        },
+      }
+    }
+
     /** 就地编辑样式：只用已确认存在的 token；不做 absolute/fixed 定位。 */
     function ensureIeStyle() {
       try {
@@ -2939,6 +3092,13 @@ window.__ModuleLoader__.load({
         }
       }
       inlineEdit = null
+      if (prev && typeof prev.disposeComposition === 'function') {
+        try {
+          prev.disposeComposition()
+        } catch (e) {
+          console.warn('[message-ops] inline editor IME guard dispose failed:', e)
+        }
+      }
       if (prev && prev.btn && prev.btn.isConnected) {
         try {
           prev.btn.setAttribute('aria-expanded', 'false')
@@ -2969,19 +3129,98 @@ window.__ModuleLoader__.load({
 
     /** 回撤已成功但发送被拒：文本放回该会话草稿（并更新活着的编辑器）。 */
     function stageDraft(rawSid, text) {
+      let persisted = false
       try {
-        writeSessionDraft(rawSid, text)
+        persisted = writeSessionDraft(rawSid, text) === true
       } catch (e) {
         console.warn('[message-ops] writeSessionDraft failed:', e)
       }
+      if (persisted) __stagedDrafts.set(String(rawSid || ''), String(text || ''))
+      let editorSet = false
       const live = inputActionsFor(rawSid)
       if (live && typeof live.setDraft === 'function') {
         try {
           live.setDraft(text)
+          editorSet = true
         } catch (e) {
           console.warn('[message-ops] setDraft failed:', e)
         }
       }
+      // 诚实返回：两份副本至少落下了一份才算成功。调用方据此决定「能不能关编辑器」
+      // —— 关掉一个没落盘的编辑器等于把用户唯一一份改后文本删掉。
+      return persisted || editorSet
+    }
+
+    /**
+     * 官方发送成功后清掉**我们**之前放进 composer 的同值草稿。
+     *
+     * 为什么需要：`stageDraft` 会在「回撤成功但发送被拒」和「切会话」时把文本写进
+     * 宿主草稿键。如果用户随后重新打开这条消息、改回同样的文本并发送成功，那份草稿
+     * 会连同已发出的新消息一起留在会话里 —— 用户下次按回车就会重复发一条。
+     *
+     * 只清「登记过 + 存储里仍是原样」的那一份：用户改过草稿（或从没经我们写过）时
+     * 一律不动。
+     *
+     * @param rawSid - 会话 id（带 `session-` 前缀）
+     * @param text - 本次真正发送出去的文本
+     * @returns 是否真的清掉了一份由我们写入的草稿
+     */
+    function clearStagedDraft(rawSid, text) {
+      const key = String(rawSid || '')
+      const want = String(text || '')
+      if (!key || !want || __stagedDrafts.get(key) !== want) return false
+      __stagedDrafts.delete(key)
+      let stored = null
+      try {
+        stored = readSessionDraft(key)
+      } catch (e) {
+        return false
+      }
+      if (stored !== want) return false
+      try {
+        writeSessionDraft(key, '')
+      } catch (e) {
+        console.warn('[message-ops] clear staged draft failed:', e)
+        return false
+      }
+      const live = inputActionsFor(key)
+      if (live && typeof live.setDraft === 'function') {
+        try {
+          live.setDraft('')
+        } catch (e) {
+          /* 草稿键已清；活编辑器交给宿主下一次重挂 */
+        }
+      }
+      return true
+    }
+
+    /**
+     * 编辑目标是否已经不在可编辑表面：权威行表里**整条消失**（删除）或 `shadowed`
+     * （被回滚）。宿主对回滚行的处理是 `hidden="until-found"`（块还在 DOM 里）或
+     * 整块摘掉，所以只判 `el.isConnected` 会漏掉「编辑器藏在一个已隐藏的块里、
+     * 用户打的字既不落草稿也没有任何提示」。
+     *
+     * 只信**同一会话、完整**的行缓存：切会话的窗口里 `rowsCache` 仍是旧会话数据，
+     * 只读尾窗（partial）的行表本来就不全 —— 两种情况下一律 false（宁可晚一帧，
+     * 也不能误关）。缓存缺席 / 属于别的会话 → 同样 false。
+     *
+     * @param edit - 当前编辑器状态（含 seq / rawSid / 可注入的 rowState）
+     * @returns 是否应关闭编辑器
+     */
+    function inlineEditTargetGone(edit) {
+      if (!edit) return false
+      let state = null
+      try {
+        state = typeof edit.rowState === 'function' ? edit.rowState() : __peekRowsCache ? __peekRowsCache() : null
+      } catch (e) {
+        return false
+      }
+      if (!state || !Array.isArray(state.rows) || !state.sid) return false
+      // 只读尾窗（log-too-large）的行表不完整：缺行不等于删除，绝不据此关编辑器。
+      if (state.partial === true) return false
+      if (!edit.rawSid || bareSessionId(state.sid) !== bareSessionId(edit.rawSid)) return false
+      const row = state.rows.find(r => r && r.seq === edit.seq)
+      return !row || row.shadowed === true
     }
 
     /** 行内挂载点：气泡栈之后、宿主动作行之前（动作行始终在最下面）。 */
@@ -3005,7 +3244,9 @@ window.__ModuleLoader__.load({
      * @param block - 该条用户消息的流块（`data-chat-node-key` / `data-mops-seq`）
      * @param row - `/messages` 里的该行（`fullText` 是全文，**不是** snippet）
      * @param rawSidArg - 带 `session-` 前缀的会话 id（缺省取 `__currentSessionId`）
-     * @param deps - 可注入副作用（测试用：send / notify / running / stageDraft）
+     * @param deps - 可注入副作用（测试用：send / notify / running / stageDraft /
+     *   rowState —— 最后一项返回 `{sid, rows}` 行缓存快照，供「消息被别处回滚/删除」
+     *   的清理路径真执行；生产缺省读注入器的 `__peekRowsCache()`）
      */
     function openInlineEdit(btn, block, row, rawSidArg, deps) {
       const rawSid = rawSidArg || __currentSessionId
@@ -3071,6 +3312,10 @@ window.__ModuleLoader__.load({
       mountInlineEdit(block, wrap, rowHint)
 
       let saving = false
+      // 回撤是否已经成功过一次（「回撤成功但发送被拒」且草稿也写不进去时，编辑器会
+      // 留着让用户重试；重试只能重发，不能再 POST /revert —— 同 seq 必然 409）。
+      let revertDone = false
+      const ime = createInlineComposition(ta)
       const send = (deps && deps.send) || sendEditAndRevert
       const notify = (deps && deps.notify) || notifyDone
       const stash = (deps && deps.stageDraft) || stageDraft
@@ -3127,22 +3372,41 @@ window.__ModuleLoader__.load({
           rawSessionId: rawSid,
           seq: seq,
           text: text,
+          reverted: revertDone,
           deps: { fetch: (url, init) => fetchWithTimeout(url, init, 15000) },
         })
         saving = false
         if (result.ok) {
-          notify(result.submitted ? __t('edit.doneSubmitted') : __t('edit.manual'))
+          // 0.55.1：降级路径回读失败时不许说「已放进输入框」（persisted=false 是
+          // sendEditAndRevert 已如实报出的失败，UI 不能把它再包装成成功）。
+          if (result.persisted === false) notify(__t('edit.manualUnsaved'), 'error')
+          else {
+            // 官方发送成功：把**我们自己**之前放进 composer 的同值草稿清掉，
+            // 否则旧会话会同时留下「已发送的消息」和一份重复草稿（再按回车就重发）。
+            if (result.submitted === true) clearStagedDraft(rawSid, text)
+            notify(result.submitted ? __t('edit.doneSubmitted') : __t('edit.manual'))
+          }
           closeInlineEdit('sent')
-          focusComposer()
+          // 视图重建会把 composer 卸载重挂：单发 focusComposer() 打在旧节点上无效
+          // （真执行：composer 晚 120ms 出现时焦点停在 body）。走带会话闸与重试的收尾。
+          focusComposerAfterWrite(rawSid)
           return
         }
         if (result.stage === 'send') {
           // 回撤已生效、视图已重建 —— 编辑区所在的节点很可能已经没了。
           // 不赌「浮层活过重建」：文本直接放回输入框，用户按回车即可重发。
-          stash(rawSid, text)
+          revertDone = true
+          const staged = stash(rawSid, text) !== false
           notify(__t('edit.sendFailed') + (result.reason || ''), 'warn')
+          if (!staged) {
+            // 0.55.1：草稿写不进去时**不许**关掉编辑器 —— 它是这份文本的最后一个副本。
+            // 状态行如实说没能放进输入框；下一次提交只重发、不再回撤（revertDone）。
+            fail(__t('edit.manualUnsaved'))
+            paint()
+            return
+          }
           closeInlineEdit('sent')
-          focusComposer()
+          focusComposerAfterWrite(rawSid)
           return
         }
         // 回撤失败（或参数非法）：编辑区与文本都必须保留。
@@ -3151,6 +3415,9 @@ window.__ModuleLoader__.load({
         const reasonText = /abort/i.test(String(result.reason || '')) ? __t('panel.timeout') : result.reason || ''
         fail((result.stage === 'revert' ? __t('edit.failed') : '') + reasonText)
         paint()
+        // 编辑器已不在用户正在看的会话里（保存途中切走了）：失败也必须播出来，
+        // 否则这次操作在界面上完全静默（编辑区是隐藏的）。
+        if (__currentSessionId && rawSid !== __currentSessionId) notify(__t('errorPrefix') + reasonText, 'error')
       }
 
       cancelBtn.addEventListener('click', e => {
@@ -3168,20 +3435,43 @@ window.__ModuleLoader__.load({
       })
       // IE-2：Esc 挂在整块上 —— 焦点 Tab 到按钮后仍然有效；Enter 只在输入框里提交
       wrap.addEventListener('keydown', e => {
+        // IME 闸每次 keydown 只算一次（guards 带「消费一次 compositionend」语义）
+        const composing = ime.guards(e)
         if (e.key === 'Escape') {
+          // 组词中的 Esc 是「取消候选」，不是「关闭编辑框」——中文用户按 Esc
+          // 收起候选词时绝不能把整个编辑框和已输入内容一起关掉（真执行复现）。
+          if (composing) return
           e.preventDefault()
           if (!saving) closeInlineEdit()
           return
         }
         if (e.target !== ta) return
         if (e.key !== 'Enter' || e.shiftKey) return
-        // IME 组词中的 Enter 是选词，不是提交（keyCode 229 是旧引擎的组词信号）
-        if (e.isComposing || e.keyCode === 229) return
+        // IME 组词中的 Enter 是选词，不是提交（Safari 的 compositionend 先于 keydown，
+        // 只判 isComposing 会误提交；闸见 createInlineComposition）
+        if (composing) return
         e.preventDefault()
         submit()
       })
 
-      inlineEdit = { seq: seq, rawSid: rawSid, el: wrap, block: block, ta: ta, btn: btn || null, focused: false, sel: null, paint: paint, original: ta.value }
+      inlineEdit = {
+        seq: seq,
+        rawSid: rawSid,
+        el: wrap,
+        block: block,
+        ta: ta,
+        btn: btn || null,
+        focused: false,
+        sel: null,
+        paint: paint,
+        original: ta.value,
+        // 0.55.1：rehydrateInlineEdit 需要的注入面（生产缺省走注入器行缓存/真实通知）
+        notify: notify,
+        stageDraft: stash,
+        rowState: (deps && deps.rowState) || null,
+        isSaving: () => saving === true,
+        disposeComposition: () => ime.dispose(),
+      }
       ta.addEventListener('focus', () => {
         if (inlineEdit && inlineEdit.ta === ta) inlineEdit.focused = true
       })
@@ -3208,17 +3498,53 @@ window.__ModuleLoader__.load({
 
     /**
      * 宿主重建消息块后把编辑区挂回去（同一 seq 的新块），文本随元素保留。
-     * 会话切换或该行已不存在 → 关闭。
+     * 会话切换、该行已被回滚/删除、或保存在途（等结算）时按各自路径处理。
      */
     function rehydrateInlineEdit() {
       if (!inlineEdit) return
+      const saving = typeof inlineEdit.isSaving === 'function' && inlineEdit.isSaving() === true
       // 只有「确实切到了另一个会话」才关；当前会话未知（测试/宿主尚未挂载）时不猜。
       if (__currentSessionId && inlineEdit.rawSid !== __currentSessionId) {
+        // 保存**在途**时不摘编辑器：那一发还可能成功（prompt 已发出），现在摘掉会把
+        // 「即将发出的文本」再塞回原会话草稿，结算成功后旧会话就多出一条与已发消息
+        // 重复的草稿（真执行复现：localStorage 留下 {draft:"写到一半"}）。结算自己会关。
+        if (saving) return
         // IE-13：切会话时编辑区会被摘掉。改过的文本必须落回**原会话**草稿，
         // 否则用户打了一半的字凭空消失（原先 detach 分支不保存）。
         const text = inlineEdit.ta ? inlineEdit.ta.value : ''
         if (text && text !== inlineEdit.original) stageDraft(inlineEdit.rawSid, text)
         closeInlineEdit('detach')
+        return
+      }
+      // 0.55.1：该行已被别处回滚（shadowed）/删除（行表里没有）时，宿主会把它
+      // `hidden` 起来或整块摘掉 —— 旧实现只判 el.isConnected，于是留下一个「看不见
+      // 但还开着」的编辑器：用户改的字既不落草稿、也没有任何提示。保存在途时跳过
+      // （同上，结算自己会关）。只信同一会话的行缓存，见 inlineEditTargetGone。
+      if (!saving && inlineEditTargetGone(inlineEdit)) {
+        const edit = inlineEdit
+        const text = edit.ta ? edit.ta.value : ''
+        const changed = !!(text && text !== edit.original)
+        const staged = changed ? stageDraft(edit.rawSid, text) !== false : false
+        if (changed && !staged) {
+          // 存储不可用：留住编辑器（下一帧再试），但别每帧刷 toast。
+          if (!edit.staleWarned) {
+            edit.staleWarned = true
+            try {
+              ;(edit.notify || notifyDone)(__t('edit.manualUnsaved'), 'error')
+            } catch (e) {
+              /* 通知失败不影响保命逻辑 */
+            }
+          }
+          return
+        }
+        const hadFocus = !!(edit.ta && document.activeElement === edit.ta)
+        closeInlineEdit('stale')
+        try {
+          ;(edit.notify || notifyDone)(changed ? __t('edit.targetGoneKept') : __t('edit.targetGone'), 'warn')
+        } catch (e) {
+          /* 通知失败不影响关闭 */
+        }
+        if (hadFocus) focusComposerAfterWrite(edit.rawSid)
         return
       }
       if (inlineEdit.el.isConnected) return

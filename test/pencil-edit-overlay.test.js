@@ -198,6 +198,10 @@ const EDIT_KEYS = [
   'edit.failed',
   'edit.doneSubmitted',
   'edit.manual',
+  // 0.55.1：诚实反馈 / 编辑目标失效（插在 edit.manual 之后，与实现同序）
+  'edit.manualUnsaved',
+  'edit.targetGone',
+  'edit.targetGoneKept',
   'edit.running',
   'edit.replaceHint',
 ]

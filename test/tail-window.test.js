@@ -360,11 +360,13 @@ test('0.53.0：/search 降级为「尾窗内检索」并标 partial；/text 只�
     assert.match(err.message, /session log too large to load safely/)
     return true
   })
-  // HTTP 路由传 tailWindow=true → 只在尾窗内检索并标记 partial（不再 413）。
+  // HTTP 路由传 tailWindow=true → 只在尾窗内检索（不再 413）。
+  // 0.56.0：窗口恰好覆盖整份日志时内容并没有缺，**不标 partial**（真机实测 1.19MB
+  // 会话被标 partial 且全部消息都在窗口内，用户会以为被截断）。这里的夹具小于
+  // 默认 4MB 窗口 → complete=true → 不标 partial，但仍是 disk-tail 路径。
   const search = await call('GET', `/api/message-ops/search?sessionId=${SID_TAIL}&q=用户`)
   assert.equal(search.status, 200)
-  assert.equal(search.payload.partial, true)
-  assert.equal(search.payload.partialReason, 'log-too-large')
+  assert.equal(search.payload.partial, undefined, '窗口覆盖全文时不得标 partial')
   assert.ok(search.payload.results.length >= 1, '尾窗内的命中必须能查到')
   // `/text`：尾窗内的消息行可取（partial），窗口内但非消息行 / 窗口外仍是 413。
   // 该夹具的默认 4MB 窗口覆盖整份小文件，窗口内消息行（seq 4 = 首轮 user/message）。

@@ -25,6 +25,21 @@
       return Number.isSafeInteger(from) ? t('panel.replayedFrom', { seq: String(from) }) : t('panel.replayedUnknown')
     }
 
+    /**
+     * 行可访问名称里的角色词。可见列仍用 U/A/T 单字母代码（宽度预算不变），
+     * 但读屏在中文界面里念英文 "user/assistant" 是外语噪音 —— 用字典词。
+     * 未知角色原样透出：宁可念英文，也不静默吞掉一个角色。
+     * @param {(key: string) => string} t 字典函数
+     * @param {string} role 行角色
+     * @returns {string} 本地化角色词
+     */
+    function roleLabel(t, role) {
+      if (role === 'user') return t('panel.user')
+      if (role === 'assistant') return t('panel.assistant')
+      if (role === 'tool') return t('panel.tool')
+      return role || ''
+    }
+
     // 副本徽标是行内 span：字号/颜色/边框全部沿用面板既有 --dsw-* 令牌与 10px 刻度，
     // 不声明高度、不用绝对定位 —— 虚拟行高（PANEL_ROW_H=46px）必须保持不变。
     const REPLAY_BADGE_STYLE = {
@@ -91,6 +106,9 @@
       // 1s 后的静默重查成功会 setError(null)，把刚显示的 409 横幅清掉。
       const [actionError, setActionError] = useState(null)
       const [done, setDone] = useState('')
+      // 0.56.0（a11y）：只有「面板内横幅」这一条反馈通道的结果（恢复/永久删除）才写这里
+      // —— 回滚/分叉/删除另有 toast 播报，再写一遍就是同一结果播两次。
+      const [announce, setAnnounce] = useState('')
       const [scrollTop, setScrollTop] = useState(0)
       const [viewport, setViewport] = useState(480)
       const listRef = useRef(null)
@@ -139,6 +157,7 @@
             setError(null)
             setActionError(null)
             setDone('')
+            setAnnounce('')
             setScrollTop(0)
             return
           }
@@ -173,6 +192,7 @@
           setError(null)
           setActionError(null)
           setDone('')
+          setAnnounce('')
           setScrollTop(0)
         }
         window.addEventListener(EVENT, handler)
@@ -798,8 +818,12 @@
             throw opsError(r.status, r.data)
           }
           setConfirmDelete(false)
-          setDone(t('panel.deleted'))
-          notifyDone(t('panel.deleted'))
+          // 0.56.0（0.2.3 真机回归）：宿主里正打开的会话只能「先归档」，
+          // 日志文件要等宿主重启后才清 —— 旧文案一律说「已移入回收站」，
+          // 用户以为文件已经搬走，purge 时却撞 409。
+          const deletedMsg = r.data && r.data.deferred === true ? t('panel.deletedDeferred') : t('panel.deleted')
+          setDone(deletedMsg)
+          notifyDone(deletedMsg)
           emitChanged()
           // 0.33.13：archive 会经 workspace feed 让侧栏隐藏并关闭当前视图，
           // 不再需要整页 reload（用户会看到「Loading plugins…」且丢掉 SPA 状态）。
@@ -833,6 +857,9 @@
             setTrash(prev => prev.filter(x => x.trashId !== trashId))
             // 0.47.3：面板内已有绿色横幅，不要再弹同文案 toast（真机复核 finding #1）。
             setDone(t('panel.restored'))
+            // 0.56.0（a11y）：这条成功**没有** toast，横幅又不是 live region（下面统一
+            // 播报区才是）—— 旧实现读屏用户听不到「已恢复」。写进常驻 polite 区。
+            setAnnounce(t('panel.restored'))
             emitChanged()
             // 0.33.13：unarchive 后宿主 feed 会把行放回侧栏，无需整页 reload。
           } catch (reason) {
@@ -870,6 +897,7 @@
             setPurgeId(null)
             // 0.47.3：同上 —— 横幅已可见，去掉重复 toast。
             setDone(t('panel.purged'))
+            setAnnounce(t('panel.purged'))
           } catch (reason) {
             setError(timeoutText(reason, t('errorPrefix')))
             // 0.51.1：与 restoreEntry 同口径（见上面注释）。
@@ -1002,6 +1030,21 @@
               '×',
             ),
           ),
+          // 0.56.0（a11y）：常驻礼貌播报区。恢复/永久删除**只有**面板内绿色横幅这一条
+          // 反馈通道（0.47.3 刻意不弹同文案 toast），旧实现下读屏用户听不到结果；
+          // 回滚/分叉/删除已有 toast 播报，这里不再写同一句，避免同一结果播两遍。
+          // 必须常驻：ARIA live region 只有在「先存在、后变化」时才保证播报 ——
+          // 随文案一起插入的 role=status 横幅在多数读屏里会被吞掉。
+          React.createElement(
+            'div',
+            {
+              className: 'mopsSrOnly',
+              role: 'status',
+              'aria-live': 'polite',
+              'aria-atomic': 'true',
+            },
+            announce,
+          ),
           React.createElement(
             'div',
             { className: 'mopsTabs', role: 'tablist', 'aria-label': t('dialog.title') },
@@ -1035,7 +1078,10 @@
                     className: 'mopsTab' + (tab === 'messages' ? ' on' : ''),
                     role: 'tab',
                     'aria-selected': tab === 'messages',
-                    'aria-controls': 'mops-tabpanel-messages',
+                    // 未选中的 tabpanel 整块卸载（见下方条件渲染），写死的 aria-controls
+                    // 就成了指向不存在 id 的悬空 IDREF。APG 允许省略 aria-controls；
+                    // 指向空气比不指更糟，故只在选中（面板真的存在）时给。
+                    'aria-controls': tab === 'messages' ? 'mops-tabpanel-messages' : undefined,
                     tabIndex: tab === 'messages' ? 0 : -1,
                     onKeyDown: onTabKey,
                     onClick: () => switchTab('messages', false),
@@ -1051,7 +1097,7 @@
                     className: 'mopsTab' + (tab === 'trash' ? ' on' : ''),
                     role: 'tab',
                     'aria-selected': tab === 'trash',
-                    'aria-controls': 'mops-tabpanel-trash',
+                    'aria-controls': tab === 'trash' ? 'mops-tabpanel-trash' : undefined,
                     tabIndex: tab === 'trash' ? 0 : -1,
                     onKeyDown: onTabKey,
                     onClick: () => switchTab('trash', false),
@@ -1233,7 +1279,9 @@
                                   key: m.seq,
                                   id: 'mops-opt-' + m.seq,
                                   role: 'option',
-                                  'aria-selected': pickedLive && pickedLive.seq === m.seq,
+                                  // 显式 false：listbox 的 option 要么 true 要么 false，
+                                  // 缺省（undefined → 无属性）会让部分读屏报「未定义」。
+                                  'aria-selected': !!(pickedLive && pickedLive.seq === m.seq),
                                   'aria-setsize': rows.length,
                                   'aria-posinset': start + i + 1,
                                   tabIndex: -1,
@@ -1261,7 +1309,7 @@
                                     '#' +
                                     m.seq +
                                     ' ' +
-                                    (m.role || '') +
+                                    roleLabel(t, m.role) +
                                     (m.shadowed ? ' ' + t('panel.shadowed') : '') +
                                     ' · ' +
                                     (m.snippet || '') +
@@ -1568,14 +1616,18 @@
                       )
                     : trash.length === 0
                       ? React.createElement('div', { className: 'mopsEmpty' }, t('panel.trashEmpty'))
-                      : trash.map(item =>
-                          React.createElement(
+                      : trash.map(item => {
+                          // 0.56.0（a11y）：每行两个按钮的可见文案完全一样，读屏按名字列
+                          // 按钮时分不清是哪条会话 —— 名称里补标题（title 缺失用「未命名会话」，
+                          // 与可见标题同一口径）。
+                          const entryTitle = item.title || t('panel.untitled')
+                          return React.createElement(
                             'div',
                             { className: 'mopsTrashItem', key: item.trashId },
                             React.createElement(
                               'div',
                               { className: 'mopsTrashMain' },
-                              React.createElement('div', { className: 'mopsTrashTitle' }, item.title || t('panel.untitled')),
+                              React.createElement('div', { className: 'mopsTrashTitle' }, entryTitle),
                               React.createElement(
                                 'div',
                                 { className: 'mopsTrashMeta' },
@@ -1603,6 +1655,7 @@
                                   {
                                     type: 'button',
                                     className: 'mopsAction',
+                                    'aria-label': t('panel.restoreEntry', { title: entryTitle }),
                                     disabled: !!busy,
                                     onClick: () => restoreEntry(item.trashId),
                                   },
@@ -1613,6 +1666,10 @@
                               {
                                 type: 'button',
                                 className: 'mopsAction danger',
+                                'aria-label':
+                                  purgeId === item.trashId
+                                    ? t('panel.purgeConfirmEntry', { title: entryTitle })
+                                    : t('panel.purgeEntry', { title: entryTitle }),
                                 disabled: !!busy,
                                 onClick: () => purgeEntry(item.trashId),
                               },
@@ -1622,8 +1679,8 @@
                                   ? t('panel.purgeConfirm')
                                   : t('panel.purge'),
                             ),
-                          ),
-                        ),
+                          )
+                        }),
               ),
         ),
       )

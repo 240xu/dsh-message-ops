@@ -23,7 +23,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 const { OpsError, sessionsRoot } = await import('../src/session-file.js')
-const { deleteSessionToTrash, listTrash, purgeTrash, trashRoot } = await import('../src/session-trash.js')
+const { deleteSessionToTrash, listTrash, purgeTrash, restoreTrash, trashRoot } = await import('../src/session-trash.js')
 
 const SID = 'session-11111111-2222-4333-8444-555555555555'
 const OTHER = 'session-99999999-8888-4777-8666-555555555555'
@@ -172,6 +172,10 @@ function makeHost(t, { sessionIds = [SID, OTHER], archived = [], pinned = [], li
       if (!fs.existsSync(projcacheFile(key))) return false
       fs.rmSync(projcacheFile(key))
       return true
+    },
+    // 恢复路径需要 write：宿主域表是 put(key, record)，文件是 `{version, record}`。
+    put: async (key, row) => {
+      writeJson(projcacheFile(key), { version: 7, record: row })
     },
     entries: () => {
       const dir = path.join(home, 'storages', 'session_projcache', 'sessions')
@@ -411,4 +415,81 @@ test('清单不可信：projRows 里塞别的会话 key 不得被清掉（sec L5
   assert.equal(purged.ok, true)
   assert.equal(fs.existsSync(projcacheFile(OTHER)), true, '别的会话的投影行不得被清单清掉')
   assert.deepEqual(readJson(workspaceFile()).tables.workspaces[WORKSPACE_ID].sessionIds, [OTHER], 'membership 仍只摘本会话')
+})
+
+// ---------------------------------------------------------------------------
+// 0.56.0（0.2.3 真机回归）：pending-move 恢复要把投影行放回来
+// ---------------------------------------------------------------------------
+// 现场：宿主里正打开的会话删除 = 只 archive（文件没搬，清单 state=pending-move）。
+// 宿主在 archive 时清掉了该会话的投影缓存行（侧栏标题就在那一行），恢复后侧栏一度
+// 显示「未命名」—— 旧实现 pending-move 分支只 unarchive，没把行放回来。
+test('pending-move 恢复：投影行（标题）必须恢复，且只写本会话自己的键', async t => {
+  const { home, host, ctx } = makeHost(t, { sessionIds: [SID, OTHER], archived: [SID], live: true })
+  // 模拟宿主的 archive 行为：投影行被清掉
+  fs.rmSync(projcacheFile(SID))
+  const trashId = '1796047000001' + '-abcdef01'
+  const entryRoot = path.join(home, 'trash', 'session-ops', trashId)
+  fs.mkdirSync(entryRoot, { recursive: true })
+  fs.writeFileSync(
+    path.join(entryRoot, 'manifest.json'),
+    JSON.stringify({
+      version: 1,
+      trashId,
+      sessionId: SID,
+      title: TITLE,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 86400000,
+      state: 'pending-move',
+      mode: 'archive',
+      rel: path.join('sessions', 'p', SID),
+      // projRows 存的是**域表记录**（projRecord() 的外壳是磁盘文档，这里取内层）
+      projRows: [{ key: SID, row: projRecord(TITLE).record }],
+      workspaceIds: [WORKSPACE_ID],
+    }),
+  )
+  const res = await restoreTrash(ctx, trashId)
+  assert.equal(res.ok, true)
+  const row = readJson(projcacheFile(SID))
+  assert.equal(row.record.rows.title.val, TITLE, '恢复后投影行（标题）必须回来，否则侧栏显示「未命名」')
+  assert.deepEqual(host.calls.unarchive, [SID], '仍然要取消归档')
+})
+
+
+test('0.56.0：投影行恢复失败只记 warning（旧实现会 ReferenceError → 500）', async (t) => {
+  const { home, ctx } = makeHost(t, { sessionIds: [SID, OTHER], archived: [SID], live: true })
+  fs.rmSync(projcacheFile(SID))
+  const trashId = '1796047000002' + '-abcdef02'
+  const entryRoot = path.join(home, 'trash', 'session-ops', trashId)
+  fs.mkdirSync(entryRoot, { recursive: true })
+  fs.writeFileSync(
+    path.join(entryRoot, 'manifest.json'),
+    JSON.stringify({
+      version: 1,
+      trashId,
+      sessionId: SID,
+      title: TITLE,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 86400000,
+      state: 'pending-move',
+      mode: 'archive',
+      projRows: [{ key: SID, row: projRecord(TITLE).record }],
+      workspaceIds: [WORKSPACE_ID],
+    }),
+  )
+  const broken = {
+    ...ctx,
+    get(name) {
+      if (name !== 'storageDomain') return ctx.get(name)
+      const sd = ctx.get('storageDomain')
+      return {
+        get(domainName) {
+          if (domainName !== 'session_projcache') return sd.get(domainName)
+          return { table: () => ({ put: async () => { throw new Error('domain closed') }, get: () => undefined, delete: async () => false }) }
+        },
+      }
+    },
+  }
+  const res = await restoreTrash(broken, trashId)
+  assert.equal(res.ok, true, '投影行恢复失败不得让整个恢复失败')
+  assert.ok(Array.isArray(res.warnings) && res.warnings.some(w => /projection row/.test(w)), JSON.stringify(res.warnings))
 })

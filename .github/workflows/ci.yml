@@ -33,6 +33,12 @@ jobs:
           git diff --exit-code -- src/client.js
       - name: Tests
         run: npm test
+      - name: Gates (i18n keys + endpoint docs)
+        # 0.56.0：两个「人肉保持一致」的契约改成机器闸（也在 npm test 里跑，
+        # 这里显式列出便于 CI 日志一眼定位是哪类漂移）。
+        run: |
+          node scripts/verify-i18n-keys.mjs
+          node scripts/verify-endpoint-docs.mjs
       - name: Incremental-derivation perf signal (20k events)
         # 宽松门上限 200ms：CI 抖动友好；本地实测 revert 批 1.5ms / restore 批 1.9ms。
         run: |

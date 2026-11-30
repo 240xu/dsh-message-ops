@@ -315,7 +315,10 @@ async function stripProjection(ctx, sessionId, meta, warnings = []) {
   }
 }
 
-async function restoreProjection(ctx, sessionId, meta) {
+async function restoreProjection(ctx, sessionId, meta, warnings = []) {
+  // 0.56.0：旧签名没有 `warnings`，catch 里 `noteMetaFailure(warnings, …)` 会抛
+  // ReferenceError —— 投影行恢复失败（域关闭等）会把「可降级的告警」变成 500，
+  // 用户看到恢复全失败。现在接受告警数组，失败只记 warning。
   const table = projectionTable(ctx)
   if (!table || typeof table.put !== 'function') return
   const allowed = new Set(sessionIdVariants(sessionId))
@@ -1032,6 +1035,12 @@ async function restoreTrashUnderLock(ctx, trashId, peek) {
       // 删掉清单会让用户再也无法重试。保留清单并明确报错。
       throw new OpsError('cannot cancel the archive: workspace service is unavailable; retry after the host reloads', 409)
     }
+    // 0.56.0（0.2.3 真机回归）：pending-move 恢复后侧栏一度显示「未命名」——
+    // 宿主在 archive 时把该会话的投影缓存行清掉了（标题就存在那一行），而
+    // pending-move 分支原来只 unarchive、没把行放回来。清单里本来就存着
+    // 删除时抓取的投影行，这里按同一份清单恢复（与非 live 的 archive 分支一致）。
+    const warnings = []
+    await restoreProjection(ctx, manifest.sessionId, manifest, warnings)
     if (registry) {
       await unarchiveByVariant(registry, manifest.sessionId)
       if (manifest.pinned) {
@@ -1047,7 +1056,13 @@ async function restoreTrashUnderLock(ctx, trashId, peek) {
     } catch {
       /* best effort */
     }
-    return { ok: true, trashId, sessionId: manifest.sessionId, title: manifest.title || null }
+    return {
+      ok: true,
+      trashId,
+      sessionId: manifest.sessionId,
+      title: manifest.title || null,
+      ...(warnings.length ? { warnings } : {}),
+    }
   }
 
   const { rel, target } = restoreTarget(manifest)
