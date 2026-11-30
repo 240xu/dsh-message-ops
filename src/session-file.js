@@ -641,10 +641,41 @@ const yieldToLoop = () => new Promise(resolve => setImmediate(resolve))
  * @returns {{header: object|null, events: object[], framesRead: number, truncated: boolean}}
  *   events 只含已解压帧里的事件（可能不完整，调用方不得据此算遮蔽/计数）
  */
-export function readSessionPrefix(file, { maxFrames = 16 } = {}) {
-  const buf = fs.readFileSync(file)
-  const { frames } = scanZstdFrames(buf)
-  if (frames.length === 0) throw new Error('empty or header-less session log')
+export function readSessionPrefix(file, { maxFrames = 16, initialBytes = 1 << 20 } = {}) {
+  // 0.49.1（内存/IO）：旧实现 `readFileSync(整文件)` —— 137MB 会话为了取个标题要读
+  // 137MB + 全量帧扫描。现在按需倍增读：先读 1MB，够 maxFrames 帧就停；不够再翻倍，
+  // 直到够或读完整文件。最坏总读量 < 2× 文件大小（几何级数），常见会话只读 1MB。
+  const st = fs.statSync(file)
+  let limit = Math.min(st.size, Math.max(64 * 1024, initialBytes))
+  let buf
+  let frames = []
+  let torn = false
+  for (;;) {
+    // `readFileSync` 没有长度参数：只读前缀时用 open+read，避免把整文件读进内存。
+    if (limit >= st.size) {
+      buf = fs.readFileSync(file)
+    } else {
+      const fd = fs.openSync(file, 'r')
+      try {
+        const head = Buffer.allocUnsafe(limit)
+        const n = fs.readSync(fd, head, 0, limit, 0)
+        buf = n === limit ? head : head.subarray(0, n)
+      } finally {
+        fs.closeSync(fd)
+      }
+    }
+    const scanned = scanZstdFrames(buf)
+    frames = scanned.frames
+    torn = scanned.tornStart !== undefined && limit < st.size
+    if (frames.length === 0) throw new Error('empty or header-less session log')
+    // 部分读时最后一帧可能不完整：丢弃它，再判断是否够用。
+    const usable = torn ? frames.slice(0, -1) : frames
+    if (usable.length >= maxFrames || limit >= st.size) {
+      frames = usable
+      break
+    }
+    limit = Math.min(st.size, limit * 2)
+  }
   const events = []
   let header = null
   let framesRead = 0

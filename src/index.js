@@ -1284,10 +1284,31 @@ async function loadDerived(logPath) {
   return entry.promise
 }
 
+/**
+ * 从**派生行**算「首条用户消息」标题（0.49.1，fs 去重）。
+ *
+ * 与 `session-trash.firstUserTitle` 同口径：跳过非 `user/message`、跳过注入行
+ *（`sourceKind !== 'user'`）、跳过恢复重放副本，取 `fullText`（user 行必带）优先、
+ * `snippet` 兜底，折叠空白后取前 40 字符。区别只是**不再读盘** —— opsList 手里
+ * 已有全量派生，旧实现要为此再 `readFileSync` 整份日志（137MB 会话等于为取个标题
+ * 再读 137MB）。
+ * @param {Array} messages 派生消息行
+ * @returns {string|null} 标题候选
+ */
+function firstUserTitleFromRows(messages) {
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (!m || m.type !== 'user/message' || m.sourceKind !== 'user' || m.replayed === true) continue
+    const text = typeof m.fullText === 'string' && m.fullText.trim() ? m.fullText : m.snippet
+    const clean = String(text || '').replace(/\s+/g, ' ').trim()
+    if (clean) return clean.slice(0, 40)
+  }
+  return null
+}
+
 async function opsList(targetCtx, sessionId, opts = {}) {
   if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
   const compact = opts && opts.compact === true
-  const { logPath } = pickSessionDir(sessionId)
+  const { dir, logPath } = pickSessionDir(sessionId)
   // 文件派生段（读日志 → 消息 → 遮蔽集 → marker 进度 → turn 边界）走缓存：
   // key = logPath、失效看读前 stat 的 mtimeMs+size，见 loadDerived 注释。
   const { derived, live, derivedFrom } = await derivedAndLive(targetCtx, sessionId, logPath)
@@ -1374,7 +1395,13 @@ async function opsList(targetCtx, sessionId, opts = {}) {
       id: header.id,
       createdAt: header.createdAt,
       parentSession: header.parentSession ?? null,
-      confirmTitle: resolveSessionTitle(targetCtx, sessionId, { eventTitle: derived.sessionTitle }) || header.id,
+      confirmTitle:
+        resolveSessionTitle(targetCtx, sessionId, {
+          eventTitle: derived.sessionTitle,
+          dir,
+          logPath,
+          firstUserTitle: firstUserTitleFromRows(derived.messages),
+        }) || header.id,
     },
     running: isRunning(targetCtx, sessionId),
     runningSource: __runningSource,

@@ -109,9 +109,11 @@ function titleOfRow(row) {
   return null
 }
 
-function headerTitle(dir) {
+function headerTitle(dir, logPath) {
   try {
-    const header = readSessionHeader(path.join(dir, fs.readdirSync(dir).find(f => /^session(\.v[34])?\.jsonl\.zstd$/.test(f)) || ''))
+    // 0.49.1：已知日志路径时不再读目录探测文件名（opsList 刚扫过一遍）。
+    const file = logPath || path.join(dir, fs.readdirSync(dir).find(f => /^session(\.v[34])?\.jsonl\.zstd$/.test(f)) || '')
+    const header = readSessionHeader(file)
     for (const key of ['title', 'name', 'displayTitle']) {
       if (header && typeof header[key] === 'string' && header[key].trim()) return header[key].trim()
     }
@@ -137,13 +139,16 @@ function headerTitle(dir) {
  * @param {string} dir 会话目录
  * @returns {string|null} 40 字以内的标题，读不到返回 null
  */
-function firstUserTitle(dir) {
+function firstUserTitle(dir, logPath) {
   try {
-    const name = fs.readdirSync(dir).find(f => /^session(\.v[34])?\.jsonl\.zstd$/.test(f))
+    const name = logPath || (() => {
+      const found = fs.readdirSync(dir).find(f => /^session(\.v[34])?\.jsonl\.zstd$/.test(f))
+      return found ? path.join(dir, found) : null
+    })()
     if (!name) return null
     // 0.39.2：只读前缀（逐帧解压、命中即停）—— 全量读 131MB 会话要 +15–35s，
     // 而这个兜底只发生在「未打开过、也没有投影标题」的会话里。
-    const { events } = readSessionPrefix(path.join(dir, name))
+    const { events } = readSessionPrefix(name)
     for (const m of listMessages(events)) {
       if (m.type !== 'user/message' || m.sourceKind !== 'user' || m.replayed === true) continue
       const text = typeof m.fullText === 'string' && m.fullText.trim() ? m.fullText : m.snippet
@@ -157,21 +162,43 @@ function firstUserTitle(dir) {
   return null
 }
 
+/**
+ * 解析会话标题：投影行 → header 显式标题 → `session/title` 事件 → 首条用户消息。
+ *
+ * 0.49.1（fs 去重）：`/messages` 调用方已经拿到日志目录/路径与**完整事件派生**
+ * （`opsList` 刚读完日志）。旧实现让本函数自己再扫两遍 sessions 根目录、再读一次
+ * 完整日志（`firstUserTitle` 的 `readSessionPrefix` 是 `readFileSync(整文件)` ——
+ * 137MB 会话等于为「取个标题」再读 137MB）。现在调用方可传：
+ *  - `dir` / `logPath`：跳过 `findAllSessionDirs` 与目录内文件名探测；
+ *  - `firstUserTitle`：由派生行直接算出的首条用户消息标题，跳过读盘兜底。
+ * 三者缺省时行为与旧实现完全一致（trash 列表等只看磁盘的调用方不受影响）。
+ *
+ * @param {object} ctx 插件上下文（取投影表）
+ * @param {string} sessionId 会话 id
+ * @param {{eventTitle?:string|null, dir?:string, logPath?:string, firstUserTitle?:string|null}} [options]
+ *   eventTitle 事件流折叠出的标题；dir/logPath 已知的日志位置；firstUserTitle 已算好的兜底标题
+ * @returns {string|null} 标题（都拿不到时返回 sessionId）
+ */
 export function resolveSessionTitle(ctx, sessionId, options = {}) {
   if (!isSessionId(sessionId)) return null
   const meta = readMetadata(ctx, sessionId)
   const title = titleOfRow(meta.projRow)
   if (title) return title
-  const dirs = findAllSessionDirs(sessionId)
+  // 已知目录时不再二次扫描（`opsList` 的 `pickSessionDir` 刚扫过一遍）。
+  const dirs = typeof options.dir === 'string' && options.dir ? [{ dir: options.dir }] : findAllSessionDirs(sessionId)
   if (dirs.length === 1) {
-    const fromHeader = headerTitle(dirs[0].dir)
+    const fromHeader = headerTitle(dirs[0].dir, options.logPath)
     if (fromHeader) return fromHeader
     // 0.43.0（srv-audit D24）：调用方若已从事件流折叠出 `session/title`（宿主同源），
     // 它优先于「首条用户消息」启发式 —— 标题应与侧栏一致。
     const fromEvents = typeof options.eventTitle === 'string' && options.eventTitle.trim() ? options.eventTitle.trim() : null
     if (fromEvents) return fromEvents
     // 0.37.5：未打开过的会话没有投影行/标题，退回首条用户消息（同宿主语义）
-    const fromFirst = firstUserTitle(dirs[0].dir)
+    // 0.49.1：调用方已从派生行算出时直接用它，避免为取标题重读整份日志。
+    const fromFirst =
+      typeof options.firstUserTitle === 'string' && options.firstUserTitle.trim()
+        ? options.firstUserTitle.trim()
+        : firstUserTitle(dirs[0].dir, options.logPath)
     if (fromFirst) return fromFirst
   }
   return sessionId
