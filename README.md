@@ -25,6 +25,28 @@ dsh plugin --profile web add @240xu/dsh-message-ops
 - 不能做什么：Markdown 导出（请用官方 `/api/session.export`）
 - 卸载：`dsh plugin --profile web remove @240xu/dsh-message-ops`
 
+## 社区贡献（Community credits）
+
+本插件的问题大部分由**真实用户**发现并给出可复现证据。下面按「反馈 → 定位 → 落地版本」记录，
+感谢每一位贡献者；如果你在 0.48.x 上仍能复现，欢迎在原 issue 里补环境与 DOM 证据。
+
+| 贡献者 | 反馈 / 补丁 | 关键线索 | 落地 |
+| --- | --- | --- | --- |
+| [@ooseven-zh2013](https://github.com/ooseven-zh2013) | PR [#11](https://github.com/240xu/dsh-message-ops/pull/11)：动作行查找补 hash-agnostic 兜底 | 指出 0.2.2-rc.5 Desktop 的动作行 hash 是 `1KfHza_actions`，并给出「IC 位 base36 + `_actions` 形状」而非新快照的思路；其整段 class token 比对避免了裸 `[class*="_actions"]` 误命中其它行 | **0.48.1**（采纳该思路，扩到 `userAnchors` / `first` 标记 / 行内编辑 / MO 选择器） |
+| [@M1ch1bata](https://github.com/M1ch1bata) | PR [#6](https://github.com/240xu/dsh-message-ops/pull/6)：换哈希后按钮重复注入 | 提出「先复用自家行再按后缀找官方行」，以及 `apply` 幂等（同 ctx 只应用一次）的防护 | 0.48.1（幂等思路已记录在 backlog；自建行改为单点创建） |
+| [@Aqi77su](https://github.com/Aqi77su) | PR [#2](https://github.com/240xu/dsh-message-ops/pull/2)：停止哈希变化导致的重复回滚按钮 | 同源定位 + 指出 MutationObserver 选择器也应改成 hash 无关 | 0.48.1（MO_SEL 已加 `[class*="_actions"]`） |
+| [@ZhangLumian](https://github.com/ZhangLumian) | PR [#5](https://github.com/240xu/dsh-message-ops/pull/5)：内部节点隐藏回滚/引用 | 指出 tool / thinking / system 节点不应有用户动作；给出按 `role`/`type` 收敛目标的写法 | 当前架构已不复现（按钮只注入用户消息块）；其判据被记为未来扩展助手行操作的前置约束 |
+| [@cinast](https://github.com/cinast) | Issue [#1](https://github.com/240xu/dsh-message-ops/issues/1)：回滚按钮重复注入 | 首个完整定位：贴出 `div.mopsUserActionsRow` 增殖的 DOM 与「写死 `xzv4MW_actions`」根因 | 0.48.1 |
+| [@allthewayeast](https://github.com/allthewayeast) | Issue [#7](https://github.com/240xu/dsh-message-ops/issues/7)：悬停时动作按钮无限复制 | 指出 **mouseover 自触发回环**（插件插入 DOM → 又触发扫描）这一非显而易见的第二层原因 | 0.48.1（重复注入用例锁 20 次悬停 + 10 次滚动） |
+| [@allthewayeast](https://github.com/allthewayeast) | Issue [#8](https://github.com/240xu/dsh-message-ops/issues/8)：上下文折叠被当成用户回滚 | 用 303 份日志 / 1664 条 replace 事件给出数据面证据，指出「任何 replace 都算 marker」的错误，并强调幻影行的「恢复」按钮是**会改数据**的入口 | 0.33.0（`looksLikeOwnMarker` 要求正向身份证据；dock 只渲染自有 marker） |
+| [@SeekerDexter](https://github.com/SeekerDexter) | Issue [#10](https://github.com/240xu/dsh-message-ops/issues/10)：0.24.0 在 0.2.2-rc.5 上「成排空白消息」 | 定量证据（5 条用户消息 → 440 个 28px 空行）+ **数据面反证**（10410 条消息无空节点）+ 源码级定位 | 0.48.1（并补真机验证：改名后按钮复用宿主行、自建行恒 0） |
+| [@jiechhhhh](https://github.com/jiechhhhh) | Issue [#9](https://github.com/jiechhhhh)：聊天中出现大量空白消息 | 逐插件排除法确认归属，并提供截图 | 0.48.1（同 #10 根因） |
+| [@yuloop](https://github.com/yuloop) | Issue [#4](https://github.com/240xu/dsh-message-ops/issues/4)：`--trusted-host` 反代下插件全 403 | 给出「同一部署里宿主 `/api` 放行、插件 403」的对照矩阵，说明这是判据不一致而非用户配置错误 | 0.47.1（`config.trustedHosts`：只放宽来源、不放宽认证） |
+| [@godeity](https://github.com/godeity) | Issue [#3](https://github.com/240xu/dsh-message-ops/issues/3)：质疑「为什么限制本地回环」 | 直指「反代 + 自有安全机制」的合理部署被插件单方面阻断 | 0.47.1（同上；围栏优先复用宿主判定） |
+
+修复的可复核证据（真机矩阵、`chmod 000` 零读盘、hash 漂移 36 条断言等）记录在
+[`docs/verification/`](docs/verification/README.md)。
+
 ## 官方没有、本插件提供的
 
 | 能力 | 官方 dsh 0.2.0-rc.2 | 本插件 |
