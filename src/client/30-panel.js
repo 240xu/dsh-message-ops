@@ -70,6 +70,8 @@
       const [picked, setPicked] = useState(null)
       const [detail, setDetail] = useState('')
       const [detailState, setDetailState] = useState('idle')
+      // 0.55.0：这条全文是否来自只读尾窗（会话日志过大）。只加提示，不改变可用性。
+      const [detailTailWindow, setDetailTailWindow] = useState(false)
       // MED-5：detail 是**全文**还是 snippet 回退？只有全文才允许「编辑并重发」。
       const [tab, setTab] = useState('messages')
       const [hits, setHits] = useState(null)
@@ -218,10 +220,17 @@
             const data = await fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(requestSid) + '&view=compact')
             if (requestId !== loadSeqRef.current) return
             setMessages(Array.isArray(data.messages) ? data.messages : [])
+            // 0.55.0（漂移修复）：服务端 `partial` 有两种语义 ——
+            //   ① `partialReason:'log-too-large'`：只读尾窗（写会被 413 拒绝）→ 必须禁用写；
+            //   ② 裸 `partial:true`（>500 帧时 `derived.partial`，列表完整、写照常允许）
+            //      → 只是「派生省了内存」，**不是**只读。
+            // 旧实现把 ② 也当只读：任何 >500 帧的正常会话都会横幅「会话日志过大」且
+            // 回滚/删除/恢复/分叉全灰，而服务端完全接受写。
+            const readOnly = !!data && data.partial === true && data.partialReason === 'log-too-large'
             setPartialInfo(
-              data && data.partial === true
+              readOnly
                 ? {
-                    reason: data.partialReason || '',
+                    reason: data.partialReason,
                     rows: Array.isArray(data.messages) ? data.messages.length : 0,
                     windowBytes: Number.isSafeInteger(data.partialWindowBytes) ? data.partialWindowBytes : null,
                   }
@@ -639,6 +648,7 @@
           setActionError(null)
           setDetail(m.snippet || '')
           setDetailState('loading')
+          setDetailTailWindow(false)
           setDone('')
           const req = ++detailReq.current
           // 0.25.0（手感）：全文取数交给 loadPanelText —— 命中缓存零请求、
@@ -665,6 +675,7 @@
               // 0.32.2：失败必须显式标注，否则用户以为这 160 字就是全部。
               setDetail(full ?? (m.snippet || ''))
               setDetailState(full == null ? 'snippet' : 'ready')
+              setDetailTailWindow(full != null && panelTextMetaOf(sid, m.seq) !== null)
             })
           }
           showDetail(0)
@@ -1316,6 +1327,10 @@
                           : detailState === 'timeout'
                             ? React.createElement('div', { className: 'mopsDetailNote' }, t('panel.detailTimeout'))
                             : null,
+                        // 0.55.0：全文来自只读尾窗时明说 —— 否则用户以为这就是完整会话原文。
+                        detailTailWindow
+                          ? React.createElement('div', { className: 'mopsDetailNote', role: 'status' }, t('panel.detailTailWindow'))
+                          : null,
                         React.createElement(
                           'div',
                           { className: 'mopsActions' },

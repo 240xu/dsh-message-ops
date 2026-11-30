@@ -87,7 +87,7 @@ test('超大会话：写动作仍然拒绝（尾窗无法正确计算遮蔽）',
   // 工具层把异常渲染成 `<action> failed: <message>`（模型可见），不向外抛。
   const out = await spec.execute({ action: 'revert', sessionId: SID, seq: 2 }, exec)
   const text = typeof out === 'string' ? out : JSON.stringify(out)
-  assert.match(text, /revert failed:/)
+  assert.match(text, /revert failed( \(413\))?:/)
   assert.match(text, /too large to load safely/, '写动作必须仍被 413 拒绝')
   assert.match(text, /log-too-large|too large/, '文案要说明是日志过大')
 })

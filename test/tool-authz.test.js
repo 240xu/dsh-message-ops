@@ -60,7 +60,11 @@ test('工具跨 workspace：读/写别人的会话一律 403，且 ops 零调用
   const tool = makeTool(ops)
   for (const action of ['list', 'delete', 'revert', 'restore']) {
     const out = await tool.execute({ action, sessionId: SESSION_B, seq: 2 }, execFor('/workspace/a'))
-    assert.match(String(out), /^[a-z]+ failed: target session belongs to another workspace/, action + ' 必须被拒')
+    assert.match(
+      String(out),
+      /^[a-z]+ failed( \(\d{3}\))?: target session belongs to another workspace/,
+      action + ' 必须被拒',
+    )
   }
   assert.deepEqual(calls, [], '授权失败时不得触达 ops')
 })
@@ -142,5 +146,5 @@ test('工具 revert/delete：把 seq 原样传给对应 ops，未知 action 返�
   await tool.execute({ action: 'delete', sessionId: SESSION_A, seq: 4 }, execFor('/workspace/a'))
   assert.deepEqual(calls, [['revert', SESSION_A, 3], ['delete', SESSION_A, 4]])
   const bad = await tool.execute({ action: 'nuke', sessionId: SESSION_A }, execFor('/workspace/a'))
-  assert.match(bad, /^nuke failed: /, '未知动作必须显式失败，不得静默')
+  assert.match(bad, /^nuke failed( \(\d{3}\))?: /, '未知动作必须显式失败，不得静默')
 })

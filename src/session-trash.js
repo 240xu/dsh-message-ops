@@ -17,6 +17,13 @@ import { randomUUID } from 'node:crypto'
 import { serviceOf } from './host-services.js'
 import { withSessionLock } from './write-lock.js'
 import {
+  noteMetaFailure,
+  projectionTable,
+  purgeHostMetadata,
+  workspaceDomain,
+  workspaceRegistryOf,
+} from './host-meta.js'
+import {
   OpsError,
   isSessionId,
   sessionIdVariants,
@@ -76,31 +83,6 @@ function findAllSessionDirs(sessionId) {
     }
   }
   return found
-}
-
-function storageDomain(ctx) {
-  try {
-    return ctx && typeof ctx.get === 'function' ? ctx.get('storageDomain') : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function projectionTable(ctx) {
-  const sd = storageDomain(ctx)
-  const domain = sd && typeof sd.get === 'function' ? sd.get('session_projcache') : undefined
-  if (!domain || typeof domain.table !== 'function') return null
-  try {
-    return domain.table('sessions')
-  } catch {
-    return null
-  }
-}
-
-function workspaceDomain(ctx) {
-  const sd = storageDomain(ctx)
-  const domain = sd && typeof sd.get === 'function' ? sd.get('workspace') : undefined
-  return domain && typeof domain.table === 'function' ? domain : null
 }
 
 function titleOfRow(row) {
@@ -256,24 +238,6 @@ function readMetadata(ctx, sessionId) {
     archived: archived.length > 0,
     pinned: pinned.length > 0,
   }
-}
-
-/**
- * 收集「元数据清理/恢复」失败的告警（0.43.1，srv-audit D15）。
- *
- * 旧实现每个 `table.delete/put`、`global.set` 各自 `try/catch{}` —— 失败被吞掉，
- * 调用方仍看到 `ok:true`，于是「删除成功」但投影行还在、或「恢复成功」但工作区
- * 成员丢了。这里把失败收进 `warnings` 数组并打一行 warn（诊断可见、语义不阻断：
- * 会话文件本身已正确搬移/恢复，元数据可下次打开时由宿主重建）。
- * @param {string[]} warnings 收集数组（会被就地 push）
- * @param {string} what 失败的元数据项名称
- * @param {unknown} error 原始错误
- * @returns {void}
- */
-function noteMetaFailure(warnings, what, error) {
-  const message = String((error && error.message) || error).slice(0, 200)
-  warnings.push(`${what}: ${message}`)
-  console.warn('[message-ops] metadata update failed (session files were moved/restored):', what, message)
 }
 
 async function stripMetadata(ctx, sessionId, meta, warnings = []) {
@@ -601,19 +565,7 @@ function agentRunning(ctx, sessionId) {
  * @returns {object|null} registry，或 null（非 workspace composition）
  */
 function workspaceRegistry(ctx) {
-  let registry
-  try {
-    registry = ctx && ctx.workspaceRegistry
-  } catch {
-    registry = undefined
-  }
-  if (registry === undefined) {
-    try {
-      registry = ctx && typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : undefined
-    } catch {
-      registry = undefined
-    }
-  }
+  const registry = workspaceRegistryOf(ctx)
   return registry && typeof registry.archiveSession === 'function' ? registry : null
 }
 
@@ -898,12 +850,13 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
  *   ① 按会话锁串行（与 restore/purge/commit 同一把锁）；
  *   ② 锁内**重读清单**，只有仍然过期且状态仍在自动清理白名单里才删；
  *   ③ 删失败静默留到下次（与旧行为一致）。
+ * @param {object} ctx 插件上下文（清理宿主元数据用；不可见时降级）
  * @param {string} sessionId 条目所属会话 id
  * @param {string} trashId 条目名
  * @param {number} now 判定过期的时刻
  * @returns {Promise<void>} 无返回值
  */
-async function purgeExpiredEntry(sessionId, trashId, now) {
+async function purgeExpiredEntry(ctx, sessionId, trashId, now) {
   await withSessionLock(sessionId, async () => {
     let peek
     try {
@@ -922,7 +875,18 @@ async function purgeExpiredEntry(sessionId, trashId, now) {
     try {
       fs.rmSync(path.join(trashRoot(), trashId), { recursive: true, force: true })
     } catch {
-      /* retry next time */
+      return /* retry next time */
+    }
+    if (state === 'trashed') {
+      // 0.55.0：文件已随条目永久删除，宿主自有元数据（投影行/工作区成员/archive 集）
+      // 也一并清掉，否则会随每次自动清理永久积累。pending-move 的日志仍在
+      // sessions/（自动清理没有删它），此时清元数据会让已隐藏的会话重新可见，
+      // 故保持既有行为不动。
+      try {
+        await purgeHostMetadata(ctx, fresh)
+      } catch {
+        /* best-effort：自动清理没有响应体可回报，下次人工 purge 无法补救（条目已删） */
+      }
     }
   })
 }
@@ -936,7 +900,7 @@ async function purgeExpiredEntry(sessionId, trashId, now) {
  * `corrupt: true` 列出（D10：旧实现直接 continue → 永久隐身），年龄从 trashId 前缀
  * 推算，超过保留期后才自动清理；推算不出年龄则只列不删。
  *
- * @param {object} ctx 插件上下文（当前未用；保留 HTTP 层既有调用形态）
+ * @param {object} ctx 插件上下文（过期清理用它清宿主元数据）
  * @param {{purgeExpired?: boolean, now?: number}} [options] purgeExpired 为真才执行清理
  * @returns {Promise<object[]>} 条目列表（state 区分 trashed / pending-move / moving / corrupt）
  */
@@ -989,7 +953,7 @@ export async function listTrash(ctx, { purgeExpired = false, now = Date.now() } 
     if (purgeExpired && AUTO_PURGE_STATES.has(state) && typeof manifest.expiresAt === 'number' && manifest.expiresAt <= now) {
       // 0.52.1（disk-audit）：自动清理必须与 restore/purge 共用会话锁，否则会把
       // 「正在恢复」的唯一副本删掉；决策也在锁内按**重读**的清单重做。
-      await purgeExpiredEntry(manifest.sessionId, name.name, now)
+      await purgeExpiredEntry(ctx, manifest.sessionId, name.name, now)
       continue
     }
     entries.push({
@@ -1192,5 +1156,9 @@ async function purgeTrashUnderLock(ctx, trashId, peek) {
   } catch (error) {
     throw storageError('purge trash entry', root, error)
   }
-  return { ok: true, trashId }
+  // 0.55.0：会话文件已永久删除，再清宿主自有元数据（投影行 / 工作区成员 /
+  // archive·pin 集合）。best-effort：失败只回报 warnings，不阻断 purge
+  // —— 文件是权威，元数据清不掉最多是宿主侧残留，UI 已不可见。
+  const warnings = await purgeHostMetadata(ctx, manifest)
+  return { ok: true, trashId, ...(warnings.length ? { warnings } : {}) }
 }

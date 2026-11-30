@@ -239,6 +239,20 @@
     const PANEL_TEXT_CANCELLED = Object.freeze({ cancelled: true })
     const PANEL_TEXT_TIMEOUT = Object.freeze({ timeout: true })
     var __panelTextCache = new Map()
+    /**
+     * 0.55.0：`/text` 的只读尾窗标记（会话日志过大时，尾窗内的 seq 也能取到全文，
+     * 但只保证「这条消息在窗口内」，不保证会话上下文完整）。
+     *
+     * 刻意与 `__panelTextCache`（只存字符串）分开：改缓存的值为对象会波及
+     * 分叉（要求纯文本）、单飞与既有用例；这里只做旁路元数据。
+     */
+    var __panelTextMeta = new Map()
+    /** 取某条全文的尾窗标记（无记录 = 普通会话或还没取过）。key 与正文缓存同格式。 */
+    var panelTextMetaOf = (sessionId, seq) => {
+      const sid = String(sessionId == null ? '' : sessionId)
+      if (!sid || seq == null) return null
+      return __panelTextMeta.get(sid + '|' + String(seq)) || null
+    }
     /** key → 单飞项（含 promise 与结算函数）；防抖窗口内也登记，取消时按此结算。 */
     var __panelTextInflight = new Map()
     /** 最近一次尚未发出请求的防抖项；被更新的一次选择取代时以 null 收尾。 */
@@ -249,6 +263,7 @@
     }
     const clearPanelTextCache = () => {
       __panelTextCache.clear()
+      __panelTextMeta.clear()
       const dropped = Array.from(__panelTextInflight.values())
       __panelTextInflight.clear()
       if (__panelTextPending) {
@@ -304,7 +319,17 @@
             if (!r.ok) throw opsError(r.status, r.data)
             const full = typeof r.data.text === 'string' && r.data.text !== '' ? r.data.text : null
             // 已被作废的请求晚到也不许回填缓存：那份全文可能是写操作前的旧数据。
-            if (full != null && !entry.settled) __panelTextCache.set(key, full)
+            if (full != null && !entry.settled) {
+              __panelTextCache.set(key, full)
+              if (r.data.partial === true) {
+                __panelTextMeta.set(key, {
+                  partial: true,
+                  partialFromSeq: Number.isSafeInteger(r.data.partialFromSeq) ? r.data.partialFromSeq : null,
+                })
+              } else {
+                __panelTextMeta.delete(key)
+              }
+            }
             return full
           })
           .catch(reason => {

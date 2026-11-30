@@ -165,7 +165,9 @@ test('createMessageOpsTool：defineTool 桩拿到 name/parameters/execute，exec
   const tool = createMessageOpsTool({ defineTool: stubDefineTool, ops, ctx: {}, authorizeTarget: async () => {} })
   assert.equal(tool.name, 'message_ops')
   assert.ok(tool.__compiled)
-  assert.equal(tool.parameters.action.enum.length, 4, '0.9.0：移除 branch/export（用官方能力）')
+  // 0.9.0 移除 branch/export（用官方能力）；0.55.0 增只读的 search/text。
+  assert.equal(tool.parameters.action.enum.length, 6, 'action 枚举：list/search/text/revert/delete/restore')
+  assert.ok(tool.parameters.action.enum.includes('search') && tool.parameters.action.enum.includes('text'))
   assert.ok(tool.parameters.sessionId.required)
   const out = await tool.execute({ action: 'list', sessionId: 'session-x' })
   assert.match(out, /session session-x/)
@@ -178,7 +180,7 @@ test('createMessageOpsTool：execute 捕获 OpsError 为失败文本而非抛出
   const ops = { delete: () => { throw new OpsError('seq 3 not visible on current surface', 409) } }
   const tool = createMessageOpsTool({ defineTool: stubDefineTool, ops, ctx: {}, authorizeTarget: async () => {} })
   const out = await tool.execute({ action: 'delete', sessionId: 'session-x', seq: 3 })
-  assert.match(out, /^delete failed: seq 3 not visible/)
+  assert.match(out, /^delete failed( \(409\))?: seq 3 not visible/)
 })
 
 // --- index.js apply：工具注册容错（不 fatal） ----------------------------------

@@ -252,6 +252,20 @@ window.__ModuleLoader__.load({
     const PANEL_TEXT_CANCELLED = Object.freeze({ cancelled: true })
     const PANEL_TEXT_TIMEOUT = Object.freeze({ timeout: true })
     var __panelTextCache = new Map()
+    /**
+     * 0.55.0：`/text` 的只读尾窗标记（会话日志过大时，尾窗内的 seq 也能取到全文，
+     * 但只保证「这条消息在窗口内」，不保证会话上下文完整）。
+     *
+     * 刻意与 `__panelTextCache`（只存字符串）分开：改缓存的值为对象会波及
+     * 分叉（要求纯文本）、单飞与既有用例；这里只做旁路元数据。
+     */
+    var __panelTextMeta = new Map()
+    /** 取某条全文的尾窗标记（无记录 = 普通会话或还没取过）。key 与正文缓存同格式。 */
+    var panelTextMetaOf = (sessionId, seq) => {
+      const sid = String(sessionId == null ? '' : sessionId)
+      if (!sid || seq == null) return null
+      return __panelTextMeta.get(sid + '|' + String(seq)) || null
+    }
     /** key → 单飞项（含 promise 与结算函数）；防抖窗口内也登记，取消时按此结算。 */
     var __panelTextInflight = new Map()
     /** 最近一次尚未发出请求的防抖项；被更新的一次选择取代时以 null 收尾。 */
@@ -262,6 +276,7 @@ window.__ModuleLoader__.load({
     }
     const clearPanelTextCache = () => {
       __panelTextCache.clear()
+      __panelTextMeta.clear()
       const dropped = Array.from(__panelTextInflight.values())
       __panelTextInflight.clear()
       if (__panelTextPending) {
@@ -317,7 +332,17 @@ window.__ModuleLoader__.load({
             if (!r.ok) throw opsError(r.status, r.data)
             const full = typeof r.data.text === 'string' && r.data.text !== '' ? r.data.text : null
             // 已被作废的请求晚到也不许回填缓存：那份全文可能是写操作前的旧数据。
-            if (full != null && !entry.settled) __panelTextCache.set(key, full)
+            if (full != null && !entry.settled) {
+              __panelTextCache.set(key, full)
+              if (r.data.partial === true) {
+                __panelTextMeta.set(key, {
+                  partial: true,
+                  partialFromSeq: Number.isSafeInteger(r.data.partialFromSeq) ? r.data.partialFromSeq : null,
+                })
+              } else {
+                __panelTextMeta.delete(key)
+              }
+            }
             return full
           })
           .catch(reason => {
@@ -441,8 +466,6 @@ window.__ModuleLoader__.load({
       'dock.titlePending': '{n} 轮待恢复（共 {m} 条仍被回撤）',
       'dock.titleTurns': '已回撤 {n} 条记录',
       'dock.stale': '这条回撤已被后续回撤取代，已从列表移除。',
-      'dock.expand': '展开回撤列表',
-      'dock.collapse': '折叠回撤列表',
       'dock.restore': '恢复',
       'dock.restoreHint': '恢复为重放：消息将出现在会话末尾，不会回到原位',
       'dock.restoring': '恢复中…',
@@ -516,6 +539,7 @@ window.__ModuleLoader__.load({
       'panel.branchDone': '已分叉：新会话 {id}',
       'panel.textFail': '读取原文失败，无法分叉（不会用摘要代替）。',
       'panel.snippetOnly': '原文读取失败，这里只是前 160 字摘要，不是完整消息。',
+      'panel.detailTailWindow': '来自只读尾窗（会话日志过大）：只保证这条消息在窗口内，不代表完整会话上下文。',
       'panel.detailTimeout': '读取全文超时，这里只是前 160 字摘要，不是完整消息。',
       'panel.branchUserOnly': '分叉只对用户消息可用（AI 消息没有可回填的原文）',
       // 0.17.0（冲突 R2）：行为是「复制原文到输入框」，不修改原消息。
@@ -588,8 +612,6 @@ window.__ModuleLoader__.load({
       'dock.titlePending': '{n} pending to restore ({m} still rolled back)',
       'dock.titleTurns': '{n} revert records',
       'dock.stale': 'This revert was superseded by a later one; removed from the list.',
-      'dock.expand': 'Expand revert list',
-      'dock.collapse': 'Collapse revert list',
       'dock.restore': 'Restore',
       'dock.restoreHint': 'Restores by replay: messages appear at the end of the session, not in their original place',
       'dock.restoring': 'Restoring…',
@@ -660,6 +682,8 @@ window.__ModuleLoader__.load({
       'panel.branchDone': 'Forked: {id}',
       'panel.textFail': 'Could not read the original text; branch cancelled (a snippet is never used).',
       'panel.snippetOnly': 'The full text could not be loaded; this is only the first 160 characters.',
+      'panel.detailTailWindow':
+        'From the read-only tail window (the session log is too large): this message is inside the window, but the surrounding session context is not complete.',
       'panel.detailTimeout': 'Timed out loading the full text; this is only the first 160 characters.',
       'panel.branchUserOnly': 'Fork works on user messages only (assistant messages have no text to hand back)',
       'panel.openNew': 'Open new session',
@@ -1076,6 +1100,8 @@ window.__ModuleLoader__.load({
       const [picked, setPicked] = useState(null)
       const [detail, setDetail] = useState('')
       const [detailState, setDetailState] = useState('idle')
+      // 0.55.0：这条全文是否来自只读尾窗（会话日志过大）。只加提示，不改变可用性。
+      const [detailTailWindow, setDetailTailWindow] = useState(false)
       // MED-5：detail 是**全文**还是 snippet 回退？只有全文才允许「编辑并重发」。
       const [tab, setTab] = useState('messages')
       const [hits, setHits] = useState(null)
@@ -1224,10 +1250,17 @@ window.__ModuleLoader__.load({
             const data = await fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(requestSid) + '&view=compact')
             if (requestId !== loadSeqRef.current) return
             setMessages(Array.isArray(data.messages) ? data.messages : [])
+            // 0.55.0（漂移修复）：服务端 `partial` 有两种语义 ——
+            //   ① `partialReason:'log-too-large'`：只读尾窗（写会被 413 拒绝）→ 必须禁用写；
+            //   ② 裸 `partial:true`（>500 帧时 `derived.partial`，列表完整、写照常允许）
+            //      → 只是「派生省了内存」，**不是**只读。
+            // 旧实现把 ② 也当只读：任何 >500 帧的正常会话都会横幅「会话日志过大」且
+            // 回滚/删除/恢复/分叉全灰，而服务端完全接受写。
+            const readOnly = !!data && data.partial === true && data.partialReason === 'log-too-large'
             setPartialInfo(
-              data && data.partial === true
+              readOnly
                 ? {
-                    reason: data.partialReason || '',
+                    reason: data.partialReason,
                     rows: Array.isArray(data.messages) ? data.messages.length : 0,
                     windowBytes: Number.isSafeInteger(data.partialWindowBytes) ? data.partialWindowBytes : null,
                   }
@@ -1645,6 +1678,7 @@ window.__ModuleLoader__.load({
           setActionError(null)
           setDetail(m.snippet || '')
           setDetailState('loading')
+          setDetailTailWindow(false)
           setDone('')
           const req = ++detailReq.current
           // 0.25.0（手感）：全文取数交给 loadPanelText —— 命中缓存零请求、
@@ -1671,6 +1705,7 @@ window.__ModuleLoader__.load({
               // 0.32.2：失败必须显式标注，否则用户以为这 160 字就是全部。
               setDetail(full ?? (m.snippet || ''))
               setDetailState(full == null ? 'snippet' : 'ready')
+              setDetailTailWindow(full != null && panelTextMetaOf(sid, m.seq) !== null)
             })
           }
           showDetail(0)
@@ -2322,6 +2357,10 @@ window.__ModuleLoader__.load({
                           : detailState === 'timeout'
                             ? React.createElement('div', { className: 'mopsDetailNote' }, t('panel.detailTimeout'))
                             : null,
+                        // 0.55.0：全文来自只读尾窗时明说 —— 否则用户以为这就是完整会话原文。
+                        detailTailWindow
+                          ? React.createElement('div', { className: 'mopsDetailNote', role: 'status' }, t('panel.detailTailWindow'))
+                          : null,
                         React.createElement(
                           'div',
                           { className: 'mopsActions' },
@@ -3904,7 +3943,8 @@ window.__ModuleLoader__.load({
               landedSeqRef.current = reqSeq
               // 0.52.0：尾窗只读（会话日志过大）时贴条没有意义 —— 恢复会被服务端 413
               // 拒绝，残留的「恢复」按钮就是死操作。直接收起贴条。
-              if (data.partial === true) {
+              // 0.55.0：同上 —— 只读尾窗才收起贴条；裸 partial（>500 帧）照常工作。
+              if (data.partial === true && data.partialReason === 'log-too-large') {
                 setMarkers([])
                 setShadowCount(0)
                 setOpen(false)
@@ -4389,7 +4429,9 @@ window.__ModuleLoader__.load({
             syncSyntheticTurnStyle((d && d.messages) || [], sid)
             // 0.52.0：超大会话的只读尾窗（partial）—— 遮蔽集只覆盖尾窗，注入按钮
             // 会得到「点了必 413」的死操作；scan 见到 partial 直接不注入。
-            const partial = d && d.partial === true
+            // 0.55.0：只有「只读尾窗」才是真 partial（写会被 413 拒绝）。裸 `partial`
+            // 是 >500 帧时的派生省略标记 —— 列表完整、写照常允许，不能因此不注入按钮。
+            const partial = d && d.partial === true && d.partialReason === 'log-too-large'
             rowsCache = {
               sid: sid,
               rows: rows,
@@ -5922,6 +5964,7 @@ window.__ModuleLoader__.load({
         __inputActionsBySession,
         // 0.25.0（手感）：面板全文取数层（缓存 + 尾随防抖 + 单飞）的真执行测试面
         loadPanelText,
+        panelTextMetaOf,
         clearPanelTextCache,
         PANEL_TEXT_DEBOUNCE_MS,
         // 0.27.0 回撤语义回归面（真机复现后抽出，见 test/revert-semantics.test.js）

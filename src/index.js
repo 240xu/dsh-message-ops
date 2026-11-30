@@ -1430,6 +1430,23 @@ function deriveFromLive(live, events, sessionId) {
  * @returns {Promise<{derived:object, live:object|null, derivedFrom:string, tail?:object}>}
  *   派生结果、live 会话、来源标记（live/disk/disk-tail）与尾窗元数据
  */
+/**
+ * 只探测「宿主是否持有该会话的事件本体」，**不读盘**。
+ *
+ * 用途：`/search` 的尾窗降级必须先判 live，避免「同一会话列表完整、搜索说日志过大」的
+ * 入口漂移；而 `derivedAndLive` 在没有 live 时会落到磁盘分支并抛 413，不能拿来做探测。
+ * @param {object} ctx 插件 ctx
+ * @param {string} sessionId 目标会话
+ * @returns {{session: object, events: Array}|null} live 事件；没有则 null
+ */
+function liveEventsOf(ctx, sessionId) {
+  const live = ctx ? resolveSession(ctx, sessionId) : null
+  if (!live) return null
+  const events = sessionLogOf(live)
+  if (!Array.isArray(events) || events.length === 0) return null
+  return { session: live, events }
+}
+
 async function derivedAndLive(ctx, sessionId, logPath, options = {}) {
   const live = ctx ? resolveSession(ctx, sessionId) : null
   const events = live ? sessionLogOf(live) : null
@@ -1926,13 +1943,24 @@ async function opsSearch(targetCtx, sessionId, query, opts = {}) {
   if (opts && opts.tailWindow === true) {
     const st = await statFile(logPath)
     if (st.size > __maxLogBytes) {
-      const built = await buildTailDerived(logPath, st, opts.tailWindowOptions)
-      derived = built.derived
-      partialInfo = {
-        partial: true,
-        partialReason: 'log-too-large',
-        partialWindowBytes: built.tail.windowBytes,
-        partialFromSeq: built.tail.fromSeq ?? null,
+      // 0.55.0（入口一致性）：**先判 live** —— 会话已被宿主加载时，事件本体在内存里，
+      // 完全不需要读盘，`/messages`、`/text` 走的也是 live 权威面。旧实现在这里只看
+      // 文件大小，于是同一会话「列表说完整、搜索说日志过大且只覆盖尾窗」，用户/模型
+      // 会把窗口外的「没搜到」当成「不存在」。
+      // ⚠️ 只探测 live 面（不读盘）：直接调 derivedAndLive 会在无 live 时落到磁盘
+      // 分支并抛 413。
+      const live = liveEventsOf(targetCtx, sessionId)
+      if (live) {
+        derived = deriveFromLive(live.session, live.events, sessionId)
+      } else {
+        const built = await buildTailDerived(logPath, st, opts.tailWindowOptions)
+        derived = built.derived
+        partialInfo = {
+          partial: true,
+          partialReason: 'log-too-large',
+          partialWindowBytes: built.tail.windowBytes,
+          partialFromSeq: built.tail.fromSeq ?? null,
+        }
       }
     }
   }
@@ -2624,16 +2652,17 @@ async function restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, disca
 export function createMessageOpsTool({ defineTool, ops, ctx, authorizeTarget = authorizeToolTarget }) {
   return defineTool({
     name: 'message_ops',
-    // 0.51.0：描述与行为对齐。旧描述说「list 不返回已回滚消息的正文」，实际
-    // `opsList` 对用户消息**始终带 fullText**（包括 shadowed 行）—— 客户端回填、
-    // 面板详情都依赖它，不能在投影层砍。错误的描述会诱导模型以为拿不到原文。
+    // 0.55.0：描述与行为对齐（0.51.0 的版本谎称「list 返回 shadowed 行且带 fullText」，
+    // 实际工具路径经 `withoutShadowed` 过滤且渲染只有 snippet —— 模型被自己的工具误导）。
+    // 回撤的产品语义就是「从上下文移除」，所以工具**不**返回已回滚原文；需要原文请用
+    // `search`/`text` 只读动作（HTTP `/messages` 仍保留 shadowed 行给恢复 UI）。
     description:
-      'Manage DSH conversation messages: list messages with visibility, revert to a seq (surface replace shadows the tail), delete a single message, restore (replay) messages shadowed by a previous revert. Listing returns every message row including rolled-back (shadowed) ones — shadowed rows carry visible:false/shadowed:true and, for user messages, fullText (so the original text stays quotable). Restore takes the seq of the revert/delete marker event, not the message seq. Sessions must not be running for mutating actions. The target session must belong to the caller workspace (same cwd).',
+      'Manage DSH conversation messages: list messages with visibility, search within a session, read one full message text, revert to a seq (surface replace shadows the tail), delete a single message, restore (replay) messages shadowed by a previous revert. Listing shows only messages still in context (rolled-back rows are omitted; snippets are ~160 chars — use search/text to read more). Restore takes the seq of the revert/delete marker event, not the message seq. Sessions must not be running for mutating actions. The target session must belong to the caller workspace (same cwd).',
     parameters: {
       action: {
         type: 'string',
         required: true,
-        enum: ['list', 'revert', 'delete', 'restore'],
+        enum: ['list', 'search', 'text', 'revert', 'delete', 'restore'],
         description: 'Which operation to perform.',
       },
       sessionId: {
@@ -2643,7 +2672,16 @@ export function createMessageOpsTool({ defineTool, ops, ctx, authorizeTarget = a
       },
       seq: {
         type: 'integer',
-        description: 'revert/delete: the target seq. restore: the seq of the revert/delete marker event. Ignored by list.',
+        description:
+          'revert/delete: the target seq. restore: the seq of the revert/delete marker event. text: the seq whose full text to read. Ignored otherwise.',
+      },
+      query: {
+        type: 'string',
+        description: 'search: the substring to look for (case-insensitive, max 500 chars).',
+      },
+      limit: {
+        type: 'integer',
+        description: 'search: max results (default 50, clamped 1–100).',
       },
       upToSeq: {
         type: 'integer',
@@ -2674,6 +2712,12 @@ export function createMessageOpsTool({ defineTool, ops, ctx, authorizeTarget = a
             // 模型至少能看到最近的消息；写动作仍然硬拒（见 opsCommit/opsRestore）。
             result = await ops.list(ctx, sessionId, { tailWindow: true })
             break
+          case 'search':
+            result = await ops.search(ctx, sessionId, args.query, { limit: args.limit, tailWindow: true })
+            break
+          case 'text':
+            result = await ops.text(ctx, sessionId, args.seq, { tailWindow: true })
+            break
           case 'revert':
             result = await ops.revert(ctx, sessionId, args.seq)
             break
@@ -2689,18 +2733,35 @@ export function createMessageOpsTool({ defineTool, ops, ctx, authorizeTarget = a
         }
         // 0.33.2（安全）：list 默认不把已回滚/删除的原文喂回模型 —— 回撤的产品语义
         // 就是从上下文移除；HTTP /messages 仍保留 shadowed 行给恢复 UI 用。
-        return renderResult(action, action === 'list' ? withoutShadowed(result) : result)
+        // 0.55.0：只读动作同样不给模型看已回滚内容（与 list 同一产品语义）。
+        const scrubbed = action === 'list' || action === 'search' ? withoutShadowed(result) : result
+        return renderResult(action, scrubbed)
       } catch (e) {
-        return `${action} failed: ${e && e.message ? e.message : e}`
+        // 0.55.0：带上状态码（HTTP 面一直有，工具面没有 —— 模型分不清「参数错」和
+        // 「写冲突」）。同时保留原文，便于测试与模型对齐。
+        const status = e && Number.isFinite(e.status) ? ` (${e.status})` : ''
+        return `${action} failed${status}: ${e && e.message ? e.message : e}`
       }
     },
   })
 }
 
-/** list 结果去掉 shadowed 行（模型不再看到已回滚内容）。 */
+/**
+ * list / search 结果去掉 shadowed 行（模型不再看到已回滚内容）。
+ *
+ * 0.55.0：`search` 的命中在 `results` 里（不在 `messages`），旧实现只过滤 messages，
+ * 于是工具 search 会把已回滚原文喂回模型 —— 与「回撤就是从上下文移除」的产品语义相反。
+ */
 function withoutShadowed(r) {
-  if (!r || !Array.isArray(r.messages)) return r
-  return { ...r, messages: r.messages.filter(m => m && m.shadowed !== true) }
+  if (!r || typeof r !== 'object') return r
+  const out = { ...r }
+  if (Array.isArray(r.messages)) out.messages = r.messages.filter(m => m && m.shadowed !== true)
+  if (Array.isArray(r.results)) {
+    const kept = r.results.filter(hit => hit && hit.shadowed !== true)
+    out.results = kept
+    if (Number.isSafeInteger(r.total)) out.total = kept.length
+  }
+  return out
 }
 
 /**
@@ -2736,14 +2797,31 @@ function renderResult(action, r) {
         lines.push(
           r.partialReason === 'log-too-large'
             ? `READ-ONLY tail window: the session log is too large (${r.partialWindowBytes} bytes read, from seq ${r.partialFromSeq ?? '?'}); only the newest ${r.messages.length} messages are listed. Revert/delete/restore are refused on this session.`
-            : 'PARTIAL view: only part of the session is listed.',
+            : 'view derived without reading the whole log (the list is complete).',
         )
       }
       for (const m of r.messages) {
-        lines.push(`seq ${m.seq} [${m.visible ? 'visible' : 'shadowed'}] ${m.role}: ${m.snippet}`)
+        // 0.55.0：`visible` 与 `shadowed` 是两个维度（live 路径下 tool-call 等非 surface
+        // 节点 visible=false 但从未被回滚）。旧实现按 visible 标注会把它们说成「已回滚」。
+        lines.push(`seq ${m.seq} [${m.shadowed === true ? 'shadowed' : 'visible'}] ${m.role}: ${m.snippet}`)
       }
       return lines.join('\n')
     }
+    case 'search': {
+      const head = [`matches: ${r.total}${r.total > (r.results ? r.results.length : 0) ? ' (truncated)' : ''}`]
+      if (r.partial === true && r.partialReason === 'log-too-large') {
+        head.push(
+          `READ-ONLY tail window (from seq ${r.partialFromSeq ?? '?'}): older matches outside the window are not searched.`,
+        )
+      }
+      for (const hit of r.results || []) {
+        head.push(`seq ${hit.seq} [${hit.shadowed === true ? 'shadowed' : 'visible'}] ${hit.role}: ${hit.snippet}`)
+      }
+      return head.join('\n')
+    }
+    case 'text':
+      // opsText 直接返回字符串（不是对象）；空串表示该 seq 没有可读文本。
+      return typeof r === 'string' && r !== '' ? r : '(no readable text at this seq)'
     case 'revert':
     case 'delete':
       return `${r.mode} ok: shadowed ${r.shadowedCount} node(s) from seq ${r.seq}; marker event seq ${r.eventSeq}`
@@ -2775,6 +2853,9 @@ function registerToolTolerantly(ctx, loadDefineTool) {
       .then(defineTool => {
         const ops = {
           list: (c, id, opts) => opsList(c, id, opts),
+          search: (c, id, q, opts) => opsSearch(c, id, q, opts),
+          // ⚠️ opsText 的签名是 (sessionId, seq, targetCtx, opts) —— 与其它 ops 相反。
+          text: (c, id, seq, opts) => opsText(id, seq, c, opts),
           revert: (c, id, seq) => opsCommit(c, 'revert', id, seq),
           delete: (c, id, seq) => opsCommit(c, 'delete', id, seq),
           restore: (c, id, seq, upToSeq) => opsRestore(c, id, seq, upToSeq),

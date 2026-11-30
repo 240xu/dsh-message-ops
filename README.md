@@ -338,9 +338,25 @@ dsh plugin --profile web add file:C:/path/to/dsh-message-ops
 
 ### Agent 工具 `message_ops`
 
-模型侧可直接调用五操作：`action: list | revert | delete | branch | restore | export`，参数
-`sessionId`（必填）、`seq`、`upToSeq`。工具与 HTTP 路由共用同一套核心逻辑
-（`src/ops-core.js`），行为与错误语义完全一致；失败以文本形式返回，不中断回合。
+模型侧可调用六种操作：
+
+| action | 语义 | 对应 HTTP 实现 |
+| --- | --- | --- |
+| `list` | 列出仍在上下文里的消息（已回滚行**不返回**；摘要约 160 字） | `GET /messages` |
+| `search` | 会话内检索（`query`，可选 `limit`），命中带 `seq/role/snippet` | `GET /search` |
+| `text` | 读某条消息**完整原文**（`seq`） | `GET /text` |
+| `revert` | 回滚到该条（含）：surface replace 遮蔽其后内容 | `POST /revert` |
+| `delete` | 仅遮蔽该条 | `POST /delete` |
+| `restore` | 恢复某次回滚（`seq` = **标记事件**的 seq，不是消息 seq；可选 `upToSeq` 按轮） | `POST /restore` |
+
+参数：`sessionId`（必填）、`seq`、`query`、`limit`、`upToSeq`。工具与 HTTP 路由共用同一套
+核心逻辑（`src/ops-core.js`、`opsList/opsSearch/opsText/opsCommit/opsRestore`），行为与错误
+语义一致；失败以文本形式返回（**带状态码**，如 `revert failed (409): …`），不中断回合。
+超大会话：只读动作走只读尾窗（响应里会被如实告知 `partial`），写动作按闸返回 413。
+
+授予与安全边界（0.55.0 澄清）：工具的每次调用都要求**调用者 workspace cwd == 目标会话
+header.cwd**（跨 workspace 403）；HTTP 面不做这层 cwd 校验 —— 它以宿主自身的 browser
+admission（Host/Origin/BrowserAuth）为唯一边界，因此页面能打开的目标就是 HTTP 能操作的目标。
 
 工具注册是**容错**的：本插件 `inject` 保持为空（tools 是可选增强而非硬依赖，
 cordis 的 inject 是硬依赖声明，缺服务会让整个插件永不加载）。apply 时探测

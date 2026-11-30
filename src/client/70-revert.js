@@ -283,7 +283,8 @@
               landedSeqRef.current = reqSeq
               // 0.52.0：尾窗只读（会话日志过大）时贴条没有意义 —— 恢复会被服务端 413
               // 拒绝，残留的「恢复」按钮就是死操作。直接收起贴条。
-              if (data.partial === true) {
+              // 0.55.0：同上 —— 只读尾窗才收起贴条；裸 partial（>500 帧）照常工作。
+              if (data.partial === true && data.partialReason === 'log-too-large') {
                 setMarkers([])
                 setShadowCount(0)
                 setOpen(false)

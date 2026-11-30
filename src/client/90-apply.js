@@ -120,6 +120,7 @@
         __inputActionsBySession,
         // 0.25.0（手感）：面板全文取数层（缓存 + 尾随防抖 + 单飞）的真执行测试面
         loadPanelText,
+        panelTextMetaOf,
         clearPanelTextCache,
         PANEL_TEXT_DEBOUNCE_MS,
         // 0.27.0 回撤语义回归面（真机复现后抽出，见 test/revert-semantics.test.js）

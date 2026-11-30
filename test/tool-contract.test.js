@@ -48,8 +48,12 @@ function makeTool() {
 test('工具描述不再声称「隐藏行没有正文」（与真实行为相反）', () => {
   const spec = makeTool()
   assert.doesNotMatch(String(spec.description), /excludes rolled-back/i, '旧描述的错误断言必须消失')
-  assert.match(String(spec.description), /including rolled-back/i, '必须明确 list 会返回已回滚行')
-  assert.match(String(spec.description), /fullText/, '必须点明用户消息带全文本')
+  // 0.55.0：描述与实现对齐 —— 工具路径经 withoutShadowed 过滤，不回已回滚原文。
+  assert.match(String(spec.description), /rolled-back rows are omitted/i, '必须明确 list 不回已回滚行')
+  assert.match(String(spec.description), /search\/text/i, '必须指引模型用 search/text 读更长内容')
+  // 工具输出没有 fullText（只渲染 snippet）—— 描述不得再承诺它（这就是被修掉的谎）
+  assert.doesNotMatch(String(spec.description), /fullText/, '不得承诺工具输出含 fullText')
+  assert.match(String(spec.description), /snippet/, '必须点明 list 只给 snippet')
   assert.match(String(spec.description), /marker event/, 'restore 的 seq 语义必须写清（marker 而不是消息 seq）')
 })
 

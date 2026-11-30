@@ -118,7 +118,46 @@ test('贴条：partial 响应 → 收起，不渲染任何恢复行', async () =
 
 test('源码契约：只读模式的三个消费点都存在（面板横幅 / 贴条收起 / 注入器不注入）', () => {
   assert.match(src, /mopsPartial/, '面板必须有只读横幅类名')
-  assert.match(src, /data\.partial === true\) \{\s*setMarkers\(\[\]\)/, '贴条必须在 partial 时收起')
+  assert.match(
+    src,
+    /data\.partial === true && data\.partialReason === 'log-too-large'\) \{\s*setMarkers\(\[\]\)/,
+    '贴条必须在只读尾窗时收起（裸 partial 是派生省略，不是只读）',
+  )
   assert.match(src, /rowsCache\.partial/, '注入器必须记录 partial 标记')
   assert.match(src, /removeUserActions\(document\)/, '注入器在 partial 时必须摘掉动作按钮')
+})
+
+test('0.55.0：裸 partial（>500 帧的派生省略，列表完整、写照常允许）不得当成只读', async () => {
+  // 服务端两种 partial 语义：`partialReason:'log-too-large'` 才是只读尾窗；
+  // 裸 `partial:true` 只是 >500 帧时派生省内存，服务端接受写。
+  const payload = {
+    ok: true,
+    running: false,
+    session: { id: SID },
+    messages: [
+      { seq: 11, type: 'user/message', role: 'user', id: 'u1', marker: false, snippet: '普通问题', time: 1790000000001, turn: 1, step: 1, turnStartSeq: 10, visible: true, shadowed: false },
+      { seq: 12, type: 'assistant/message', role: 'assistant', id: 'a1', marker: false, snippet: '普通回答', time: 1790000000002, turn: 1, step: 1, turnStartSeq: 10, visible: true, shadowed: false },
+    ],
+    partial: true, // 无 partialReason
+  }
+  const h = mountClient(src, { fetch: backend(payload) })
+  try {
+    h.mount(h.component(PANEL_ID), {})
+    await h.settle()
+    openPanel(h)
+    await h.settle()
+    await new Promise(r => setTimeout(r, 120))
+    await h.settle()
+    const banner = h.findAll(n => n.props && String(n.props.className || '') === 'mopsPartial')
+    assert.equal(banner.length, 0, '裸 partial 不得显示只读横幅（服务端照常接受写）')
+    // 选中一条用户消息后，回滚按钮必须可用
+    const row = h.findAll(n => n.props && n.props.id === 'mops-opt-11')[0]
+    assert.ok(row, '行必须渲染')
+    h.click(row)
+    await h.settle()
+    const enabled = h.findAll(n => n.type === 'button' && !(n.props && n.props.disabled))
+    assert.ok(enabled.length > 0, '裸 partial 下写动作必须可用')
+  } finally {
+    h.dispose()
+  }
 })

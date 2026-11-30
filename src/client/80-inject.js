@@ -68,7 +68,9 @@
             syncSyntheticTurnStyle((d && d.messages) || [], sid)
             // 0.52.0：超大会话的只读尾窗（partial）—— 遮蔽集只覆盖尾窗，注入按钮
             // 会得到「点了必 413」的死操作；scan 见到 partial 直接不注入。
-            const partial = d && d.partial === true
+            // 0.55.0：只有「只读尾窗」才是真 partial（写会被 413 拒绝）。裸 `partial`
+            // 是 >500 帧时的派生省略标记 —— 列表完整、写照常允许，不能因此不注入按钮。
+            const partial = d && d.partial === true && d.partialReason === 'log-too-large'
             rowsCache = {
               sid: sid,
               rows: rows,

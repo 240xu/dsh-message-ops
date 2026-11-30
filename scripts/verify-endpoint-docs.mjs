@@ -1,0 +1,474 @@
+#!/usr/bin/env node
+/**
+ * 端点文档一致性闸。
+ *
+ * 背景：README 的「## 端点」表是调用方唯一的接口文档；实际路由注册在
+ * `src/index.js`（`host.register({ kind:'exact', path:'/api/message-ops/…', handler })`，
+ * 方法校验写在 handler 里，`sessionAction('/api/…', …)` 是共享注册辅助函数）。
+ * 两边人肉同步会漂：0.53–0.54 就出现过 `/text` 契约过期。
+ *
+ * 判定规则（退出码：有 error → 1；只有 warning → 0）：
+ *   ① ERROR  README 表里的每个「方法 + 路径」都必须真实注册。
+ *   ② ERROR  `src/index.js` 里真实注册的每条路由都必须在 README 出现。
+ *   ③ ERROR  路径里声明的查询参数与 handler 实际读取的查询参数集合必须一致。
+ *            判定规则（刻意写死，避免误报/漏报靠感觉）：
+ *            - README 路径里声明的每个参数，handler 必须用 `searchParams.get('x')` 读取；
+ *            - handler 读取的每个参数，必须「在 README 路径里声明」；
+ *            - 唯一例外：参数在**该行说明文字**里以 `x=`（或 `` `x` ``）形式记录，
+ *              视为已文档化 —— 用于可选参数写在正文里的情况
+ *              （如 `/messages` 的 `&view=compact` 写在说明列而不是路径列）。
+ *            - POST 请求体参数不在本闸范围（README 在说明列用 `{…}` 记录）。
+ *   ④ WARN   方法无法从 handler 静态判定（没有 `req.method` 校验）→ 按「任意方法」放行。
+ *   ⑤ WARN   注册路径不是字面量（变量/参数）→ 无法校验，列出位置供人工确认。
+ *            同文件辅助函数（`sessionAction('…')`）按调用点字面量还原，不算动态。
+ *
+ * 用法：
+ *   node scripts/verify-endpoint-docs.mjs [--root <dir>]
+ *
+ * 测试通过 `findEndpointDocProblems({ readmeText, indexSource })` 直接调用纯函数。
+ *
+ * @module scripts/verify-endpoint-docs
+ */
+
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { tokenize, matchBracket, tokenDepths, declarationRegion } from './lib/scan-js.mjs'
+
+const HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])
+
+/** README 里「## 端点」这一节的标题行。 */
+const SECTION_HEADING_RE = /^##\s+端点\s*$/
+/** 下一个一/二级标题（`###` 不算，端点表后面紧跟 `### 0.x` 小节）。 */
+const NEXT_HEADING_RE = /^#{1,2}\s/
+
+const escapeRegExp = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * 解析 README 的「## 端点」markdown 表。
+ *
+ * @param {string} readmeText
+ * @returns {{rows: Array<{method: string, path: string, declared: Set<string>, description: string, line: number}>, sectionLine: number}}
+ */
+export function parseReadmeEndpoints(readmeText) {
+  const lines = String(readmeText).split('\n')
+  const headingIndex = lines.findIndex(line => SECTION_HEADING_RE.test(line))
+  if (headingIndex < 0) return { rows: [], sectionLine: 0 }
+
+  const rows = []
+  for (let i = headingIndex + 1; i < lines.length; i++) {
+    const line = lines[i]
+    if (NEXT_HEADING_RE.test(line)) break
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('|')) continue
+
+    let cells = trimmed.split('|')
+    if (cells.length && cells[0].trim() === '') cells = cells.slice(1)
+    if (cells.length && cells[cells.length - 1].trim() === '') cells = cells.slice(0, -1)
+    cells = cells.map(c => c.trim())
+    if (cells.length < 2) continue
+    if (cells.every(c => /^:?-{2,}:?$/.test(c) || c === '')) continue // 分隔行
+    if (cells[0] === '方法' || cells[1] === '路径') continue // 表头
+
+    const method = cells[0].toUpperCase()
+    if (!HTTP_METHODS.has(method)) continue
+    const pathCell = cells[1].replace(/`/g, '').trim()
+    if (!pathCell.startsWith('/')) continue
+    const questionIndex = pathCell.indexOf('?')
+    const routePath = questionIndex < 0 ? pathCell : pathCell.slice(0, questionIndex)
+    const query = questionIndex < 0 ? '' : pathCell.slice(questionIndex + 1)
+    const declared = new Set(
+      query
+        .split('&')
+        .map(part => part.split('=')[0].trim())
+        .filter(Boolean),
+    )
+    rows.push({ method, path: routePath, declared, description: cells.slice(2).join(' | '), line: i + 1 })
+  }
+  return { rows, sectionLine: headingIndex + 1 }
+}
+
+/** 从一段 handler token 里读 `req.method` 比较，得到允许的方法集合（空 = 未判定）。 */
+function methodsFromRegion(tokens) {
+  const allowed = new Set()
+  const denied = new Set()
+  for (let i = 0; i < tokens.length - 4; i++) {
+    if (tokens[i].type !== 'id' || tokens[i].value !== 'req') continue
+    if (tokens[i + 1].type !== 'punct' || tokens[i + 1].value !== '.') continue
+    if (tokens[i + 2].type !== 'id' || tokens[i + 2].value !== 'method') continue
+    const op = tokens[i + 3]
+    const literal = tokens[i + 4]
+    if (op.type !== 'punct' || literal.type !== 'str') continue
+    if (op.value === '!==' || op.value === '!=') allowed.add(literal.value.toUpperCase())
+    else if (op.value === '===' || op.value === '==') denied.add(literal.value.toUpperCase())
+  }
+  if (allowed.size) return [...allowed]
+  if (denied.size) {
+    // `req.method === 'GET'` 之后仍有逻辑：视为「只接受 GET」以外的未知，交给人工
+    return []
+  }
+  return []
+}
+
+/** 从一段 handler token 里读 `searchParams.get('x')`，得到查询参数集合。 */
+function queryParamsFromRegion(tokens) {
+  const params = new Set()
+  for (let i = 0; i < tokens.length - 4; i++) {
+    if (tokens[i].type !== 'id' || tokens[i].value !== 'searchParams') continue
+    if (tokens[i + 1].type !== 'punct' || tokens[i + 1].value !== '.') continue
+    if (tokens[i + 2].type !== 'id' || tokens[i + 2].value !== 'get') continue
+    if (tokens[i + 3].type !== 'punct' || tokens[i + 3].value !== '(') continue
+    if (tokens[i + 4].type === 'str') params.add(tokens[i + 4].value)
+  }
+  return [...params]
+}
+
+/** 把一段声明/表达式收窄到「第一个 `=> { … }` 函数体」；找不到就原样返回。 */
+function narrowToFirstArrowBlock(tokens) {
+  for (let i = 0; i < tokens.length - 1; i++) {
+    if (tokens[i].type !== 'punct' || tokens[i].value !== '=>') continue
+    if (tokens[i + 1].type !== 'punct' || tokens[i + 1].value !== '{') continue
+    const end = matchBracket(tokens, i + 1)
+    if (end < 0) continue
+    return tokens.slice(i + 1, end + 1)
+  }
+  return tokens
+}
+
+/** 找同名声明（`const <name> =`），返回声明区间下标；找不到返回 null。 */
+function findDeclaration(tokens, depths, nameIndex, name) {
+  for (let i = nameIndex - 1; i >= 0; i--) {
+    const tk = tokens[i]
+    if (tk.type !== 'id' || tk.value !== name) continue
+    const prev = tokens[i - 1]
+    if (!prev || prev.type !== 'id' || !['const', 'let', 'var'].includes(prev.value)) continue
+    const next = tokens[i + 1]
+    if (!next || next.type !== 'punct' || next.value !== '=') continue
+    return declarationRegion(tokens, depths, i)
+  }
+  return null
+}
+
+/**
+ * 解析 `src/index.js` 里真实注册的路由。
+ *
+ * 识别两种注册形态：
+ *   1. `host.register({ kind:'exact', path:'/api/…', handler })` —— 路径是字面量；
+ *   2. `helper('/api/…', …)` —— helper 是同文件里含 `host.register` 的注册辅助函数
+ *      （当前是 `sessionAction`），路径取调用点字面量，方法/查询参数取 helper 体内 handler。
+ *
+ * @param {string} indexSource
+ * @returns {{routes: Array<{path: string, methods: string[], params: string[], line: number}>, dynamic: Array<{line: number}>}}
+ */
+export function parseRegisteredRoutes(indexSource) {
+  const tokens = tokenize(indexSource)
+  const depths = tokenDepths(tokens)
+  const routes = []
+  const dynamic = []
+  /** 已由调用点字面量还原的辅助函数声明区间（用于消掉「动态路径」告警）。 */
+  const helperRegions = []
+
+  // 1) host.register({ … })
+  for (let i = 0; i < tokens.length - 3; i++) {
+    if (tokens[i].type !== 'id' || tokens[i].value !== 'host') continue
+    if (tokens[i + 1].type !== 'punct' || tokens[i + 1].value !== '.') continue
+    if (tokens[i + 2].type !== 'id' || tokens[i + 2].value !== 'register') continue
+    if (tokens[i + 3].type !== 'punct' || tokens[i + 3].value !== '(') continue
+    const parenIndex = i + 3
+    const closeParen = matchBracket(tokens, parenIndex)
+    if (closeParen < 0) continue
+    const argTokens = tokens.slice(parenIndex + 1, closeParen)
+    const propDepth = depths[parenIndex + 1] + 1 // `{` 之后是属性层
+    const propIndices = []
+    for (let k = parenIndex + 1; k < closeParen; k++) {
+      if (depths[k] === propDepth && tokens[k].type === 'id' && (tokens[k].value === 'path' || tokens[k].value === 'handler')) {
+        propIndices.push(k)
+      }
+    }
+    const readProp = name => {
+      const at = propIndices.find(k => tokens[k].value === name)
+      if (at === undefined) return null
+      if (tokens[at + 1].type !== 'punct' || tokens[at + 1].value !== ':') return null
+      const out = []
+      for (let k = at + 2; k < closeParen; k++) {
+        if (depths[k] === propDepth && tokens[k].type === 'punct' && (tokens[k].value === ',' || tokens[k].value === '}')) break
+        out.push(tokens[k])
+      }
+      return out
+    }
+    const pathTokens = readProp('path')
+    const handlerTokens = readProp('handler')
+    if (!pathTokens || pathTokens.length !== 1 || pathTokens[0].type !== 'str') {
+      dynamic.push({ tokenIndex: i, line: tokens[i].line })
+      continue
+    }
+    let region = argTokens
+    if (handlerTokens && handlerTokens.length) {
+      const first = handlerTokens[0]
+      if (first.type === 'id' && first.value === 'async') {
+        region = handlerTokens
+      } else if (first.type === 'punct' && first.value === '(') {
+        region = handlerTokens
+      } else if (first.type === 'id') {
+        const decl = findDeclaration(tokens, depths, i, first.value)
+        if (decl) region = narrowToFirstArrowBlock(tokens.slice(decl.start, decl.end))
+      }
+    }
+    routes.push({
+      path: pathTokens[0].value,
+      methods: methodsFromRegion(region),
+      params: queryParamsFromRegion(region),
+      line: tokens[i].line,
+      kind: 'register',
+    })
+  }
+
+  // 2) 同文件注册辅助函数的调用点：helper('/api/…', …)
+  const helperCache = new Map()
+  for (let i = 0; i < tokens.length - 2; i++) {
+    if (tokens[i].type !== 'id') continue
+    if (tokens[i + 1].type !== 'punct' || tokens[i + 1].value !== '(') continue
+    if (tokens[i + 2].type !== 'str' || !tokens[i + 2].value.startsWith('/')) continue
+    const name = tokens[i].value
+    if (name === 'register' || name === 'require' || name === 'import') continue
+    if (!helperCache.has(name)) helperCache.set(name, findDeclaration(tokens, depths, i, name))
+    const decl = helperCache.get(name)
+    if (!decl) continue
+    const declTokens = tokens.slice(decl.start, decl.end)
+    // 只认「helper 体里有 host.register」的辅助函数，避免把普通函数调用当路由
+    let isRegisterHelper = false
+    for (let k = 0; k < declTokens.length - 3; k++) {
+      if (declTokens[k].type === 'id' && declTokens[k].value === 'host' && declTokens[k + 2]?.type === 'id' && declTokens[k + 2].value === 'register') {
+        isRegisterHelper = true
+        break
+      }
+    }
+    if (!isRegisterHelper) continue
+    const body = narrowToFirstArrowBlock(declTokens)
+    routes.push({
+      path: tokens[i + 2].value,
+      methods: methodsFromRegion(body),
+      params: queryParamsFromRegion(body),
+      line: tokens[i].line,
+      kind: 'helper-call',
+    })
+    helperRegions.push(decl)
+  }
+
+  // 被辅助函数调用点还原过的动态路径注册不再重复告警：只保留「真没还原出来」的
+  const unexplained = dynamic.filter(d => !helperRegions.some(r => d.tokenIndex >= r.start && d.tokenIndex < r.end))
+  return { routes, dynamic: unexplained.map(d => ({ line: d.line })) }
+}
+
+/**
+ * 纯函数：比较 README 端点表与 `src/index.js` 实际注册，返回差异清单。
+ *
+ * @param {{readmeText: string, indexSource: string, readmeFile?: string, indexFile?: string}} input
+ * @returns {{errors: Array<object>, warnings: Array<object>, stats: object}}
+ */
+export function findEndpointDocProblems(input) {
+  const readmeFile = input.readmeFile ?? 'README.md'
+  const indexFile = input.indexFile ?? 'src/index.js'
+  const errors = []
+  const warnings = []
+
+  const { rows, sectionLine } = parseReadmeEndpoints(input.readmeText)
+  const { routes, dynamic } = parseRegisteredRoutes(input.indexSource)
+
+  const stats = {
+    readmeFile,
+    indexFile,
+    sectionLine,
+    readmeRows: rows.length,
+    registeredRoutes: routes.length,
+  }
+
+  if (!sectionLine) {
+    errors.push({ kind: 'readme-section-missing', message: `README 里找不到「## 端点」小节（${readmeFile}）` })
+    return { errors, warnings, stats }
+  }
+  if (rows.length === 0) {
+    errors.push({ kind: 'readme-table-empty', message: `「## 端点」小节里没有解析到端点行（${readmeFile}:${sectionLine}）` })
+    return { errors, warnings, stats }
+  }
+  if (routes.length === 0) {
+    errors.push({ kind: 'no-registered-routes', message: `在 ${indexFile} 里没有解析到任何路由注册` })
+    return { errors, warnings, stats }
+  }
+
+  const routesByPath = new Map()
+  for (const route of routes) {
+    if (!routesByPath.has(route.path)) routesByPath.set(route.path, [])
+    routesByPath.get(route.path).push(route)
+  }
+
+  // ① / ③ README → 注册
+  const documentedPaths = new Set()
+  for (const row of rows) {
+    documentedPaths.add(row.path)
+    const matches = routesByPath.get(row.path)
+    if (!matches) {
+      errors.push({
+        kind: 'readme-route-missing',
+        file: readmeFile,
+        line: row.line,
+        message: `README 记录的端点未注册：${row.method} ${row.path}`,
+      })
+      continue
+    }
+    const methods = [...new Set(matches.flatMap(m => m.methods))]
+    if (methods.length > 0 && !methods.includes(row.method)) {
+      errors.push({
+        kind: 'method-mismatch',
+        file: readmeFile,
+        line: row.line,
+        message: `方法不一致：README 写 ${row.method} ${row.path}，handler 只接受 ${methods.join('/')}（注册处 ${indexFile}:${matches[0].line}）`,
+      })
+    }
+    if (methods.length === 0) {
+      warnings.push({
+        kind: 'method-unknown',
+        file: indexFile,
+        line: matches[0].line,
+        message: `handler 没有静态可判定的方法校验，按「任意方法」放行：${row.path}`,
+      })
+    }
+
+    const params = new Set(matches.flatMap(m => m.params))
+    for (const param of row.declared) {
+      if (!params.has(param)) {
+        errors.push({
+          kind: 'declared-param-not-read',
+          file: readmeFile,
+          line: row.line,
+          message: `${row.method} ${row.path}：README 声明了查询参数 '${param}'，但 handler 没有 searchParams.get('${param}')（注册处 ${indexFile}:${matches[0].line}）`,
+        })
+      }
+    }
+    for (const param of params) {
+      if (row.declared.has(param)) continue
+      const documented = new RegExp(`(^|[^A-Za-z0-9_$])${escapeRegExp(param)}\\s*=`).test(row.description) || row.description.includes('`' + param + '`')
+      if (documented) continue
+      errors.push({
+        kind: 'read-param-undocumented',
+        file: readmeFile,
+        line: row.line,
+        message: `${row.method} ${row.path}：handler 读取了查询参数 '${param}'，但 README 路径没声明、说明里也没有 \`${param}=\` 记录`,
+      })
+    }
+  }
+
+  // ② 注册 → README
+  for (const route of routes) {
+    if (documentedPaths.has(route.path)) continue
+    errors.push({
+      kind: 'registered-route-undocumented',
+      file: indexFile,
+      line: route.line,
+      message: `已注册但 README 未记录：${route.methods.length ? route.methods.join('/') : 'ANY'} ${route.path}`,
+    })
+  }
+
+  // ⑤ 无法校验的动态注册
+  for (const d of dynamic) {
+    warnings.push({
+      kind: 'dynamic-route-path',
+      file: indexFile,
+      line: d.line,
+      message: '注册路径不是字面量，无法校验（辅助函数调用点会单独还原）',
+    })
+  }
+
+  return { errors, warnings, stats }
+}
+
+/** 默认仓库根目录（脚本上一级）。 */
+function defaultRoot() {
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+}
+
+/** 渲染可读报告。 */
+export function formatEndpointReport(report) {
+  const lines = []
+  const { errors, warnings, stats } = report
+  lines.push('端点文档一致性闸')
+  lines.push(`README：${stats.readmeFile}:${stats.sectionLine}「## 端点」表 ${stats.readmeRows} 行`)
+  lines.push(`实际注册：${stats.indexFile} ${stats.registeredRoutes} 条路由`)
+  lines.push('')
+
+  const byKind = (...kinds) => errors.filter(e => kinds.includes(e.kind))
+  const mark = ok => (ok ? '✓' : '✗')
+
+  const missing = byKind('readme-route-missing')
+  lines.push(`${mark(missing.length === 0)} README 里的端点都已注册`)
+  for (const e of missing) lines.push(`  - ${e.file}:${e.line} ${e.message}`)
+
+  const undocumented = byKind('registered-route-undocumented')
+  lines.push(`${mark(undocumented.length === 0)} 已注册的路由都在 README 里`)
+  for (const e of undocumented) lines.push(`  - ${e.file}:${e.line} ${e.message}`)
+
+  const methodProblems = byKind('method-mismatch')
+  lines.push(`${mark(methodProblems.length === 0)} 方法一致`)
+  for (const e of methodProblems) lines.push(`  - ${e.file}:${e.line} ${e.message}`)
+
+  const paramProblems = byKind('declared-param-not-read', 'read-param-undocumented')
+  lines.push(`${mark(paramProblems.length === 0)} 查询参数一致`)
+  for (const e of paramProblems) lines.push(`  - ${e.file}:${e.line} ${e.message}`)
+
+  for (const e of byKind('readme-section-missing', 'readme-table-empty', 'no-registered-routes')) lines.push(`✗ ${e.message}`)
+
+  if (warnings.length) {
+    lines.push('')
+    lines.push(`⚠ 无法静态校验 ${warnings.length} 处（警告，不失败）`)
+    for (const w of warnings) lines.push(`  - ${w.file}:${w.line} ${w.message}`)
+  }
+
+  lines.push('')
+  lines.push(
+    errors.length === 0
+      ? `结果：PASS（0 error / ${warnings.length} warning）`
+      : `结果：FAIL（${errors.length} error / ${warnings.length} warning）`,
+  )
+  return lines.join('\n')
+}
+
+/** 解析 `--root <dir>`。 */
+function parseArgs(argv) {
+  const out = { root: defaultRoot() }
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--root') out.root = path.resolve(argv[++i] ?? '.')
+    else if (argv[i] === '--help' || argv[i] === '-h') out.help = true
+    else throw new Error(`未知参数：${argv[i]}`)
+  }
+  return out
+}
+
+/** CLI 入口。 */
+function main() {
+  let args
+  try {
+    args = parseArgs(process.argv.slice(2))
+  } catch (err) {
+    console.error(String(err && err.message ? err.message : err))
+    process.exit(2)
+  }
+  if (args.help) {
+    console.log('用法：node scripts/verify-endpoint-docs.mjs [--root <dir>]')
+    return
+  }
+  let readmeText
+  let indexSource
+  try {
+    readmeText = fs.readFileSync(path.join(args.root, 'README.md'), 'utf8')
+    indexSource = fs.readFileSync(path.join(args.root, 'src', 'index.js'), 'utf8')
+  } catch (err) {
+    console.error(`✗ 读取 README.md / src/index.js 失败：${err && err.message ? err.message : err}`)
+    process.exit(1)
+  }
+  const report = findEndpointDocProblems({ readmeText, indexSource })
+  console.log(formatEndpointReport(report))
+  process.exit(report.errors.length === 0 ? 0 : 1)
+}
+
+const invokedDirectly = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url
+if (invokedDirectly) main()
