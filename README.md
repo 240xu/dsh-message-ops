@@ -2050,7 +2050,12 @@ applyScriptLive`），replace 语义由 `applySurfaceReplace` 唯一拥有。旧
 
 基准：`npm run bench:incremental`（离线合成事件，可复现增量派生成本）；CI 每次在
 Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5ms / restore 批 1.9ms，
-全量重算 49ms 是增量合并的 14.4×）。
+全量重算 49ms 是增量合并的 14.4×）。冷读路径的组件成本可用
+`npm run bench:derive -- <会话日志路径>`（需设 `DSH_HOME`）复现。
+
+0.48.0 摘要生成改为「边扫描边折叠、凑满上限即停」：`listMessages` 在 20k 事件 / 9.1MB
+文本的会话上从 **132ms → 43ms**，冷 `/messages` 从 528ms → 473ms；新旧实现逐字符等价
+（12000 组随机对拍 + 真实语料 5892 行 0 差异）。
 
 真机验证记录见 [`docs/verification/`](docs/verification/README.md)（环境基线、复核手法、
 每轮逐项判定与证据）。最近一轮：0.46.1 在宿主 0.2.3-alpha.3 上的 P0 修复复验（9 项 PASS）

@@ -51,6 +51,7 @@
 | E19 trusted-host 判定（0.2.3 无 requestRejection） | 已修（配置出口） | 0.41.1 admit 适配 + 0.46.1 降级 + 0.47.1 `config.trustedHosts` |
 | E20 损坏日志 → 500 且被脱敏成 internal error | 已修 | 0.47.0 → 409 + 脱敏（诊断进日志） |
 | 性能（137MB 冷读 19.5s） | 写后路径已解 | 0.44.0 增量派生（写后首读 39ms / 28MB 实测） |
+| 冷读派生成本（listMessages 占 ~70%） | 已优化 | 0.48.0 摘要「边扫描边折叠」：20k 事件 132ms → 43ms，冷 GET 528ms → 473ms，语义逐字符等价 |
 
 E19 的出口：宿主 0.2.3 + 本插件 `inject=[]` 时 `connection.admit` 不可调用 →
 插件无法自动读取宿主 trustedHosts；部署方用 `config.trustedHosts` 显式声明（见

@@ -355,6 +355,45 @@ export function findSessionDirs(sessionId) {
 
 /** 从事件流提取消息级列表（user/assistant/system message + tool/call 摘要）。 */
 /**
+ * 折叠空白后取前缀摘要（与 `text.replace(/\s+/g, ' ').trim().slice(0, limit)` 逐字符等价）。
+ *
+ * 0.48.0（性能）：旧实现对每条消息的全文做一次全串正则替换再截断 —— 20k 事件日志实测
+ * 占 `listMessages` 的约 70%（9.1MB 文本 90ms / 总 132ms），而结果只取前 160 字符。
+ * 改为「边扫描边折叠、凑满上限即停」：常见文本只扫前约 200 字符。
+ * 语义必须保持：首部空白丢弃、连续空白折叠为一个空格、上限**包含**可能的尾部空格
+ *（旧实现先 trim 再 slice，故第 limit 位若是空格会保留）。
+ *
+ * @param {string} text 原始文本
+ * @param {number} [limit] 摘要字符上限（默认 160）
+ * @returns {string} 折叠后的摘要
+ */
+export function collapsedSnippet(text, limit = 160) {
+  if (typeof text !== 'string' || text.length === 0) return ''
+  const isSpace = ch =>
+    ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\v' ||
+    ch === '\u00a0' || ch === '\u1680' || ch === '\u2028' || ch === '\u2029' || ch === '\u202f' ||
+    ch === '\u205f' || ch === '\u3000' || ch === '\ufeff' || (ch >= '\u2000' && ch <= '\u200a')
+  let out = ''
+  let pendingSpace = false
+  for (let i = 0; i < text.length; i += 1) {
+    if (out.length >= limit) break
+    const ch = text[i]
+    if (isSpace(ch)) {
+      if (out.length > 0) pendingSpace = true
+      continue
+    }
+    if (pendingSpace) {
+      if (out.length >= limit) break
+      out += ' '
+      pendingSpace = false
+      if (out.length >= limit) break
+    }
+    out += ch
+  }
+  return out
+}
+
+/**
  * turn 号 → 该 turn 首/末事件 seq 的映射。
  *
  * 0.9.1：宿主把「回合页脚/过程条/错误」渲染成 node-key 为 `9:turn-tail<turn>` /
@@ -439,7 +478,7 @@ export function listMessages(events) {
                 : 'system'),
         id: (msg && msg.id) || (e.data && e.data.id) || null,
         marker: isReplaceMarker,
-        snippet: text.replace(/\s+/g, ' ').trim().slice(0, 160),
+        snippet: collapsedSnippet(text, 160),
         // 0.4.0 composer 回填：user 消息携带全文（revert 后 setDraft 原文）
         fullText: e.type === 'user/message' ? fullTextValue : null,
         // 0.4.1 dock：replace 标记携带范围与来源（区分手工回撤 vs compaction）
