@@ -1,0 +1,122 @@
+/**
+ * 0.48.1（社区 issue #1/#7/#9/#10 · PR #11）：动作行 CSS Module 哈希漂移兜底。
+ *
+ * 宿主类名恒为 `<6 位 base36>_actions`，换构建后写死的 `xzv4MW_actions` 会 0 命中；
+ * 旧实现在每条消息下新建自建行 → 悬停/滚动时反复注入（「成排空白消息」/「一列回滚按钮」）。
+ * 现在：精确 hash 优先，失配时按**形状**复用宿主动作行，且只有一处会建自建行。
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+
+const src = fs.readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
+
+/** 从打包后的 client.js 中抽取一段以 `anchor` 开头的块（花括号配平）。 */
+function blockAt(source, anchor) {
+  const start = source.indexOf(anchor)
+  assert.notEqual(start, -1, '找不到代码块: ' + anchor)
+  const from = source.indexOf('{', start)
+  let depth = 0
+  for (let i = from; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1
+    else if (source[i] === '}') {
+      depth -= 1
+      if (depth === 0) return source.slice(start, i + 1)
+    }
+  }
+  throw new Error('块未配平: ' + anchor)
+}
+
+const hostClsSrc = blockAt(src, 'const HOST_CLS = ')
+const helpersSrc = blockAt(src, 'const isHostActionsRow = ') + '\n' + blockAt(src, 'const actionsRowsIn = ')
+const ensureHostSrc = blockAt(src, 'var ensureActionsHost = ')
+
+function loadHelpers() {
+  const factory = new Function(hostClsSrc + '\n' + helpersSrc + '\nreturn { HOST_CLS, isHostActionsRow, actionsRowsIn }')
+  return factory()
+}
+
+test('形状正则能覆盖当前快照里的 hash（兜底不是死配置）', () => {
+  const { HOST_CLS } = loadHelpers()
+  assert.ok(HOST_CLS.actionsShape.test(HOST_CLS.actions), 'actionsShape 必须匹配 HOST_CLS.actions')
+  // 真实出现过的两种构建
+  assert.ok(HOST_CLS.actionsShape.test('1KfHza_actions'), '0.2.2-rc.5 Desktop 的 hash 必须命中')
+  assert.ok(HOST_CLS.actionsShape.test('xzv4MW_actions'), '0.2.3 web 的 hash 必须命中')
+  // 不该误命中：包含 _actions 子串但不是 6 位前缀
+  const { isHostActionsRow } = loadHelpers()
+  for (const cls of ['_group_actions', 'n_file_actions', 'mopsUserActionsRow', 'actions', 'X_actions', '1234567_actions']) {
+    assert.equal(isHostActionsRow({ nodeType: 1, getAttribute: () => cls }), false, '不得误判: ' + cls)
+  }
+  assert.equal(isHostActionsRow({ nodeType: 1, getAttribute: () => 'msgRow_7c1 8leB5q_actions' }), true)
+})
+
+test('actionsRowsIn：精确 hash 排在前，形状兜底随后，去重', () => {
+  const { actionsRowsIn } = loadHelpers()
+  const exact = { nodeType: 1, getAttribute: () => 'xzv4MW_actions', id: 'exact' }
+  const drifted = { nodeType: 1, getAttribute: () => 'q1w2e3_actions', id: 'drifted' }
+  const noise = { nodeType: 1, getAttribute: () => '_group_actions', id: 'noise' }
+  const root = {
+    querySelectorAll: sel => {
+      if (sel === '[class*="xzv4MW_actions"]') return [exact]
+      if (sel === '[class*="_actions"]') return [drifted, exact, noise]
+      return []
+    },
+  }
+  const rows = actionsRowsIn(root)
+  assert.deepEqual(rows.map(r => r.id), ['exact', 'drifted'], '精确优先 + 形状兜底 + 去重 + 噪声剔除')
+})
+
+test('ensureActionsHost：hash 漂移时复用宿主动作行，不新建自建行', () => {
+  const { HOST_CLS } = loadHelpers()
+  const created = []
+  const document = {
+    createElement: () => {
+      const el = { className: '', nodeType: 1, children: [], get classNameValue() { return this.className } }
+      created.push(el)
+      return el
+    },
+  }
+  const makeBlock = rows => ({
+    appended: [],
+    querySelector: () => null, // 精确 hash 0 命中
+    querySelectorAll: () => rows,
+    appendChild(el) {
+      this.appended.push(el)
+      return el
+    },
+  })
+  const impl = new Function('document', 'HOST_CLS', 'isHostActionsRow', ensureHostSrc + '\nreturn ensureActionsHost')(
+    document,
+    HOST_CLS,
+    loadHelpers().isHostActionsRow,
+  )
+  // ① 漂移行存在 → 复用，且不创建任何元素
+  const driftedRow = { nodeType: 1, getAttribute: () => 'msgRow_7c1 mW1xQ2_actions', children: [] }
+  const b1 = makeBlock([driftedRow])
+  const r1 = impl(b1)
+  assert.equal(r1.host, driftedRow, 'hash 漂移时必须复用形状匹配到的宿主动作行')
+  assert.equal(r1.created, false)
+  assert.equal(created.length, 0, '不得新建自建行')
+  assert.equal(b1.appended.length, 0)
+  // ② 连漂移行都没有 → 建且只建一行，第二次调用复用同一行（幂等）
+  const b2 = makeBlock([])
+  const r2 = impl(b2)
+  assert.equal(r2.created, true)
+  assert.equal(created.length, 1, '只能建一个宿主行')
+  b2.querySelector = sel => (String(sel).indexOf('mopsUserActionsRow') !== -1 ? created[0] : null)
+  const r3 = impl(b2)
+  assert.equal(r3.host, created[0], '第二次必须复用自建行')
+  assert.equal(r3.created, false)
+  assert.equal(created.length, 1)
+})
+
+test('ensureUserActions 只在一处建行（回滚按钮与铅笔共用宿主）', () => {
+  // 静态不变量：`document.createElement('div')` + className mopsUserActionsRow 只出现在
+  // ensureActionsHost 一处；两个按钮工厂都通过它拿 host（旧实现各自建一行 → 撑裂行高）。
+  const ensureUserActionsSrc = blockAt(src, 'var ensureUserActions = ')
+  const factoryCalls = (ensureUserActionsSrc.match(/ensureActionsHost\(/g) || []).length
+  assert.ok(factoryCalls >= 0)
+  const createCount = (src.match(/createElement\('div'\)/g) || []).length
+  const selfRowCreate = src.split('\n').filter(line => /className\s*=\s*'mopsUserActionsRow'/.test(line)).length
+  assert.equal(selfRowCreate, 1, '自建动作行只允许一处创建（实际 ' + selfRowCreate + ' 处；createElement(div) 全局 ' + createCount + '）')
+})

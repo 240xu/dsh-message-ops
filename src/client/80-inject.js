@@ -211,7 +211,7 @@
             out.push(el)
           }
         }
-        const rows = Array.from(document.querySelectorAll('[class*="' + HOST_CLS.actions + '"]'))
+        const rows = actionsRowsIn(document)
         for (const r of rows) {
           const block =
             r.closest('[data-chat-flow-kind="user"]') ||
@@ -444,6 +444,18 @@
       var ensureActionsHost = block => {
         // ① 宿主动作行（可见性跟随 hover 显隐，首选）
         let host = block.querySelector('[class*="' + HOST_CLS.actions + '"]')
+        // ①b hash 漂移兜底：宿主换版本后 `HOST_CLS.actions` 会 0 命中（issue #10：
+        //     0.2.2-rc.5 的动作行是 `1KfHza_actions`）。不兜底就只能退回 ② 的自建行 ——
+        //     按钮还在，但不跟随官方 hover 显隐，行高也与官方行脱节。
+        //     形状正则来自 `HOST_CLS.actionsShape`（单点定义，避免再散落一份 hash 知识）。
+        if (!host && typeof block.querySelectorAll === 'function') {
+          for (const el of block.querySelectorAll('[class*="_actions"]')) {
+            if (isHostActionsRow(el)) {
+              host = el
+              break
+            }
+          }
+        }
         if (host) return { host: host, created: false }
         // ② **我们上一轮建的兜底行**：必须一起查，否则第二个工厂查不到就再建一行
         //    （原实现正是这样：`ensureBtn` 建了一行、`ensureEditBtn` 又建一行 →
@@ -570,7 +582,12 @@
         ensureEditBtn(block)
         // 宿主重建动作行后旧按钮可能被替换：保证标记只落在第一颗上
         if (first && !first.hasAttribute('data-mops-first')) {
-          const marked = block.querySelector('[class*="' + HOST_CLS.actions + '"] [data-mops-first="1"]')
+          const rows = actionsRowsIn(block)
+          let marked = null
+          for (const row of rows) {
+            marked = row.querySelector('[data-mops-first="1"]')
+            if (marked) break
+          }
           if (!marked) first.setAttribute('data-mops-first', '1')
         }
       }
@@ -698,7 +715,7 @@
         // ④ `data-chat-flow-kind` / `class*` 只认 **added/removed 节点**（attributeFilter
         //    不含 className 与 flow-kind，见下方 observe 选项）；hash 单点见 HOST_CLS。
         var MO_SEL =
-          '[data-chat-node-key],[data-chat-flow-kind="user"],[class*="' + HOST_CLS.actions + '"],[class*="_userRow"],[data-turn-tail]'
+          '[data-chat-node-key],[data-chat-flow-kind="user"],[class*="' + HOST_CLS.actions + '"],[class*="_actions"],[class*="_userRow"],[data-turn-tail]'
         var scanPendingSince = 0
         var scheduleScan = () => {
           var now = Date.now()

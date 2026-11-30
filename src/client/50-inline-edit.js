@@ -98,7 +98,7 @@
     /** 行内挂载点：气泡栈之后、宿主动作行之前（动作行始终在最下面）。 */
     function mountInlineEdit(block, el, rowHint) {
       const rowEl = rowHint || block.querySelector('[class*="userRow"]') || block
-      const acts = rowEl.querySelector('[class*="' + HOST_CLS.actions + '"]')
+      const acts = rowEl.querySelector('[class*="' + HOST_CLS.actions + '"]') || rowEl.querySelector('[class*="_actions"]')
       if (acts && acts.parentElement === rowEl) rowEl.insertBefore(el, acts)
       else rowEl.appendChild(el)
       return rowEl

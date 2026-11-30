@@ -27,6 +27,38 @@
     const HOST_CLS = {
       actions: 'xzv4MW_actions', // MessageIconActions.module.css（官方用户消息动作行）
       userRow: 'Sixlwa_userRow', // MessageItem.module.css（用户消息容器）
+      /**
+       * 动作行的 **hash-agnostic 形状**（兜底用，不是新的 hash 快照）。
+       *
+       * CSS module 产出的类名恒为 `<6 位 base36>_actions`：`xzv4MW_actions`（0.2.3 web）、
+       * `1KfHza_actions`（0.2.2-rc.5 Desktop，issue #10 实测）都是这个形状。
+       * 宿主换版本后 `actions` 失配时，靠形状在本条消息块内兜底；否则只能退回
+       * `mopsUserActionsRow` —— 按钮挂得上，但不跟随官方 hover 显隐。
+       *
+       * 只按**整段 class token** 比对：`_group_actions` / `n_file_actions` 这类包含
+       * `_actions` 子串的类名不会误命中（前缀不是 6 位 base36）。
+       */
+      actionsShape: /^[A-Za-z0-9]{6}_actions$/,
+    }
+    /** 元素是否**形状上**是宿主动作行（见 `HOST_CLS.actionsShape`）。 */
+    const isHostActionsRow = el => {
+      if (!el || el.nodeType !== 1) return false
+      const cls = (el.getAttribute && el.getAttribute('class')) || ''
+      return String(cls).split(/\s+/).some(c => HOST_CLS.actionsShape.test(c))
+    }
+    /**
+     * `root` 内全部候选动作行：精确 hash 命中项**排在前**（保持精确优先），
+     * 其后才是形状匹配的兜底项。宿主有多个 `*_actions` 类（用户动作行 / 其它行），
+     * 调用方仍需用 `closest(user 块)` 收窄，见 `actionsRowsIn` 的消费点。
+     */
+    const actionsRowsIn = root => {
+      const out = []
+      const exact = root.querySelectorAll('[class*="' + HOST_CLS.actions + '"]')
+      for (const el of exact) out.push(el)
+      for (const el of root.querySelectorAll('[class*="_actions"]')) {
+        if (out.indexOf(el) === -1 && isHostActionsRow(el)) out.push(el)
+      }
+      return out
     }
     // 0.5.2（P2）：回滚/恢复成功后广播 → RevertDock 重拉标记（否则 dock 只在切会话时刷新）
     const CHANGED_EVENT = 'dsh-message-ops:changed'

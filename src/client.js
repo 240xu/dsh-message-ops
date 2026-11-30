@@ -40,6 +40,38 @@ window.__ModuleLoader__.load({
     const HOST_CLS = {
       actions: 'xzv4MW_actions', // MessageIconActions.module.css（官方用户消息动作行）
       userRow: 'Sixlwa_userRow', // MessageItem.module.css（用户消息容器）
+      /**
+       * 动作行的 **hash-agnostic 形状**（兜底用，不是新的 hash 快照）。
+       *
+       * CSS module 产出的类名恒为 `<6 位 base36>_actions`：`xzv4MW_actions`（0.2.3 web）、
+       * `1KfHza_actions`（0.2.2-rc.5 Desktop，issue #10 实测）都是这个形状。
+       * 宿主换版本后 `actions` 失配时，靠形状在本条消息块内兜底；否则只能退回
+       * `mopsUserActionsRow` —— 按钮挂得上，但不跟随官方 hover 显隐。
+       *
+       * 只按**整段 class token** 比对：`_group_actions` / `n_file_actions` 这类包含
+       * `_actions` 子串的类名不会误命中（前缀不是 6 位 base36）。
+       */
+      actionsShape: /^[A-Za-z0-9]{6}_actions$/,
+    }
+    /** 元素是否**形状上**是宿主动作行（见 `HOST_CLS.actionsShape`）。 */
+    const isHostActionsRow = el => {
+      if (!el || el.nodeType !== 1) return false
+      const cls = (el.getAttribute && el.getAttribute('class')) || ''
+      return String(cls).split(/\s+/).some(c => HOST_CLS.actionsShape.test(c))
+    }
+    /**
+     * `root` 内全部候选动作行：精确 hash 命中项**排在前**（保持精确优先），
+     * 其后才是形状匹配的兜底项。宿主有多个 `*_actions` 类（用户动作行 / 其它行），
+     * 调用方仍需用 `closest(user 块)` 收窄，见 `actionsRowsIn` 的消费点。
+     */
+    const actionsRowsIn = root => {
+      const out = []
+      const exact = root.querySelectorAll('[class*="' + HOST_CLS.actions + '"]')
+      for (const el of exact) out.push(el)
+      for (const el of root.querySelectorAll('[class*="_actions"]')) {
+        if (out.indexOf(el) === -1 && isHostActionsRow(el)) out.push(el)
+      }
+      return out
     }
     // 0.5.2（P2）：回滚/恢复成功后广播 → RevertDock 重拉标记（否则 dock 只在切会话时刷新）
     const CHANGED_EVENT = 'dsh-message-ops:changed'
@@ -2646,7 +2678,7 @@ window.__ModuleLoader__.load({
     /** 行内挂载点：气泡栈之后、宿主动作行之前（动作行始终在最下面）。 */
     function mountInlineEdit(block, el, rowHint) {
       const rowEl = rowHint || block.querySelector('[class*="userRow"]') || block
-      const acts = rowEl.querySelector('[class*="' + HOST_CLS.actions + '"]')
+      const acts = rowEl.querySelector('[class*="' + HOST_CLS.actions + '"]') || rowEl.querySelector('[class*="_actions"]')
       if (acts && acts.parentElement === rowEl) rowEl.insertBefore(el, acts)
       else rowEl.appendChild(el)
       return rowEl
@@ -4142,7 +4174,7 @@ window.__ModuleLoader__.load({
             out.push(el)
           }
         }
-        const rows = Array.from(document.querySelectorAll('[class*="' + HOST_CLS.actions + '"]'))
+        const rows = actionsRowsIn(document)
         for (const r of rows) {
           const block =
             r.closest('[data-chat-flow-kind="user"]') ||
@@ -4375,6 +4407,18 @@ window.__ModuleLoader__.load({
       var ensureActionsHost = block => {
         // ① 宿主动作行（可见性跟随 hover 显隐，首选）
         let host = block.querySelector('[class*="' + HOST_CLS.actions + '"]')
+        // ①b hash 漂移兜底：宿主换版本后 `HOST_CLS.actions` 会 0 命中（issue #10：
+        //     0.2.2-rc.5 的动作行是 `1KfHza_actions`）。不兜底就只能退回 ② 的自建行 ——
+        //     按钮还在，但不跟随官方 hover 显隐，行高也与官方行脱节。
+        //     形状正则来自 `HOST_CLS.actionsShape`（单点定义，避免再散落一份 hash 知识）。
+        if (!host && typeof block.querySelectorAll === 'function') {
+          for (const el of block.querySelectorAll('[class*="_actions"]')) {
+            if (isHostActionsRow(el)) {
+              host = el
+              break
+            }
+          }
+        }
         if (host) return { host: host, created: false }
         // ② **我们上一轮建的兜底行**：必须一起查，否则第二个工厂查不到就再建一行
         //    （原实现正是这样：`ensureBtn` 建了一行、`ensureEditBtn` 又建一行 →
@@ -4501,7 +4545,12 @@ window.__ModuleLoader__.load({
         ensureEditBtn(block)
         // 宿主重建动作行后旧按钮可能被替换：保证标记只落在第一颗上
         if (first && !first.hasAttribute('data-mops-first')) {
-          const marked = block.querySelector('[class*="' + HOST_CLS.actions + '"] [data-mops-first="1"]')
+          const rows = actionsRowsIn(block)
+          let marked = null
+          for (const row of rows) {
+            marked = row.querySelector('[data-mops-first="1"]')
+            if (marked) break
+          }
           if (!marked) first.setAttribute('data-mops-first', '1')
         }
       }
@@ -4629,7 +4678,7 @@ window.__ModuleLoader__.load({
         // ④ `data-chat-flow-kind` / `class*` 只认 **added/removed 节点**（attributeFilter
         //    不含 className 与 flow-kind，见下方 observe 选项）；hash 单点见 HOST_CLS。
         var MO_SEL =
-          '[data-chat-node-key],[data-chat-flow-kind="user"],[class*="' + HOST_CLS.actions + '"],[class*="_userRow"],[data-turn-tail]'
+          '[data-chat-node-key],[data-chat-flow-kind="user"],[class*="' + HOST_CLS.actions + '"],[class*="_actions"],[class*="_userRow"],[data-turn-tail]'
         var scanPendingSince = 0
         var scheduleScan = () => {
           var now = Date.now()
