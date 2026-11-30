@@ -1257,6 +1257,14 @@ async function derivedAndLive(ctx, sessionId, logPath) {
  */
 async function loadDerived(logPath) {
   const st = await statFile(logPath)
+  if (st.size > __maxLogBytes) {
+    const mb = (n) => (n / 1048576).toFixed(1) + 'MB'
+    throw new OpsError(
+      `session log too large to load safely (${mb(st.size)} compressed, limit ${mb(__maxLogBytes)}): ` +
+        'raising config.maxLogBytes may freeze the host for tens of seconds — prefer compacting or exporting the session first',
+      413,
+    )
+  }
   const hit = derivedCache.get(logPath)
   if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
     derivedCache.delete(logPath)
@@ -1709,9 +1717,27 @@ async function runDiskWrite({ logPath, diag, plannedOf, scriptOf, resultOf }) {
   })
 }
 
+/**
+ * 全量读盘的大小闸（0.51.0）。
+ *
+ * 为什么需要：一条 131MB 压缩 / **1.0GB 解压** 的真实会话，`readSessionFile` 要 26,363
+ * 次 zstd 解压 + JSON 解析，实测 **26.8s 且 RSS 2.1GB**（默认堆上限 2.24GB）——
+ * 这会**同步阻塞宿主事件循环**（整页冻住）并把宿主推到 OOM 边缘。超限时明确拒绝
+ * 并告诉用户怎么放宽，比「冻住 27 秒再可能崩」好。
+ *
+ * 部署可配：`config.maxLogBytes`（字节，1MB–1GB）。默认 64MB 压缩。
+ * 注意：常量必须在 `_internals` 之前求值（后者是模块级对象字面量，引用即取值）。
+ */
+const DEFAULT_MAX_LOG_BYTES = 64 * 1024 * 1024
+let __maxLogBytes = DEFAULT_MAX_LOG_BYTES
+
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
 export const _internals = {
   errorStatusOf,
+  DEFAULT_MAX_LOG_BYTES,
+  setMaxLogBytes: n => {
+    __maxLogBytes = n
+  },
   strictIntParam,
   deriveFromEvents,
   validateConfig,
@@ -1949,6 +1975,25 @@ async function restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, disca
         409,
       )
     }
+    // 0.51.0（dock-audit A2）：零候选 marker 的 restore 也必须幂等。
+    //
+    // 0.5.6 的逃生路要求「只遮蔽 tool/system 的 marker」能靠一次 restore 写停用 notice
+    // 从 dock 清掉，因此 `candidateCount === 0 && complete` **不能**像普通已恢复
+    // marker 那样无条件 409。但旧实现在第一次之后仍然 200：每次重试都追加一个合成
+    // turn + 停用 notice（实测连发 3 次 = 12 → 27 事件、3 条 notice），删不掉也搜不到
+    // 出口。与 0.39.7 对 discard 的修法同口径：**已有停用 notice 就 409，不写事件**。
+    // 判据是「该 marker 已有任何 restoresSeq 记账事件」（含旧版 legacy notice 与
+    // discard notice）—— 第一次调用时不存在，故逃生路不受影响。
+    if (
+      !discard &&
+      progress &&
+      progress.complete &&
+      (progress.candidateCount ?? 0) === 0 &&
+      restorePlan.replayable.length === 0 &&
+      sourceEvents.some(e => e && e.type === 'system/message' && e.data && e.data.restoresSeq === restoreSeq)
+    ) {
+      throw new OpsError('restore: this marker has already been stopped (no replayable content)', 409)
+    }
     return { win: window, plan: restorePlan }
   }
   // 与 opsCommit 同一诊断口径（审计 §1.6）：restore 也走两条面，失败要把原因带上。
@@ -2051,8 +2096,11 @@ async function restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, disca
 export function createMessageOpsTool({ defineTool, ops, ctx, authorizeTarget = authorizeToolTarget }) {
   return defineTool({
     name: 'message_ops',
+    // 0.51.0：描述与行为对齐。旧描述说「list 不返回已回滚消息的正文」，实际
+    // `opsList` 对用户消息**始终带 fullText**（包括 shadowed 行）—— 客户端回填、
+    // 面板详情都依赖它，不能在投影层砍。错误的描述会诱导模型以为拿不到原文。
     description:
-      'Manage DSH conversation messages: list messages with visibility, revert to a seq (surface replace shadows the tail), delete a single message, restore (replay) messages shadowed by a previous revert. Listing excludes rolled-back (shadowed) message bodies; it only reports them as hidden. Sessions must not be running for mutating actions. The target session must belong to the caller workspace (same cwd).',
+      'Manage DSH conversation messages: list messages with visibility, revert to a seq (surface replace shadows the tail), delete a single message, restore (replay) messages shadowed by a previous revert. Listing returns every message row including rolled-back (shadowed) ones — shadowed rows carry visible:false/shadowed:true and, for user messages, fullText (so the original text stays quotable). Restore takes the seq of the revert/delete marker event, not the message seq. Sessions must not be running for mutating actions. The target session must belong to the caller workspace (same cwd).',
     parameters: {
       action: {
         type: 'string',
@@ -2232,12 +2280,20 @@ function registerToolTolerantly(ctx, loadDefineTool) {
  * @throws {Error} 配置形状非法时 fail loud（不静默忽略）
  */
 export function validateConfig(config) {
-  if (config === undefined || config === null) return { trustedHosts: [] }
+  if (config === undefined || config === null) return { trustedHosts: [], maxLogBytes: DEFAULT_MAX_LOG_BYTES }
   if (typeof config !== 'object' || Array.isArray(config)) throw new Error('dsh-message-ops: config must be an object')
-  const unknown = Object.keys(config).filter(key => key !== 'trustedHosts')
+  const unknown = Object.keys(config).filter(key => key !== 'trustedHosts' && key !== 'maxLogBytes')
   if (unknown.length > 0) throw new Error(`dsh-message-ops: unknown config key "${unknown[0]}"`)
+  let maxLogBytes = DEFAULT_MAX_LOG_BYTES
+  if (config.maxLogBytes !== undefined) {
+    const v = config.maxLogBytes
+    if (!Number.isSafeInteger(v) || v < 1024 * 1024 || v > 1024 * 1024 * 1024) {
+      throw new Error('dsh-message-ops: maxLogBytes must be an integer between 1048576 (1MB) and 1073741824 (1GB)')
+    }
+    maxLogBytes = v
+  }
   const raw = config.trustedHosts
-  if (raw === undefined) return { trustedHosts: [] }
+  if (raw === undefined) return { trustedHosts: [], maxLogBytes }
   if (!Array.isArray(raw)) throw new Error('dsh-message-ops: trustedHosts must be an array of host names')
   const hosts = []
   for (const item of raw) {
@@ -2245,14 +2301,18 @@ export function validateConfig(config) {
     if (/^[^:/]*:/.test(item) || item.includes('/')) throw new Error(`dsh-message-ops: trustedHosts entry "${item}" must be a bare host name (no port, no scheme)`)
     hosts.push(item.trim().toLowerCase())
   }
-  return { trustedHosts: hosts }
+  return { trustedHosts: hosts, maxLogBytes }
 }
+
+
 
 /** 本插件进程内生效的可信 Host 列表（apply 时写入；测试可重置）。 */
 let __trustedHosts = []
 
 export function apply(ctx, config) {
-  __trustedHosts = validateConfig(config).trustedHosts
+  const __cfg = validateConfig(config)
+  __trustedHosts = __cfg.trustedHosts
+  __maxLogBytes = __cfg.maxLogBytes
   // 诊断（0.5.4 调试）：会话状态服务解析情况
   try {
     const names = ['sessions', 'agents', 'sessionController', 'sessionList', 'session-manager']
@@ -2432,6 +2492,15 @@ export function apply(ctx, config) {
               // "true"/1 静默当 false（用户以为丢弃了、实际执行了恢复）。
               if (body.discard !== undefined && typeof body.discard !== 'boolean') {
                 return sendJson(res, 400, { ok: false, error: 'invalid discard (boolean expected)' })
+              }
+              // 0.51.0（dock-audit B1）：discard 是「整条标记停用」，没有按轮语义。
+              // 旧实现把 `upToSeq` 静默忽略 —— 调用方以为只丢弃到某一轮，实际整段
+              // 永久不再可恢复（贴条消失、日志里只剩 disabled 记账）。参数矛盾必须 400。
+              if (body.discard === true && body.upToSeq !== undefined && body.upToSeq !== null) {
+                return sendJson(res, 400, {
+                  ok: false,
+                  error: 'invalid upToSeq (discard stops the whole marker; upToSeq cannot be combined with discard)',
+                })
               }
               return sendJson(
                 res,

@@ -160,7 +160,10 @@ dsh plugin --profile web add file:C:/path/to/dsh-message-ops
 
 - 回滚/删除不重写日志：通过一条承载 `surfaceOp: replace` 的 system 事件实现，
   约束由 DSH 引擎 `assertProvenance` 校验，违规如实上报（HTTP 409）。
-- 回滚/删除前必须二次确认；运行中的会话一律拒绝（提示先停止）。
+- **破坏性操作的确认分两处**：面板（`消息操作`）里回滚/仅删除需二次确认，整会话删除要输入标题；
+  会话里**行内动作行**的回滚/铅笔按钮**单击即执行**（与 opencode 的手感一致）——
+  误操作由「恢复贴条 / `/redo`」兜底，不是二次确认兜底。
+- 运行中的会话一律拒绝（提示先停止）。
 - 分支走官方 `sessions.fork`（要求先停止运行中的会话），插件不再写磁盘分支。
 - 插件 GET 与宿主 `/api` 同条件校验 BrowserAuth cookie；有 `credentials` 服务但
   `client-connection/browser-session` 记录不可读时 401 fail-closed，无该服务的老宿主
@@ -175,22 +178,31 @@ dsh plugin --profile web add file:C:/path/to/dsh-message-ops
   - id: dsh-message-ops
     config:
       trustedHosts: ['your.domain.example']   # 裸主机名，不含端口/scheme
+      # maxLogBytes: 134217728                # 可选：全量读盘上限（默认 64MB 压缩，1MB–1GB）
   ```
 
-  配置形状 fail-loud：必须是数组、元素非空、裸主机名；未知键直接报错。
+  配置形状 fail-loud：`trustedHosts` 必须是数组、元素非空、裸主机名；`maxLogBytes`
+  必须是 1MB–1GB 的整数；未知键直接报错。
   真机判定矩阵见 [E19 报告](docs/verification/2026-11-29-0.47.1-e19-trusted-hosts.md)。
+
+- **超大会话的读盘闸**：会话日志压缩后超过 `config.maxLogBytes`（默认 64MB）时，
+  插件**立刻**返回 `413`，而不是去全量读盘。实测一条 131MB（解压 1.0GB）的真实会话：
+  全量读要 **26.8s 且 RSS 2.1GB**（默认堆上限 2.24GB），且读盘是同步的 ——
+  会把宿主事件循环冻住几十秒。加闸后 **10ms / 53MB** 就返回可读错误：
+  `session log too large to load safely (131.0MB compressed, limit 64.0MB): …`。
+  确实要打开这种会话，先把 `maxLogBytes` 放宽（或 /compact、导出后再用）。
 
 ## 端点
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET  | `/api/message-ops/messages?sessionId=<id>` | 消息级列表（磁盘真相 + 可见性标注 + running 状态）；`&view=compact` 只回 `seq/role/snippet/time/visible/shadowed`（体积约 −54%） |
-| GET  | `/api/message-ops/search?sessionId=<id>&q=&role=&limit=` | 服务端全文检索（含已回滚消息之外的全部文本），返回 query 对齐片段 |
-| GET  | `/api/message-ops/text?sessionId=<id>&seq=` | 单条消息全文（引用按钮按需取） |
+| GET  | `/api/message-ops/messages?sessionId=<id>` | 消息级列表（磁盘真相 + 可见性标注 + running 状态）。顶层：`ok/session/running/runningSource/total/visibleCount/shadowedCount/markerCount/turnEndSeq/messages/derivedFrom/frames`；行：`seq/type/role/id/marker/snippet/fullText/range/sourceKind/replayed/replayedFrom/restoresSeq/time/turn/syntheticTurn/step/turnStartSeq/visible/shadowed`（marker 行另有 `restoreComplete/committed/superseded/pendingTurns`）。`&view=compact`（**大小写不敏感**）只回 `seq/role/snippet/time/visible/shadowed/turnStartSeq/id/marker/range/restoreComplete/committed/superseded/replayed/replayedFrom` |
+| GET  | `/api/message-ops/search?sessionId=<id>&q=&role=&limit=` | 服务端检索：匹配**消息行（含已回滚行，结果带 `shadowed:true`）**、marker 文案、`[tool] <name>` 摘要；**不含** tool/result 正文。`role` 限 `user/assistant/system/tool`；`limit` 默认 50、夹取 1–100；`total` 为过滤后命中总数，`truncated=true` 表示还有更多。返回 query 对齐片段（小写化改变长度的字符也保证片段含命中词），结果行带 `replayed/replayedFrom` |
+| GET  | `/api/message-ops/text?sessionId=<id>&seq=` | 单条消息全文（引用/铅笔按需取）。`seq` 必须是安全整数且 ≥1（`0` 是日志头哨兵 → 404），返回 `{ok,seq,text}` |
 | GET  | `/api/message-ops/session/trash` | 回收站列表（自动清理过期条目） |
 | POST | `/api/message-ops/revert`  | `{sessionId, seq}` 回滚到该条（含） |
 | POST | `/api/message-ops/delete`  | `{sessionId, seq}` 仅遮蔽该条 |
-| POST | `/api/message-ops/restore` | `{sessionId, seq}` 回滚恢复：seq 为某次 revert/delete 标记事件的 seq |
+| POST | `/api/message-ops/restore` | `{sessionId, seq, upToSeq?}` 回滚恢复：`seq` 为某次 revert/delete **标记事件**的 seq（不是消息 seq）；`upToSeq` 指定只恢复到某一轮（贴条按轮恢复用它），省略=恢复该标记下所有待恢复轮 |
 | POST | `/api/message-ops/session/delete` | `{sessionId, confirmTitle}` 整会话移入回收站（7 天保留；运行中 409） |
 | POST | `/api/message-ops/session/restore` | `{trashId}` 从回收站恢复目录与投影/工作区元数据 |
 | POST | `/api/message-ops/session/purge` | `{trashId}` 永久删除（唯一 destructive 操作） |

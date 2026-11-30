@@ -141,14 +141,26 @@ function largestLog(home) {
   return best
 }
 
-const home = argOf('home') || process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
+// 夹具必须显式给：旧实现回退到 `~/.dsh` 会去翻真实会话，取到 137MB 的那份再
+// 复制 6 份做压力测试 → 2GB 堆直接 OOM（实测 160s 后崩）。基准工具不该碰用户数据。
+const explicitHome = argOf('home') || process.env.DSH_HOME
 const explicitLog = argOf('log')
+if (!explicitHome && !explicitLog) {
+  console.error(
+    'bench/memory: pass --home <DSH_HOME> or --log <session log> (拒绝默认扫描 ~/.dsh：真实会话可达 137MB，副本压力测试会 OOM)',
+  )
+  process.exit(2)
+}
+const home = explicitHome || path.join(os.homedir(), '.dsh')
 const found = explicitLog ? { file: path.resolve(explicitLog), sessionId: path.basename(path.dirname(path.resolve(explicitLog))) } : largestLog(home)
 if (!found) {
   console.error('bench/memory: no session log found; pass --log <path> or --home <DSH_HOME>')
   process.exit(1)
 }
 process.env.DSH_HOME = home
+// 超大夹具只跑单份：复制 6 份 100MB+ 派生结果不是「缓存压力」而是自杀。
+const copyCount = Number(argOf('copies') || 6)
+const guardCopies = !argv.includes('--force') && found.size && found.size > 64 * 1024 * 1024
 
 const sessionId = found.sessionId
 const ctx = { get: () => undefined }
@@ -349,8 +361,10 @@ if (!jsonOnly) {
 
 // ── 4 · 缓存压力：N 份大日志逐份 loadDerived ───────────────────────────────
 // 这是「48 条大会话」问题的缩样：每份都是同一份 28MB 夹具的副本，缓存里各占一条。
-const copies = Math.max(2, Number.parseInt(argOf('copies') || '6', 10) || 6)
-const pressure = { copies }
+// 超大夹具（>64MB）默认只跑 2 份：复制 6 份 100MB+ 的派生结果会直接把堆打爆。
+const requestedCopies = Math.max(2, Number.parseInt(argOf('copies') || '6', 10) || 6)
+const copies = guardCopies ? Math.min(2, requestedCopies) : requestedCopies
+const pressure = { copies, requestedCopies, guardCopies }
 const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-bench-cache-'))
 process.env.DSH_HOME = tmpHome
 _internals.derivedCache.clear()
@@ -377,7 +391,12 @@ pressure.retainedHeapMB = +(pressure.afterLoad.heapMB - pressure.baselineHeapMB)
 pressure.perEntryRetainedMB = +(pressure.retainedHeapMB / Math.max(1, pressure.cacheCount)).toFixed(2)
 summary.sections.pressure = pressure
 if (!jsonOnly) {
-  console.log('── 4 · 缓存压力（同一 28MB 夹具 × ' + copies + '）──────────────────')
+  console.log(
+    '── 4 · 缓存压力（同一夹具 × ' +
+      copies +
+      (guardCopies ? '，超大夹具已降级；加 --force 跑满 ' + requestedCopies : '') +
+      '）──────────────────',
+  )
   console.log(
     `  逐份 loadDerived: 合计 ${pressure.loadTotalMs}ms；gc 后缓存 ${pressure.cacheCount} 条，` +
       `驻留 heap=${pressure.retainedHeapMB}MB（~${pressure.perEntryRetainedMB}MB/条）` +

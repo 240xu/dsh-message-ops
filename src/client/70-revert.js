@@ -308,6 +308,13 @@
               const status = reason && reason.status
               if (status === 404 || /404/.test(String((reason && reason.message) || reason))) {
                 goneRef.current = sessionId
+                // 0.51.0（dock-audit D2）：404 = 会话日志已不存在（被外部删除/移走/回收站
+                // purge）。旧实现只设 goneRef，**保留上一次渲染出来的贴条行** —— 用户看到
+                // 一个指向已删除会话的可点「恢复」按钮，点下去才 404。这里与 restoreRow
+                // 的 404 分支同口径清空（摘行 + 收起 + 清计数），dock 立即消失。
+                setMarkers([])
+                setShadowCount(0)
+                setOpen(false)
               }
             })
         }
