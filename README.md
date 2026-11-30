@@ -47,6 +47,16 @@ dsh plugin --profile web add @240xu/dsh-message-ops
 修复的可复核证据（真机矩阵、`chmod 000` 零读盘、hash 漂移 36 条断言等）记录在
 [`docs/verification/`](docs/verification/README.md)。
 
+其中两条是本轮补的**真机**证据（不是 DOM harness）：
+
+- **HMR**：宿主的 `client-hmr` 每 500ms stat-poll 各客户端 bundle，改写已安装的
+  `src/client.js` 就能触发真 `rebuilt`（无需 `dev:web`）。0.48.1 在 HMR 后切会话
+  → `data-mops-seq` 全 null、9 个 unmatched、按钮全禁用；0.48.2+ 正常。
+  见 [HMR 真机报告](docs/verification/2026-11-30-0.49.2-hmr-realmachine.md)。
+- **旧宿主**：DSH `0.2.2-rc.5` 上动作行 hash 与 0.2.3 相同（`xzv4MW_actions`）、
+  `[data-composer-seat]` 存在，按钮/焦点全绿。见
+  [旧宿主 GUI 报告](docs/verification/2026-11-30-0.49.2-old-host-0222.md)。
+
 ## 官方没有、本插件提供的
 
 | 能力 | 官方 dsh 0.2.0-rc.2 | 本插件 |
