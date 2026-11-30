@@ -119,3 +119,37 @@ test('缓存陈旧时不接管（交给全量重建），不得产出错误派�
   assert.ok(listed.markerCount >= 1, '必须看到刚写入的 marker')
   void foreign
 })
+
+test('连续两次写（revert→restore）后，缓存仍与全量重建等价', async () => {
+  // 增量接管的常见路径就是「回撤 → 恢复」连写两次：第二次的 read.events 已包含第一次
+  // 的批次，而缓存 derived 是第一次 apply 的产物 —— 两者必须被判定为同一状态。
+  seed()
+  _internals.derivedCache.clear()
+  const ctx = { get: () => undefined }
+  const before = await _internals.opsList(ctx, SID)
+
+  const revert = await _internals.opsCommit(ctx, 'revert', SID, 2)
+  assert.equal(revert.ok, true)
+  const afterRevert = await _internals.opsList(ctx, SID)
+  const marker = afterRevert.messages.find(m => m.marker && !m.restoreComplete)
+  assert.ok(marker, '回撤后必须有活跃 marker')
+
+  const restore = await _internals.opsRestore(ctx, SID, marker.seq)
+  assert.equal(restore.ok, true)
+  assert.ok(restore.restoredCount >= 1)
+
+  const afterRestore = await _internals.opsList(ctx, SID)
+  // 等价性：清空缓存全量重建
+  _internals.derivedCache.clear()
+  const full = await _internals.opsList(ctx, SID)
+  const strip = x => ({
+    total: x.total,
+    visibleCount: x.visibleCount,
+    shadowedCount: x.shadowedCount,
+    markerCount: x.markerCount,
+    frames: x.frames,
+    rows: x.messages.map(m => [m.seq, m.visible, m.shadowed, m.marker, m.role, m.type, m.committed, m.restoreComplete, m.superseded]),
+  })
+  assert.deepEqual(strip(afterRestore), strip(full), '两次写后的增量结果必须等于全量重建')
+  assert.ok(afterRestore.total > before.total, '恢复会追加副本行')
+})
