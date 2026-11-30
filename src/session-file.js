@@ -731,3 +731,195 @@ export async function readSessionFileAsync(file, { framesPerYield = 8, frameBudg
   const bodyFrames = frames.length - 1
   return { header, events, frameCount: bodyFrames, partial: bodyFrames > frameBudget, tornTail, tornStart, tornRecords }
 }
+
+// ---------------------------------------------------------------------------
+// 只读降级：尾窗读取（0.52.0）
+// ---------------------------------------------------------------------------
+//
+// 为什么需要：0.51.0 的 `config.maxLogBytes` 闸把超过阈值（默认 64MB 压缩）的
+// 会话整条拒成 413。真实事故会话 137.4MB / 26,363 帧 / 1.0GB 解压，全量读
+// 26.8s、RSS 2.1GB —— 拒绝是对的，但用户连「最近说了什么」都看不到。只读接口
+// （GET /messages）改为**只解尾部有界窗口**：从文件末尾向前读一个有界字节窗口，
+// 用 zstd 帧边界定位窗口内第一个**完整帧**，只解压该帧及其之后的帧；头部仍走
+// `readSessionHeader`（只读前 64KB）。写入/检索接口保持 413（尾窗语料不完整，
+// 无法正确计算遮蔽，检索会给错结果）。
+
+/** 尾窗起点默认初读大小（4MB）：不足再按 TAIL_WINDOW_BYTES 翻倍。 */
+export const TAIL_WINDOW_MIN_BYTES = 4 * 1024 * 1024
+/** 尾窗默认目标大小（8MB）：初读不足时先涨到这里，再逐次翻倍。 */
+export const TAIL_WINDOW_BYTES = 8 * 1024 * 1024
+/** 尾窗硬上限（64MB）：再大就不要尾窗了，退回 413。 */
+export const TAIL_WINDOW_MAX_BYTES = 64 * 1024 * 1024
+/** 尾窗「够用」判据：消息行数达到这个量就不再扩大窗口（默认 40 行）。 */
+export const TAIL_WINDOW_MIN_MESSAGES = 40
+
+const ZSTD_MAGIC_BUF = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
+const MESSAGE_ROW_TYPES = new Set(['user/message', 'assistant/message', 'system/message', 'developer/message', 'tool/call'])
+
+/** 尾窗里的消息行数（与 listMessages 的收集面同口径，用于判断窗口够不够）。 */
+function countMessageRows(events) {
+  let rows = 0
+  for (const e of events) {
+    if (e && typeof e.seq === 'number' && MESSAGE_ROW_TYPES.has(e.type)) rows += 1
+  }
+  return rows
+}
+
+/**
+ * 从 `start` 起走一条 zstd 帧链，要求恰好走完 `buf` 且窗口就是文件尾。
+ *
+ * 返回 `null` = `start` 不是真帧界（或窗口被文件中间的读窗口截断）——调用方换
+ * 下一个候选魔数。半帧只在「窗口尾 == 文件尾」时才算 torn tail；那时丢弃半帧
+ * （与 readSessionFile 的「宿主按未提交丢弃」同语义）。
+ * @param {Buffer} buf 尾窗字节
+ * @param {number} start 候选帧起点（buf 内偏移）
+ * @param {number} windowStart 窗口在文件里的起始偏移
+ * @param {number} fileSize 读取时的文件大小
+ * @returns {{frames:{start:number,end:number}[], tornTail:boolean, tornStart?:number}|null}
+ */
+function walkTailFrameChain(buf, start, windowStart, fileSize) {
+  const frames = []
+  const endsAtFileEnd = windowStart + buf.length === fileSize
+  let pos = start
+  for (;;) {
+    if (pos === buf.length) return { frames, tornTail: false }
+    // 完整帧之后 1–3 字节残魔数：readSessionFile 同样保留完整帧（0.33.1）。
+    if (buf.length - pos < 4) return endsAtFileEnd ? { frames, tornTail: false } : null
+    const parsed = zstdFrameEnd(buf, pos)
+    if (parsed.error === 'truncated') {
+      // 窗口没到文件尾 → 是「读窗口截断」，不是 torn tail，换候选。
+      return endsAtFileEnd ? { frames, tornTail: true, tornStart: pos } : null
+    }
+    if (parsed.error) return null
+    frames.push({ start: pos, end: parsed.end })
+    pos = parsed.end
+  }
+}
+
+/**
+ * 在尾窗里定位「第一个能一路走到文件尾的完整帧链」。
+ *
+ * 帧魔数可能出现在压缩载荷内，所以不能只按魔数切；但 4 字节魔数在随机数据里
+ * 误命中率约 2^-32，真实日志里候选几乎只等于真实帧界（137MB 会话 4MB 窗口实测
+ * 288 个候选 = 288 帧）。逐候选试走，第一个走通的就是窗口内第一个完整帧。
+ * @returns {{start:number, frames:{start:number,end:number}[], tornTail:boolean, tornStart?:number}|null}
+ */
+function locateTailFrames(buf, windowStart, fileSize) {
+  let at = buf.indexOf(ZSTD_MAGIC_BUF, 0)
+  while (at !== -1) {
+    const chain = walkTailFrameChain(buf, at, windowStart, fileSize)
+    if (chain) return { start: at, ...chain }
+    at = buf.indexOf(ZSTD_MAGIC_BUF, at + 1)
+  }
+  return null
+}
+
+/** 异步读文件的一个字节区间（只读，不把整份日志读进内存）。 */
+async function readFileRange(file, start, length) {
+  const fh = await fs.promises.open(file, 'r')
+  try {
+    const buf = Buffer.allocUnsafe(length)
+    const { bytesRead } = await fh.read(buf, 0, length, start)
+    return bytesRead === length ? buf : buf.subarray(0, bytesRead)
+  } finally {
+    await fh.close()
+  }
+}
+
+/**
+ * 解压尾窗帧链 → { header, events, tornRecords }；每 framesPerYield 帧让出事件循环。
+ * header 只要窗口内没有 header 行就保持 null，由调用方走廉价头读取。
+ */
+async function decodeTailFrames(buf, frames, framesPerYield) {
+  const events = []
+  let header = null
+  let tornRecords = 0
+  let framesSinceYield = 0
+  for (const f of frames) {
+    const found = collectHeaderAndEvents(zstdDecompressSync(buf.subarray(f.start, f.end)).toString('utf8'), events)
+    tornRecords += found.tornRecords
+    if (!header) header = found.header
+    if (++framesSinceYield >= framesPerYield) {
+      framesSinceYield = 0
+      await yieldToLoop()
+    }
+  }
+  return { header, events, tornRecords }
+}
+
+/**
+ * 只读日志**尾窗**（0.52.0 只读降级）。
+ *
+ * 窗口策略：先读 `minWindowBytes`（默认 4MB）；若解出的消息行不足
+ * `minMessages`（默认 40 行）且还有扩大空间，先涨到 `targetWindowBytes`
+ * （默认 8MB），之后逐次翻倍，最多 `maxWindowBytes`（默认 64MB）。窗口内解出
+ * 的帧只含**完整帧**（torn tail 半帧丢弃）；窗口起点不在帧界时向前跳过残帧字节。
+ *
+ * 返回的 `events` **不是全量语料**：调用方只能把它当「尾部可见窗口」用于只读
+ * 展示，不得据此计算遮蔽/恢复计划或回答全文检索。
+ *
+ * 无法在 `maxWindowBytes` 内找到完整帧（例如整份日志是单帧且大于上限）时，
+ * **不抛**：返回 `{unavailable:true, reason}`，由调用方降级成 413（同 0.51.0）。
+ *
+ * @param {string} file 会话日志路径
+ * @param {{minWindowBytes?:number,targetWindowBytes?:number,maxWindowBytes?:number,minMessages?:number,framesPerYield?:number}} [options]
+ * @returns {Promise<{unavailable?:true, reason?:string, header?:object, events?:object[], frames?:number,
+ *   windowBytes?:number, windowStart?:number, fromSeq?:number|null, tornTail?:boolean,
+ *   tornStart?:number, tornRecords?:number, complete?:boolean}>}
+ */
+export async function readSessionTail(file, {
+  minWindowBytes = TAIL_WINDOW_MIN_BYTES,
+  targetWindowBytes = TAIL_WINDOW_BYTES,
+  maxWindowBytes = TAIL_WINDOW_MAX_BYTES,
+  minMessages = TAIL_WINDOW_MIN_MESSAGES,
+  framesPerYield = 32,
+} = {}) {
+  let st = await fs.promises.stat(file)
+  let size = st.size
+  const maxWindow = Math.min(Math.max(4, maxWindowBytes), Math.max(size, 4))
+  let window = Math.min(Math.max(4, minWindowBytes), maxWindow)
+  for (;;) {
+    const windowStart = Math.max(0, size - window)
+    const buf = await readFileRange(file, windowStart, window)
+    // 读到一半宿主又 append 了：窗口尾不再等于 stat 的大小，重来一次（append-only
+    // 日志，最多重试一次；再变就按新大小继续，语义仍安全）。
+    st = await fs.promises.stat(file)
+    if (st.size !== size) {
+      size = st.size
+      window = Math.min(window, size)
+      continue
+    }
+    const located = locateTailFrames(buf, windowStart, size)
+    const complete = windowStart === 0
+    if (!located || located.frames.length === 0) {
+      if (complete) return { unavailable: true, reason: 'no complete zstd frame in the whole log' }
+      if (window >= maxWindow) return { unavailable: true, reason: `no complete zstd frame within the last ${window} bytes` }
+      window = Math.min(maxWindow, Math.max(window * 2, Math.min(targetWindowBytes, maxWindow)))
+      continue
+    }
+    const decoded = await decodeTailFrames(buf, located.frames, framesPerYield)
+    const events = decoded.events
+    let header = decoded.header
+    if (!header) header = readSessionHeader(file)
+    let fromSeq = null
+    for (const e of events) {
+      if (e && typeof e.seq === 'number' && Number.isSafeInteger(e.seq) && (fromSeq === null || e.seq < fromSeq)) fromSeq = e.seq
+    }
+    const rows = countMessageRows(events)
+    if (complete || window >= maxWindow || rows >= minMessages) {
+      return {
+        header,
+        events,
+        frames: located.frames.length,
+        windowBytes: buf.length,
+        windowStart,
+        fromSeq,
+        tornTail: located.tornTail === true,
+        tornStart: located.tornStart,
+        tornRecords: decoded.tornRecords,
+        complete,
+      }
+    }
+    window = Math.min(maxWindow, Math.max(window * 2, Math.min(targetWindowBytes, maxWindow)))
+  }
+}

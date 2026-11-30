@@ -40,6 +40,20 @@
       verticalAlign: 'middle',
     }
 
+    /**
+     * 回收站动作失败里，哪些 HTTP 状态说明「本地这一行已经不是服务端的事实」。
+     *
+     * 回收站列表是**快照**：条目可能已被别的客户端恢复/永久删除（404，服务端若改用
+     * Gone 语义则是 410），或已不可操作（409：清单损坏、恢复中断、宿主仍占用）。
+     * 这类错误只报横幅不重拉，本端就会留下一行「点了必报错」的死行，用户反复点
+     * 也永远失败。500 / 网络 / 超时是暂时性错误，列表本身仍然有效 —— 重拉只会
+     * 把好数据换成错误态，故不重拉。
+     */
+    const isTrashEntryStale = reason => {
+      const status = reason && reason.status
+      return status === 404 || status === 409 || status === 410
+    }
+
     function OpsPanel(props) {
       const t = (props && props.t) || __t
       useLocaleRevision()
@@ -48,6 +62,8 @@
       const [state, setState] = useState('idle')
       const [loadError, setLoadError] = useState(null)
       const [messages, setMessages] = useState([])
+      // 0.52.0：超大会话的只读尾窗（服务端 `partialReason:'log-too-large'`）。
+      const [partialInfo, setPartialInfo] = useState(null)
       const [query, setQuery] = useState('')
       const [role, setRole] = useState('all')
       const [includeShadowed, setIncludeShadowed] = useState(false)
@@ -176,6 +192,15 @@
             const data = await fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(requestSid) + '&view=compact')
             if (requestId !== loadSeqRef.current) return
             setMessages(Array.isArray(data.messages) ? data.messages : [])
+            setPartialInfo(
+              data && data.partial === true
+                ? {
+                    reason: data.partialReason || '',
+                    rows: Array.isArray(data.messages) ? data.messages.length : 0,
+                    windowBytes: Number.isSafeInteger(data.partialWindowBytes) ? data.partialWindowBytes : null,
+                  }
+                : null,
+            )
             setTarget(prev =>
               prev && prev.sessionId === requestSid
                 ? {
@@ -775,11 +800,15 @@
             // 0.33.13：unarchive 后宿主 feed 会把行放回侧栏，无需整页 reload。
           } catch (reason) {
             setError(timeoutText(reason, t('errorPrefix')))
+            // 0.51.1：错的是「这一行」而不是「这次请求」—— 条目已被别的客户端恢复/
+            // 永久删除时服务端回 404/409，只报横幅会让死行一直留在列表里。重拉一次
+            // 把它摘掉；重拉自身失败由 loadTrash 落到错误态，不覆盖这里的横幅。
+            if (isTrashEntryStale(reason)) loadTrash()
           } finally {
             setBusy('')
           }
         },
-        [busy, t],
+        [busy, loadTrash, t],
       )
 
       const purgeEntry = useCallback(
@@ -806,11 +835,13 @@
             setDone(t('panel.purged'))
           } catch (reason) {
             setError(timeoutText(reason, t('errorPrefix')))
+            // 0.51.1：与 restoreEntry 同口径（见上面注释）。
+            if (isTrashEntryStale(reason)) loadTrash()
           } finally {
             setBusy('')
           }
         },
-        [busy, purgeId, t],
+        [busy, loadTrash, purgeId, t],
       )
 
       // 0.33.9（React #310）：hook 必须在**任何条件 return 之前**。
@@ -831,7 +862,8 @@
       if (!open) return null
 
       const pickedLive = picked ? messages.find(m => m.seq === picked.seq) || picked : null
-      const canAct = !busy && !target.running && pickedLive && !pickedLive.shadowed
+      // 0.52.0：尾窗只读模式下所有写动作禁用（服务端会 413）。
+      const canAct = !busy && !target.running && !partialInfo && pickedLive && !pickedLive.shadowed
       // 0.20.0（bug-hunt H-1 / M-3）：AI 消息回滚已在 0.19.0 从动作区下线
       // （用户明确要求「回撤是用户消息那边的用处」）。面板不能留一个
       // 「能回滚 AI 消息却静默不回填」的旁路，故回滚按钮同样限定为用户消息。
@@ -1074,6 +1106,20 @@
                     t('panel.includeShadowed'),
                   ),
                 ),
+                // 0.52.0：只读尾窗横幅（放在列表上方，不随行滚走）。
+                // `{size}` 用实际窗口字节，`{n}` 用尾窗行数。
+                partialInfo
+                  ? React.createElement(
+                      'div',
+                      { className: 'mopsPartial', role: 'status', 'aria-live': 'polite' },
+                      partialInfo.windowBytes
+                        ? t('panel.partialReadonly', {
+                            size: (partialInfo.windowBytes / 1048576).toFixed(1) + 'MB',
+                            n: partialInfo.rows,
+                          })
+                        : t('panel.partialUnknown'),
+                    )
+                  : null,
                 React.createElement(
                   'div',
                   {

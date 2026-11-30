@@ -66,7 +66,17 @@
             // 规则原先只挂在 dock 组件里 —— dock 卸载后旧合成 turn 又露出，且没有
             // marker 时根本不隐藏。移到取数路径 = 每个会话首次取数就生效。
             syncSyntheticTurnStyle((d && d.messages) || [], sid)
-            rowsCache = { sid: sid, rows: rows, idx: idx, at: Date.now(), running: d && d.running === true }
+            // 0.52.0：超大会话的只读尾窗（partial）—— 遮蔽集只覆盖尾窗，注入按钮
+            // 会得到「点了必 413」的死操作；scan 见到 partial 直接不注入。
+            rowsCache = {
+              sid: sid,
+              rows: rows,
+              idx: idx,
+              at: Date.now(),
+              running: d && d.running === true,
+              partial: d && d.partial === true,
+              partialFromSeq: d && Number.isSafeInteger(d.partialFromSeq) ? d.partialFromSeq : null,
+            }
             return rowsCache
           })
           .catch(() => (rowsCache.sid === sid ? rowsCache : null))
@@ -636,6 +646,20 @@
         return btn
       }
 
+      /**
+       * 0.52.0：把注入过的动作按钮从宿主行里摘掉（尾窗只读模式用）。
+       * 只摘**我们自己**加的节点（`.mopsUserRevert` / `.mopsUserEdit` / `.mopsIeWrap`），
+       * 宿主自己的复制/点赞按钮原样保留。
+       */
+      var removeUserActions = root => {
+        try {
+          const doc = root || document
+          const nodes = doc.querySelectorAll('.mopsUserRevert, .mopsUserEdit, .mopsIeWrap')
+          for (const node of nodes) node.remove()
+        } catch {
+          /* 摘除失败不影响会话 */
+        }
+      }
       var ensureUserActions = block => {
         // 0.20.0：铅笔回归，但语义变了 —— 独立编辑框 + 点「发送并回撤」才写，
         // 不再是 0.18.0 那种「只回填 composer」的伪编辑。
@@ -711,6 +735,11 @@
           if (disposed) return
           const sid = __currentSessionId
           if (!sid) return
+          // 0.52.0：尾窗只读会话不注入任何动作按钮（写操作会被服务端 413 拒绝）。
+          if (rowsCache && rowsCache.partial && bareSessionId(rowsCache.sid) === bareSessionId(sid)) {
+            removeUserActions(document)
+            return
+          }
           const blocks = userAnchors()
           for (const b of blocks) {
             ensureUserActions(b)

@@ -425,8 +425,10 @@ window.__ModuleLoader__.load({
       'dock.restoreHint': '恢复为重放：消息将出现在会话末尾，不会回到原位',
       'dock.restoring': '恢复中…',
       'dock.discardLink': '不再恢复，直接丢弃',
-      'dock.discardHint': '丢弃后这段对话永久不再出现在界面，也不会回到输入框；不可撤销',
-      'dock.discardConfirm': '确认永久丢弃这段被回撤的对话（共 {n} 条）？',
+      'dock.discardHint':
+        '丢弃所有回撤记录（不只是当前这一段）：这些消息永久不再出现在界面，也不会回到输入框；不可撤销',
+      'dock.discardConfirm':
+        '将丢弃所有回撤记录（共 {n} 条已回撤消息），不只是当前这一段；之后无法从贴条恢复。内容仍留在会话里，可搜索。',
       'dock.discardYes': '确认丢弃',
       'dock.discardCancel': '取消',
       'dock.discardDone': '已丢弃：不再恢复这段对话',
@@ -450,6 +452,9 @@ window.__ModuleLoader__.load({
       'panel.includeShadowed': '含已回滚',
       'panel.loading': '正在读取…',
       'panel.loadFail': '读取失败：',
+      'panel.partialReadonly':
+        '只读：会话日志过大（{size}），仅显示最近 {n} 条消息；回滚/删除/恢复已停用（避免写出错误的遮蔽记录）。',
+      'panel.partialUnknown': '只读：会话日志过大，仅显示最近的一部分消息；写操作已停用。',
       'panel.searchFail': '搜索失败：',
       'panel.empty': '没有可显示的消息。',
       'panel.noMatch': '没有匹配结果。',
@@ -563,8 +568,10 @@ window.__ModuleLoader__.load({
       'dock.restoreHint': 'Restores by replay: messages appear at the end of the session, not in their original place',
       'dock.restoring': 'Restoring…',
       'dock.discardLink': 'Do not restore, discard instead',
-      'dock.discardHint': 'Discarded messages never return to the transcript or the composer; this cannot be undone',
-      'dock.discardConfirm': 'Permanently discard this rolled-back conversation ({n} messages)?',
+      'dock.discardHint':
+        'Discards ALL revert records (not just the current section): those messages never return to the transcript or the composer; this cannot be undone',
+      'dock.discardConfirm':
+        'This discards ALL revert records ({n} reverted messages), not just the current section. They can no longer be restored from the strip. The content stays in the session and remains searchable.',
       'dock.discardYes': 'Discard',
       'dock.discardCancel': 'Cancel',
       'dock.discardDone': 'Discarded: this conversation will not be restored',
@@ -588,6 +595,10 @@ window.__ModuleLoader__.load({
       'panel.includeShadowed': 'Include shadowed',
       'panel.loading': 'Loading…',
       'panel.loadFail': 'Failed to load: ',
+      'panel.partialReadonly':
+        'Read-only: the session log is too large ({size}); showing the newest {n} messages. Revert/delete/restore are disabled to avoid writing an incorrect shadow record.',
+      'panel.partialUnknown':
+        'Read-only: the session log is too large; showing only the newest messages. Write actions are disabled.',
       'panel.searchFail': 'Search failed: ',
       'panel.empty': 'No messages to show.',
       'panel.noMatch': 'No matches.',
@@ -1001,6 +1012,20 @@ window.__ModuleLoader__.load({
       verticalAlign: 'middle',
     }
 
+    /**
+     * 回收站动作失败里，哪些 HTTP 状态说明「本地这一行已经不是服务端的事实」。
+     *
+     * 回收站列表是**快照**：条目可能已被别的客户端恢复/永久删除（404，服务端若改用
+     * Gone 语义则是 410），或已不可操作（409：清单损坏、恢复中断、宿主仍占用）。
+     * 这类错误只报横幅不重拉，本端就会留下一行「点了必报错」的死行，用户反复点
+     * 也永远失败。500 / 网络 / 超时是暂时性错误，列表本身仍然有效 —— 重拉只会
+     * 把好数据换成错误态，故不重拉。
+     */
+    const isTrashEntryStale = reason => {
+      const status = reason && reason.status
+      return status === 404 || status === 409 || status === 410
+    }
+
     function OpsPanel(props) {
       const t = (props && props.t) || __t
       useLocaleRevision()
@@ -1009,6 +1034,8 @@ window.__ModuleLoader__.load({
       const [state, setState] = useState('idle')
       const [loadError, setLoadError] = useState(null)
       const [messages, setMessages] = useState([])
+      // 0.52.0：超大会话的只读尾窗（服务端 `partialReason:'log-too-large'`）。
+      const [partialInfo, setPartialInfo] = useState(null)
       const [query, setQuery] = useState('')
       const [role, setRole] = useState('all')
       const [includeShadowed, setIncludeShadowed] = useState(false)
@@ -1137,6 +1164,15 @@ window.__ModuleLoader__.load({
             const data = await fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(requestSid) + '&view=compact')
             if (requestId !== loadSeqRef.current) return
             setMessages(Array.isArray(data.messages) ? data.messages : [])
+            setPartialInfo(
+              data && data.partial === true
+                ? {
+                    reason: data.partialReason || '',
+                    rows: Array.isArray(data.messages) ? data.messages.length : 0,
+                    windowBytes: Number.isSafeInteger(data.partialWindowBytes) ? data.partialWindowBytes : null,
+                  }
+                : null,
+            )
             setTarget(prev =>
               prev && prev.sessionId === requestSid
                 ? {
@@ -1736,11 +1772,15 @@ window.__ModuleLoader__.load({
             // 0.33.13：unarchive 后宿主 feed 会把行放回侧栏，无需整页 reload。
           } catch (reason) {
             setError(timeoutText(reason, t('errorPrefix')))
+            // 0.51.1：错的是「这一行」而不是「这次请求」—— 条目已被别的客户端恢复/
+            // 永久删除时服务端回 404/409，只报横幅会让死行一直留在列表里。重拉一次
+            // 把它摘掉；重拉自身失败由 loadTrash 落到错误态，不覆盖这里的横幅。
+            if (isTrashEntryStale(reason)) loadTrash()
           } finally {
             setBusy('')
           }
         },
-        [busy, t],
+        [busy, loadTrash, t],
       )
 
       const purgeEntry = useCallback(
@@ -1767,11 +1807,13 @@ window.__ModuleLoader__.load({
             setDone(t('panel.purged'))
           } catch (reason) {
             setError(timeoutText(reason, t('errorPrefix')))
+            // 0.51.1：与 restoreEntry 同口径（见上面注释）。
+            if (isTrashEntryStale(reason)) loadTrash()
           } finally {
             setBusy('')
           }
         },
-        [busy, purgeId, t],
+        [busy, loadTrash, purgeId, t],
       )
 
       // 0.33.9（React #310）：hook 必须在**任何条件 return 之前**。
@@ -1792,7 +1834,8 @@ window.__ModuleLoader__.load({
       if (!open) return null
 
       const pickedLive = picked ? messages.find(m => m.seq === picked.seq) || picked : null
-      const canAct = !busy && !target.running && pickedLive && !pickedLive.shadowed
+      // 0.52.0：尾窗只读模式下所有写动作禁用（服务端会 413）。
+      const canAct = !busy && !target.running && !partialInfo && pickedLive && !pickedLive.shadowed
       // 0.20.0（bug-hunt H-1 / M-3）：AI 消息回滚已在 0.19.0 从动作区下线
       // （用户明确要求「回撤是用户消息那边的用处」）。面板不能留一个
       // 「能回滚 AI 消息却静默不回填」的旁路，故回滚按钮同样限定为用户消息。
@@ -2035,6 +2078,20 @@ window.__ModuleLoader__.load({
                     t('panel.includeShadowed'),
                   ),
                 ),
+                // 0.52.0：只读尾窗横幅（放在列表上方，不随行滚走）。
+                // `{size}` 用实际窗口字节，`{n}` 用尾窗行数。
+                partialInfo
+                  ? React.createElement(
+                      'div',
+                      { className: 'mopsPartial', role: 'status', 'aria-live': 'polite' },
+                      partialInfo.windowBytes
+                        ? t('panel.partialReadonly', {
+                            size: (partialInfo.windowBytes / 1048576).toFixed(1) + 'MB',
+                            n: partialInfo.rows,
+                          })
+                        : t('panel.partialUnknown'),
+                    )
+                  : null,
                 React.createElement(
                   'div',
                   {
@@ -3770,6 +3827,14 @@ window.__ModuleLoader__.load({
               // 故另记一个「已落地序号」，失败不回滚它。
               if (reqSeq <= landedSeqRef.current) return
               landedSeqRef.current = reqSeq
+              // 0.52.0：尾窗只读（会话日志过大）时贴条没有意义 —— 恢复会被服务端 413
+              // 拒绝，残留的「恢复」按钮就是死操作。直接收起贴条。
+              if (data.partial === true) {
+                setMarkers([])
+                setShadowCount(0)
+                setOpen(false)
+                return
+              }
               const msgs = data.messages || []
               syncSyntheticTurnStyle(msgs, sessionId)
               const act = activeMarkers(msgs)
@@ -4247,7 +4312,17 @@ window.__ModuleLoader__.load({
             // 规则原先只挂在 dock 组件里 —— dock 卸载后旧合成 turn 又露出，且没有
             // marker 时根本不隐藏。移到取数路径 = 每个会话首次取数就生效。
             syncSyntheticTurnStyle((d && d.messages) || [], sid)
-            rowsCache = { sid: sid, rows: rows, idx: idx, at: Date.now(), running: d && d.running === true }
+            // 0.52.0：超大会话的只读尾窗（partial）—— 遮蔽集只覆盖尾窗，注入按钮
+            // 会得到「点了必 413」的死操作；scan 见到 partial 直接不注入。
+            rowsCache = {
+              sid: sid,
+              rows: rows,
+              idx: idx,
+              at: Date.now(),
+              running: d && d.running === true,
+              partial: d && d.partial === true,
+              partialFromSeq: d && Number.isSafeInteger(d.partialFromSeq) ? d.partialFromSeq : null,
+            }
             return rowsCache
           })
           .catch(() => (rowsCache.sid === sid ? rowsCache : null))
@@ -4817,6 +4892,20 @@ window.__ModuleLoader__.load({
         return btn
       }
 
+      /**
+       * 0.52.0：把注入过的动作按钮从宿主行里摘掉（尾窗只读模式用）。
+       * 只摘**我们自己**加的节点（`.mopsUserRevert` / `.mopsUserEdit` / `.mopsIeWrap`），
+       * 宿主自己的复制/点赞按钮原样保留。
+       */
+      var removeUserActions = root => {
+        try {
+          const doc = root || document
+          const nodes = doc.querySelectorAll('.mopsUserRevert, .mopsUserEdit, .mopsIeWrap')
+          for (const node of nodes) node.remove()
+        } catch {
+          /* 摘除失败不影响会话 */
+        }
+      }
       var ensureUserActions = block => {
         // 0.20.0：铅笔回归，但语义变了 —— 独立编辑框 + 点「发送并回撤」才写，
         // 不再是 0.18.0 那种「只回填 composer」的伪编辑。
@@ -4892,6 +4981,11 @@ window.__ModuleLoader__.load({
           if (disposed) return
           const sid = __currentSessionId
           if (!sid) return
+          // 0.52.0：尾窗只读会话不注入任何动作按钮（写操作会被服务端 413 拒绝）。
+          if (rowsCache && rowsCache.partial && bareSessionId(rowsCache.sid) === bareSessionId(sid)) {
+            removeUserActions(document)
+            return
+          }
           const blocks = userAnchors()
           for (const b of blocks) {
             ensureUserActions(b)
@@ -5446,11 +5540,20 @@ window.__ModuleLoader__.load({
      * ⚠️ 0.9.5 修正：先前把 `lastRevertable()`（用户**消息** seq）传给 /restore，
      * 但 `opsRestore` 走 `planRestore(events, restoreSeq)` —— 它要的是 **marker seq**
      * （dock 传的 row.seq 就来自 activeMarkers）。传消息 seq 会找不到 marker 空转。
+     *
+     * 在途闸（0.51.1）：连按两次 /redo 会发两个 POST —— 第一个已把 marker 恢复，
+     * 第二个必然撞上服务端「marker already restored / superseded」的 409，用户白
+     * 吃一条错误 toast。用模块级布尔（斜杠管线直接调用，没有组件实例），`finally`
+     * 复位；在途期间再次触发直接忽略。GET /messages 也在这段窗口内，故首次调用
+     * 一进来就置位，失败/无 marker 的早退同样经 `finally` 释放。
      */
+    var __redoBusy = false
     var runRedo = () => {
+      if (__redoBusy) return false
       const rawSid = __currentSessionId
       const sid = bareSessionId(rawSid)
       if (!sid) return false
+      __redoBusy = true
       fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sid))
         .then(d => {
           if (!d || !d.ok) throw new Error((d && d.error) || 'messages unavailable')
@@ -5473,6 +5576,9 @@ window.__ModuleLoader__.load({
           })
         })
         .catch(reason => notifyDone(errText(reason, __t('errorPrefix')), 'error'))
+        .finally(() => {
+          __redoBusy = false
+        })
       return true
     }
 

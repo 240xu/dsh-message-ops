@@ -47,8 +47,10 @@
       'dock.restoreHint': '恢复为重放：消息将出现在会话末尾，不会回到原位',
       'dock.restoring': '恢复中…',
       'dock.discardLink': '不再恢复，直接丢弃',
-      'dock.discardHint': '丢弃后这段对话永久不再出现在界面，也不会回到输入框；不可撤销',
-      'dock.discardConfirm': '确认永久丢弃这段被回撤的对话（共 {n} 条）？',
+      'dock.discardHint':
+        '丢弃所有回撤记录（不只是当前这一段）：这些消息永久不再出现在界面，也不会回到输入框；不可撤销',
+      'dock.discardConfirm':
+        '将丢弃所有回撤记录（共 {n} 条已回撤消息），不只是当前这一段；之后无法从贴条恢复。内容仍留在会话里，可搜索。',
       'dock.discardYes': '确认丢弃',
       'dock.discardCancel': '取消',
       'dock.discardDone': '已丢弃：不再恢复这段对话',
@@ -72,6 +74,9 @@
       'panel.includeShadowed': '含已回滚',
       'panel.loading': '正在读取…',
       'panel.loadFail': '读取失败：',
+      'panel.partialReadonly':
+        '只读：会话日志过大（{size}），仅显示最近 {n} 条消息；回滚/删除/恢复已停用（避免写出错误的遮蔽记录）。',
+      'panel.partialUnknown': '只读：会话日志过大，仅显示最近的一部分消息；写操作已停用。',
       'panel.searchFail': '搜索失败：',
       'panel.empty': '没有可显示的消息。',
       'panel.noMatch': '没有匹配结果。',
@@ -185,8 +190,10 @@
       'dock.restoreHint': 'Restores by replay: messages appear at the end of the session, not in their original place',
       'dock.restoring': 'Restoring…',
       'dock.discardLink': 'Do not restore, discard instead',
-      'dock.discardHint': 'Discarded messages never return to the transcript or the composer; this cannot be undone',
-      'dock.discardConfirm': 'Permanently discard this rolled-back conversation ({n} messages)?',
+      'dock.discardHint':
+        'Discards ALL revert records (not just the current section): those messages never return to the transcript or the composer; this cannot be undone',
+      'dock.discardConfirm':
+        'This discards ALL revert records ({n} reverted messages), not just the current section. They can no longer be restored from the strip. The content stays in the session and remains searchable.',
       'dock.discardYes': 'Discard',
       'dock.discardCancel': 'Cancel',
       'dock.discardDone': 'Discarded: this conversation will not be restored',
@@ -210,6 +217,10 @@
       'panel.includeShadowed': 'Include shadowed',
       'panel.loading': 'Loading…',
       'panel.loadFail': 'Failed to load: ',
+      'panel.partialReadonly':
+        'Read-only: the session log is too large ({size}); showing the newest {n} messages. Revert/delete/restore are disabled to avoid writing an incorrect shadow record.',
+      'panel.partialUnknown':
+        'Read-only: the session log is too large; showing only the newest messages. Write actions are disabled.',
       'panel.searchFail': 'Search failed: ',
       'panel.empty': 'No messages to show.',
       'panel.noMatch': 'No matches.',

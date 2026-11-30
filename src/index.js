@@ -23,6 +23,11 @@ import {
   turnBounds,
   markCommitted,
   readReplaceOp,
+  readSessionTail,
+  TAIL_WINDOW_MIN_BYTES,
+  TAIL_WINDOW_BYTES,
+  TAIL_WINDOW_MAX_BYTES,
+  TAIL_WINDOW_MIN_MESSAGES,
 } from './session-file.js'
 import {
   applyScriptLive,
@@ -1238,15 +1243,28 @@ function deriveFromLive(live, events, sessionId) {
  * @param {object|undefined} ctx 插件上下文（无 sessions 服务时为 undefined）
  * @param {string} sessionId 会话 id
  * @param {string} logPath 日志路径
- * @returns {Promise<{derived:object, live:object|null}>} 派生结果与 live 会话
+ * @param {{tailWindow?:boolean, tailWindowOptions?:object}} [options]
+ *   `tailWindow` 只由 GET /messages 传：超大会话的**磁盘路径**降级为只读尾窗。
+ * @returns {Promise<{derived:object, live:object|null, derivedFrom:string, tail?:object}>}
+ *   派生结果、live 会话、来源标记（live/disk/disk-tail）与尾窗元数据
  */
-async function derivedAndLive(ctx, sessionId, logPath) {
+async function derivedAndLive(ctx, sessionId, logPath, options = {}) {
   const live = ctx ? resolveSession(ctx, sessionId) : null
   const events = live ? sessionLogOf(live) : null
   if (Array.isArray(events) && events.length > 0) {
     // 0.42.2（ui-0404 观察）：live 派生不读盘，因此没有 frameCount —— 响应里
     // `frames` 缺失会让调用方误以为是契约不一致。用 `derivedFrom` 显式说明来源。
     return { derived: deriveFromLive(live, events, sessionId), live, derivedFrom: 'live' }
+  }
+  // 0.52.0：超大会话的只读降级**只作用于磁盘路径**。会话被宿主加载进内存时
+  // `live` 事件是权威且便宜（宿主已付过读盘成本），不套尾窗；只有「宿主没有
+  // 该会话、必须自己读盘」的那条路径才会撞上 maxLogBytes 闸。
+  if (options.tailWindow === true) {
+    const st = await statFile(logPath)
+    if (st.size > __maxLogBytes) {
+      const { derived, tail } = await buildTailDerived(logPath, st, options.tailWindowOptions)
+      return { derived, live, derivedFrom: 'disk-tail', tail }
+    }
   }
   return { derived: await loadDerived(logPath), live, derivedFrom: 'disk' }
 }
@@ -1257,14 +1275,7 @@ async function derivedAndLive(ctx, sessionId, logPath) {
  */
 async function loadDerived(logPath) {
   const st = await statFile(logPath)
-  if (st.size > __maxLogBytes) {
-    const mb = (n) => (n / 1048576).toFixed(1) + 'MB'
-    throw new OpsError(
-      `session log too large to load safely (${mb(st.size)} compressed, limit ${mb(__maxLogBytes)}): ` +
-        'raising config.maxLogBytes may freeze the host for tens of seconds — prefer compacting or exporting the session first',
-      413,
-    )
-  }
+  assertLogSizeWithinLimit(st.size)
   const hit = derivedCache.get(logPath)
   if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
     derivedCache.delete(logPath)
@@ -1290,6 +1301,119 @@ async function loadDerived(logPath) {
     if (derivedCache.get(logPath) === entry) derivedCache.delete(logPath)
   })
   return entry.promise
+}
+
+/**
+ * 超大会话的统一 413（0.51.0 文案一字不变）。
+ *
+ * 0.52.0 起读路径（GET /messages）在磁盘派生时降级为尾窗；写路径与「尾窗也无法
+ * 建立」（例如整份日志就是一个大于窗口上限的单帧）仍用这条标准文案。
+ * @param {number} size 压缩后字节数
+ * @returns {OpsError} status=413 的错误
+ */
+function tooLargeLogError(size) {
+  const mb = n => (n / 1048576).toFixed(1) + 'MB'
+  return new OpsError(
+    `session log too large to load safely (${mb(size)} compressed, limit ${mb(__maxLogBytes)}): ` +
+      'raising config.maxLogBytes may freeze the host for tens of seconds — prefer compacting or exporting the session first',
+    413,
+  )
+}
+
+/**
+ * 超大会话的同一道大小闸（0.51.0 语义）：超限即 413，不读盘。
+ * @param {number} size 压缩后字节数
+ * @returns {void}
+ * @throws {OpsError} 413
+ */
+function assertLogSizeWithinLimit(size) {
+  if (size > __maxLogBytes) throw tooLargeLogError(size)
+}
+
+/**
+ * 尾窗派生失败的兜底（契约：**必须不抛**）。
+ *
+ * 尾窗只有一段语料，缺上下文时 `computeShadowed`（replace 区间超 MAX_SPAN）与
+ * marker 进度推导可能抛错。这时降级成「只列尾部原始消息行」（seq/type/role/
+ * snippet）：遮蔽集按空集处理（窗口外的 replace 本来就看不到），恢复进度字段
+ * 留给客户端按默认值处理。尾部窗口本来就不能当全量语料，宁可给出可读的行，
+ * 也不能让用户连最近消息都看不到。
+ * @param {object} header 会话头
+ * @param {Array} events 尾窗事件
+ * @returns {object} 与 deriveFromEvents 同形的派生结果（shadowed 为空集）
+ */
+function deriveTailFallback(header, events) {
+  let messages
+  try {
+    messages = listMessages(events)
+  } catch {
+    messages = rawTailRows(events)
+  }
+  markCommitted(messages)
+  const bounds = turnBounds(events)
+  const turnEndSeq = {}
+  for (const [turn, seq] of bounds.ends) turnEndSeq[turn] = seq
+  for (const [turn, seq] of bounds.starts) if (!(turn in turnEndSeq)) turnEndSeq[turn] = seq
+  return { header, messages, shadowed: new Set(), turnEndSeq, sessionTitle: null }
+}
+
+/** 极端兜底：逐事件手抠最小消息行（listMessages 本身不可用时的最后一条路）。 */
+function rawTailRows(events) {
+  const types = new Set(['user/message', 'assistant/message', 'system/message', 'developer/message', 'tool/call'])
+  const rows = []
+  for (const e of events) {
+    if (!e || typeof e.seq !== 'number' || !types.has(e.type)) continue
+    const msg = e.data && e.data.message
+    const role =
+      (msg && msg.role) ||
+      (e.type === 'user/message'
+        ? 'user'
+        : e.type === 'assistant/message'
+          ? 'assistant'
+          : e.type === 'developer/message'
+            ? 'developer'
+            : e.type === 'tool/call'
+              ? 'tool'
+              : 'system')
+    let snippet = ''
+    try {
+      snippet = collapsedSnippet(messageText(e), 160)
+    } catch {
+      /* 坏事件：宁可空摘要也不让整条降级路径抛 */
+    }
+    rows.push({ seq: e.seq, type: e.type, role, snippet, marker: false })
+  }
+  return rows
+}
+
+/**
+ * 尾窗派生（0.52.0 只读降级）：只读 GET /messages 在超大会话磁盘路径上的实现。
+ *
+ * 与 loadDerived 的区别：
+ *  - 只读尾部有界窗口（readSessionTail），不把整份日志读进内存；
+ *  - 派生异常**不抛**：降级为尾部原始消息行（见 deriveTailFallback）；
+ *  - **不进 derivedCache**：尾窗派生只服务单个超大会话，且缓存条目不携带「尾窗」
+ *    身份（配置改大后会被误当成全量派生复用），宁可每次重算。
+ * @param {string} logPath 日志路径
+ * @param {{size:number}} st 读前 stat（用于 413 文案与判定）
+ * @param {object} [tailWindowOptions] 尾窗参数（测试用小窗口注入）
+ * @returns {Promise<{derived:object, tail:{windowBytes:number, fromSeq:number|null, complete:boolean, tornTail:boolean}}>}
+ */
+async function buildTailDerived(logPath, st, tailWindowOptions) {
+  const tail = await readSessionTail(logPath, tailWindowOptions)
+  if (tail.unavailable) throw tooLargeLogError(st.size)
+  let derived
+  try {
+    derived = deriveFromEvents(tail.header, tail.events)
+  } catch (err) {
+    console.warn('[message-ops] tail derive failed; degrading to raw tail rows:', err && err.message)
+    derived = deriveTailFallback(tail.header, tail.events)
+  }
+  derived.frameCount = tail.frames
+  return {
+    derived,
+    tail: { windowBytes: tail.windowBytes, fromSeq: tail.fromSeq, complete: tail.complete, tornTail: tail.tornTail },
+  }
 }
 
 /**
@@ -1319,7 +1443,9 @@ async function opsList(targetCtx, sessionId, opts = {}) {
   const { dir, logPath } = pickSessionDir(sessionId)
   // 文件派生段（读日志 → 消息 → 遮蔽集 → marker 进度 → turn 边界）走缓存：
   // key = logPath、失效看读前 stat 的 mtimeMs+size，见 loadDerived 注释。
-  const { derived, live, derivedFrom } = await derivedAndLive(targetCtx, sessionId, logPath)
+  // 0.52.0：`tailWindow` 只由 GET /messages 传 —— 超大会话磁盘路径降级成尾窗；
+  // /search、/text、agent 工具 list 不传 → 仍走 loadDerived 的 413。
+  const { derived, live, derivedFrom, tail } = await derivedAndLive(targetCtx, sessionId, logPath, opts)
   const { header, messages: baseMessages, shadowed, turnEndSeq } = derived
   // 每请求**浅拷贝**一份再挂 per-request 字段：缓存对象永不被改写，
   // 并发请求之间零串扰（浅拷 3633 个小对象实测 0.56ms / 请求）。
@@ -1423,7 +1549,18 @@ async function opsList(targetCtx, sessionId, opts = {}) {
     // `frames` 只在磁盘派生时可算（live 派生不读盘）；`derivedFrom` 显式说明来源。
     derivedFrom,
     ...(Number.isSafeInteger(derived.frameCount) ? { frames: derived.frameCount } : {}),
-    ...(derived.partial === true ? { partial: true } : {}),
+    // 0.52.0：尾窗响应的降级标记（客户端据此显示「只读：会话过大，仅显示最近 N 条」）。
+    // `partialReason` 是固定字符串契约；普通会话（含 >500 帧的 partial）不出现它。
+    ...(tail
+      ? {
+          partial: true,
+          partialReason: 'log-too-large',
+          partialWindowBytes: tail.windowBytes,
+          partialFromSeq: tail.fromSeq ?? null,
+        }
+      : derived.partial === true
+        ? { partial: true }
+        : {}),
   }
 }
 
@@ -1758,6 +1895,13 @@ export const _internals = {
   opsText,
   opsCommit,
   opsRestore,
+  // 0.52.0：尾窗只读降级（测试与真机验证用；非公开 API）。
+  readSessionTail,
+  buildTailDerived,
+  TAIL_WINDOW_MIN_BYTES,
+  TAIL_WINDOW_BYTES,
+  TAIL_WINDOW_MAX_BYTES,
+  TAIL_WINDOW_MIN_MESSAGES,
   fence,
   diskAppend,
   loadDerived,
@@ -1791,6 +1935,10 @@ async function opsCommit(targetCtx, mode, sessionId, seq) {
 async function commitUnderLock(targetCtx, mode, sessionId, seq) {
   if (isRunning(targetCtx, sessionId)) throw new OpsError('session is running; stop it first', 409)
   const { logPath } = pickSessionDir(sessionId)
+  // 0.52.0：写路径只在「必须自己读盘」时拒绝超大会话。live 会话的事件本体在宿主
+  // 内存里（宿主已付过读盘成本），规划不需要插件读整份日志 → 允许写入；只有磁盘
+  // 路径才需要全量语料（尾窗算不出窗口外的 replace，会写出语义错误的 marker）。
+  const logSize = (await statFile(logPath)).size
   // 0.8.2：空闲会话（实测 340/364）没有打开的 turn/step → 用自足的**合成 turn**
   // 承载 notice，而不是拒绝。引擎 append-only 插不进已有 step，但合成一整个 turn 合法
   //（已对官方校验闸实测：append 型 / 单节点 replace / 多节点 replace 全 PASS，遮蔽受保护头正确拒绝）。
@@ -1801,6 +1949,9 @@ async function commitUnderLock(targetCtx, mode, sessionId, seq) {
   // 拼进 OpsError（成功路径零字符串开销、也不改变任何控制流）。
   const diag = {}
   const acq = await acquireSession(targetCtx, sessionId, diag)
+  if (logSize > __maxLogBytes && (acq === null || acq.session === undefined)) {
+    throw tooLargeLogError(logSize)
+  }
   let win = null
   if (acq !== null && acq.session !== undefined) {
     try {
@@ -1932,6 +2083,9 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
 async function restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
   if (isRunning(targetCtx, sessionId)) throw new OpsError('session is running; stop it first', 409)
   const { logPath } = pickSessionDir(sessionId)
+  // 0.52.0：与 opsCommit 同一条写闸 —— 只有「必须自己读盘」时才拒绝超大会话
+  // （live 会话事件本体在宿主内存，规划不需要插件读整份日志）。
+  const logSize = (await statFile(logPath)).size
   // ⚠️ 这里曾尝试用 `session.lock` 存在性判定「宿主仍持有写租约」，已撤回：
   // 宿主崩溃后锁文件会残留（文件在、flock 已释放），只查存在性会把磁盘写永久 409。
   // 0.33.1：磁盘写走进程内 per-logPath 串行队列（withWriteLock），并在锁内重读；
@@ -1962,6 +2116,9 @@ async function restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, disca
     // 注意与「upTo 早于候选」区分：那种情况 progress.restoredSeqs 为空，写一条
     // `restoredSourceSeqs: []` 的 notice 是**有意**的（否则进度判 legacy → 永久 409，
     // 见 test/empty-replay-recovery.test.js）。这里只挡「已经恢复过、再要同一段」。
+    // 0.52.0：那种「upTo 早于候选」的 notice 文案已按事实改写（不再说「就此停用」，
+    // 而是「本次上限之前没有可重放内容；标记仍待恢复，剩余 N 轮」），见
+    // ops-core.restoreNoticeInfo / test/restore-empty-notice-contract.test.js。
     if (
       !discard &&
       restorePlan.replayable.length === 0 &&
@@ -2001,6 +2158,9 @@ async function restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, disca
   let win = null
   let plan = null
   const acq = await acquireSession(targetCtx, sessionId, diag)
+  if (logSize > __maxLogBytes && (acq === null || acq.session === undefined)) {
+    throw tooLargeLogError(logSize)
+  }
   if (acq !== null && acq.session !== undefined) {
     // 0.10.8 孤儿护栏（与 opsCommit 同型）：planRestore/进度校验本就在 preamble
     // 之前完成；applyRestore 里的引擎 append 若抛（如 replay 坐标错开），
@@ -2142,7 +2302,9 @@ export function createMessageOpsTool({ defineTool, ops, ctx, authorizeTarget = a
         // list/restore 必抛 TypeError（测试桩曾是同步的故漏检）。
         switch (action) {
           case 'list':
-            result = await ops.list(ctx, sessionId)
+            // 0.52.0：agent 的 list 是**只读**能力，超大会话用尾窗摘要而不是 413 ——
+            // 模型至少能看到最近的消息；写动作仍然硬拒（见 opsCommit/opsRestore）。
+            result = await ops.list(ctx, sessionId, { tailWindow: true })
             break
           case 'revert':
             result = await ops.revert(ctx, sessionId, args.seq)
@@ -2201,6 +2363,14 @@ function renderResult(action, r) {
   switch (action) {
     case 'list': {
       const lines = [`session ${r.session.id}`, `running: ${r.running}; total: ${r.total}; visible: ${r.visibleCount}`]
+      // 0.52.0：read-only tail window —— 模型必须知道这不是完整会话。
+      if (r.partial === true) {
+        lines.push(
+          r.partialReason === 'log-too-large'
+            ? `READ-ONLY tail window: the session log is too large (${r.partialWindowBytes} bytes read, from seq ${r.partialFromSeq ?? '?'}); only the newest ${r.messages.length} messages are listed. Revert/delete/restore are refused on this session.`
+            : 'PARTIAL view: only part of the session is listed.',
+        )
+      }
       for (const m of r.messages) {
         lines.push(`seq ${m.seq} [${m.visible ? 'visible' : 'shadowed'}] ${m.role}: ${m.snippet}`)
       }
@@ -2236,7 +2406,7 @@ function registerToolTolerantly(ctx, loadDefineTool) {
     loader()
       .then(defineTool => {
         const ops = {
-          list: (c, id) => opsList(c, id),
+          list: (c, id, opts) => opsList(c, id, opts),
           revert: (c, id, seq) => opsCommit(c, 'revert', id, seq),
           delete: (c, id, seq) => opsCommit(c, 'delete', id, seq),
           restore: (c, id, seq, upToSeq) => opsRestore(c, id, seq, upToSeq),
@@ -2362,6 +2532,9 @@ export function apply(ctx, config) {
                   // `view=COMPACT` 会静默退回全量视图 —— 客户端拿到的载荷差异巨大，
                   // 排查时极易误判）。未知值仍按全量处理。
                   compact: String(url.searchParams.get('view') || '').trim().toLowerCase() === 'compact',
+                  // 0.52.0：GET /messages 是唯一允许在超大会话上降级为只读尾窗的
+                  // 接口（磁盘路径 413 的替代）；其他读接口与写接口保持 413。
+                  tailWindow: true,
                 }),
               )
             } catch (err) {

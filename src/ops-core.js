@@ -575,6 +575,12 @@ export function applySurfaceReplace(session, startSeq, endSeq, sourceEventSeqs, 
  * @param {Array} events 磁盘全量事件（readSessionFile 的返回）
  * @param {number} restoreSeq 一次 revert/delete 落定的 system/message 事件的
  *   seq（其 surfaceOp 为 replace、sourceEventSeqs 记录了被遮蔽节点）
+ * @param {number} [upToSeq] 按轮步进上限（含）；缺省 = 整段
+ * @param {number[]} [excludeSeqs] 先前轮次已重放的源 seq（不得重复重放）
+ * @returns {{restoreSeq:number,startSeq:number,endSeq:number,upToSeq:number,
+ *   replayable:Array,skipped:number,pendingTurnsAfterCap:number}}
+ *   `pendingTurnsAfterCap` 是 upToSeq 之后仍未重放的轮数：文案用它区分
+ *   「整段无可重放（标记停用）」与「本次上限之前没有、后面还有待恢复」。
  */
 export function planRestore(events, restoreSeq, upToSeq, excludeSeqs) {
   if (!Array.isArray(events)) throw new OpsError('restore: events must be an array', 500)
@@ -623,22 +629,32 @@ export function planRestore(events, restoreSeq, upToSeq, excludeSeqs) {
   // 猜 min..max 会重放用户根本没回滚过的消息，故此时一律不出候选（与
   // `computeShadowed` 对无凭据反向 marker 的历史约定一致：视为未遮蔽任何东西）。
   const numericOnly = shadowed == null && startSeq <= endSeq
-  const numericCap = Number.isSafeInteger(upToSeq) ? Math.min(upToSeq, Math.max(startSeq, endSeq)) : Math.max(startSeq, endSeq)
-  const fallbackSpan = numericOnly ? { lo: Math.min(startSeq, endSeq), hi: numericCap } : null
+  const top = Math.max(startSeq, endSeq)
+  const numericLo = Math.min(startSeq, endSeq)
   // shadowed == null 且反向区间 → 空集（不猜）。numericOnly 时此集不参与判定。
   const shadowedSet = shadowed == null ? new Set() : new Set(shadowed.filter(q => Number.isSafeInteger(q)))
   const stepCap = Number.isSafeInteger(upToSeq) ? upToSeq : null
   const excluded = Array.isArray(excludeSeqs) ? new Set(excludeSeqs.filter(q => Number.isSafeInteger(q))) : null
   const replayable = []
+  // 0.52.0：upToSeq 之后**仍可重放**的候选（按轮步进尚未处理的部分）。只用于文案
+  // 区分「整段真的没有可重放内容（标记停用）」与「本次上限之前没有、后面还有
+  // 待恢复轮（标记仍活跃）」——旧实现两种情形共用同一句「就此停用」，与
+  // `restoreProgress.complete=false` 自相矛盾。
+  const replayableBeyondCap = []
   let skipped = 0
   for (const e of events) {
     if (!e || typeof e.seq !== 'number') continue
     if (numericOnly) {
-      if (e.seq < fallbackSpan.lo || e.seq > fallbackSpan.hi) continue
+      if (e.seq < numericLo || e.seq > top) continue
     } else {
       if (!shadowedSet.has(e.seq)) continue
+    }
+    if (stepCap !== null && e.seq > stepCap) {
       // 按轮步进：落在 upToSeq 之后的候选仍保持遮蔽（不计 skipped，它们不是"跳过"）
-      if (stepCap !== null && e.seq > stepCap) continue
+      if (isReplayableMessage(e) && !(excluded && excluded.has(e.seq)) && messageTextFull(e).trim()) {
+        replayableBeyondCap.push(e)
+      }
+      continue
     }
     if (isReplayableMessage(e)) {
       if (excluded && excluded.has(e.seq)) continue
@@ -675,9 +691,22 @@ export function planRestore(events, restoreSeq, upToSeq, excludeSeqs) {
   // dock 会为这类标记常驻显示恢复按钮，409 死按钮 = 永远清不掉（实测 8 连 409）。
   // 改为返回空计划：ops-write 的脚本仍会追加说明 notice（含 restoresSeq）→ 标记停用、
   // dock 计数递减；语义如实：0 条重放 + 文案说明区间无 user/assistant 内容。
-  const top = Math.max(startSeq, endSeq)
   const effectiveUpTo = stepCap === null ? top : Math.min(stepCap, top)
-  return { restoreSeq, startSeq, endSeq, upToSeq: effectiveUpTo, replayable, skipped }
+  // 「剩余几轮」与进度面板同粒度：真实用户输入开一轮，其后到下一个 user 前的
+  // assistant 回复并入同轮（`groupPendingTurns` 单点口径）。
+  const pendingTurnsAfterCap = groupPendingTurns(
+    replayableBeyondCap.map(e => e.seq),
+    new Map(replayableBeyondCap.map(e => [e.seq, e])),
+  ).length
+  return {
+    restoreSeq,
+    startSeq,
+    endSeq,
+    upToSeq: effectiveUpTo,
+    replayable,
+    skipped,
+    pendingTurnsAfterCap,
+  }
 }
 
 /**
@@ -692,15 +721,52 @@ export function restoreDiscardText(plan) {
   )
 }
 
-/** 恢复说明文案（live append 与磁盘路径共用；空可重放 = 停用语义）。 */
-export function restoreNoticeText(plan) {
-  return plan.replayable.length === 0
-    ? `[消息恢复] seq ${plan.startSeq}..${plan.endSeq} 区间无可重放的 user/assistant 消息（` +
-        `内容为 tool/system 事件或空文本）——该回撤标记就此停用，区间保持遮蔽`
-    : `[消息恢复] 重放 seq ${plan.startSeq}..${plan.upToSeq != null ? plan.upToSeq : plan.endSeq} 的 ${plan.replayable.length} 条消息` +
+/**
+ * 恢复说明文案 + 本次通知是否停用标记（live append 与磁盘路径共用）。
+ *
+ * 0.52.0：空可重放分两种语义，旧实现共用一句「该回撤标记就此停用」——
+ * 其中第二种与 `restoreProgress.complete=false` 直接矛盾（用户读文案以为已丢弃，
+ * 贴条却仍显示待恢复轮）：
+ *  (a) 整段真的没有可重放内容（marker 只遮蔽 tool/system/注入行/空文本）：
+ *      本次通知就是停用通知，标记不再活跃 → `stopped: true`；
+ *  (b) 本次 `upToSeq` 之前没有可重放内容、但上限之后仍有待恢复轮：
+ *      标记**仍活跃**，本次只是记账 → 文案不得出现「停用/丢弃」，`stopped` 缺省。
+ *
+ * @param {object} plan planRestore 的返回值（也接受只有 replayable/upToSeq 的旧调用形态）
+ * @returns {{text:string, stopped:boolean}} 说明正文与被停用标记
+ */
+export function restoreNoticeInfo(plan) {
+  const replayable = Array.isArray(plan.replayable) ? plan.replayable : []
+  const pendingTurns = Number.isSafeInteger(plan.pendingTurnsAfterCap) ? plan.pendingTurnsAfterCap : 0
+  if (replayable.length > 0) {
+    return {
+      text:
+        `[消息恢复] 重放 seq ${plan.startSeq}..${plan.upToSeq != null ? plan.upToSeq : plan.endSeq} 的 ${replayable.length} 条消息` +
         (plan.upToSeq != null && plan.upToSeq < plan.endSeq ? `（按轮步进：seq ${plan.upToSeq + 1}..${plan.endSeq} 仍遮蔽）` : '') +
         (plan.skipped > 0 ? `（另有 ${plan.skipped} 条不可重放事件已跳过）` : '') +
-        `；原区间仍处于遮蔽状态，恢复为重放而非解除遮蔽`
+        `；原区间仍处于遮蔽状态，恢复为重放而非解除遮蔽`,
+      stopped: false,
+    }
+  }
+  if (pendingTurns > 0 && Number.isSafeInteger(plan.upToSeq)) {
+    return {
+      text:
+        `[消息恢复] 本次上限（seq ≤ ${plan.upToSeq}）之前没有可重放内容；` +
+        `回撤标记仍待恢复，剩余 ${pendingTurns} 轮（用更大的 upToSeq 继续，或不带 upToSeq 一次恢复全部）`,
+      stopped: false,
+    }
+  }
+  return {
+    text:
+      `[消息恢复] seq ${plan.startSeq}..${plan.endSeq} 区间无可重放的 user/assistant 消息（` +
+      `内容为 tool/system 事件或空文本）——该回撤标记就此停用，区间保持遮蔽`,
+    stopped: true,
+  }
+}
+
+/** 恢复说明文案（仅文本；`restoreNoticeInfo` 的向后兼容包装）。 */
+export function restoreNoticeText(plan) {
+  return restoreNoticeInfo(plan).text
 }
 
 /**
@@ -1319,8 +1385,12 @@ export function buildMarkerEvent({ seq, time, turnStep, text, startSeq, endSeq, 
  * 源 seq」来算 pending/complete；旧实现只写 `restoresSeq`，于是每次恢复都被判
  * `legacy`（`complete:true` 但 `restoredSeqs` 恒空）→ 进度不可见，且下一轮
  * `excludeSeqs` 为空 → 同一区间被**反复重放**（实测 008f3759 两轮各 209 条）。
+ *
+ * 0.52.0：`stopped:true` 只出现在「整段无可重放内容、本次通知停用标记」的通知上
+ *（`restoreNoticeInfo().stopped`）。它是附加字段，旧读端忽略；用来把 (a) 停用与
+ * (b) 仍有待恢复轮的空重放区分开 —— 后者绝不能带 stopped。
  */
-export function buildRestoreNoticeEvent({ seq, time, turnStep, text, restoreSeq, discard, restoredSourceSeqs, version = 4 }) {
+export function buildRestoreNoticeEvent({ seq, time, turnStep, text, restoreSeq, discard, restoredSourceSeqs, stopped = false, version = 4 }) {
   const restored = Array.isArray(restoredSourceSeqs) ? [...new Set(restoredSourceSeqs.filter(q => Number.isSafeInteger(q)))] : []
   return {
     type: 'system/message',
@@ -1339,6 +1409,8 @@ export function buildRestoreNoticeEvent({ seq, time, turnStep, text, restoreSeq,
       // 判成 legacy（complete=true）→ 一次空重放通知会让 marker 永久 409。
       ...(discard ? {} : { restoredSourceSeqs: restored }),
       ...(discard ? { discarded: true } : {}),
+      // v3 的精确键校验会拒绝额外 data 字段（v3 写入本就整体拒绝），只给 v4 加。
+      ...(stopped === true && version === 4 ? { stopped: true } : {}),
     },
     surfaceOp: 'append',
   }

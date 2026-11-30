@@ -281,6 +281,14 @@
               // 故另记一个「已落地序号」，失败不回滚它。
               if (reqSeq <= landedSeqRef.current) return
               landedSeqRef.current = reqSeq
+              // 0.52.0：尾窗只读（会话日志过大）时贴条没有意义 —— 恢复会被服务端 413
+              // 拒绝，残留的「恢复」按钮就是死操作。直接收起贴条。
+              if (data.partial === true) {
+                setMarkers([])
+                setShadowCount(0)
+                setOpen(false)
+                return
+              }
               const msgs = data.messages || []
               syncSyntheticTurnStyle(msgs, sessionId)
               const act = activeMarkers(msgs)

@@ -16,7 +16,7 @@
  */
 
 import {
-  restoreNoticeText,
+  restoreNoticeInfo,
   restoreDiscardText,
   noticeWindowPreamble,
   noticeWindowPostamble,
@@ -70,7 +70,10 @@ export function buildCommitScript({ mode, seq, win, plan }) {
  * @returns {{kind:'restore', win:object, plan:object, text:string, steps:Array, finalStep:number}} 脚本
  */
 export function buildRestoreScript({ win, plan }) {
-  const text = plan.discard ? restoreDiscardText(plan) : restoreNoticeText(plan)
+  // 0.52.0：空重放的文案/停用标记由 `restoreNoticeInfo` 单点给出 ——
+  // (a) 整段无可重放 → 停用语义 + `stopped:true`；(b) 上限之前无可重放但仍有
+  // 待恢复轮 → 文案明说「仍待恢复」，绝不带 stopped（旧实现两者共用停用文案）。
+  const notice = plan.discard ? { text: restoreDiscardText(plan), stopped: false } : restoreNoticeInfo(plan)
   // 0.40.0（srv-audit D3）：记账 notice 必须**最后**写 —— 旧实现把它放在最前面并
   // 按计划记账（`restoredSourceSeqs = 全部计划`），若中途重放失败，日志会谎称
   // 全部恢复完（restoreProgress.complete=true），剩余消息永久 409 且区间仍遮蔽。
@@ -91,13 +94,14 @@ export function buildRestoreScript({ win, plan }) {
   }
   steps.push({
     form: 'notice',
-    text,
+    text: notice.text,
     restoreSeq: plan.restoreSeq,
     discard: plan.discard === true,
     restoredSourceSeqs: plan.discard ? [] : plan.replayable.map(i => i.seq),
+    stopped: notice.stopped === true,
     turnStep: { turn: plan.turnStep.turn, step },
   })
-  return { kind: 'restore', win, plan, text, steps, finalStep: step }
+  return { kind: 'restore', win, plan, text: notice.text, steps, finalStep: step }
 }
 
 /**
@@ -146,6 +150,7 @@ export function materializeDisk(script, { startSeq, baseTime, version = 4 }) {
             restoreSeq: step.restoreSeq,
             discard: step.discard,
             restoredSourceSeqs: step.restoredSourceSeqs,
+            stopped: step.stopped === true,
           }),
         )
         break
@@ -247,6 +252,7 @@ export function applyScriptLive(session, script, state = {}) {
             restoreSeq: step.restoreSeq,
             discard: step.discard,
             restoredSourceSeqs: step.restoredSourceSeqs,
+            stopped: step.stopped === true,
           })
           emit(built.type, built.data, { surfaceOp: built.surfaceOp })
           break

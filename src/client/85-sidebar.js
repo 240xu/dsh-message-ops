@@ -290,11 +290,20 @@
      * ⚠️ 0.9.5 修正：先前把 `lastRevertable()`（用户**消息** seq）传给 /restore，
      * 但 `opsRestore` 走 `planRestore(events, restoreSeq)` —— 它要的是 **marker seq**
      * （dock 传的 row.seq 就来自 activeMarkers）。传消息 seq 会找不到 marker 空转。
+     *
+     * 在途闸（0.51.1）：连按两次 /redo 会发两个 POST —— 第一个已把 marker 恢复，
+     * 第二个必然撞上服务端「marker already restored / superseded」的 409，用户白
+     * 吃一条错误 toast。用模块级布尔（斜杠管线直接调用，没有组件实例），`finally`
+     * 复位；在途期间再次触发直接忽略。GET /messages 也在这段窗口内，故首次调用
+     * 一进来就置位，失败/无 marker 的早退同样经 `finally` 释放。
      */
+    var __redoBusy = false
     var runRedo = () => {
+      if (__redoBusy) return false
       const rawSid = __currentSessionId
       const sid = bareSessionId(rawSid)
       if (!sid) return false
+      __redoBusy = true
       fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sid))
         .then(d => {
           if (!d || !d.ok) throw new Error((d && d.error) || 'messages unavailable')
@@ -317,6 +326,9 @@
           })
         })
         .catch(reason => notifyDone(errText(reason, __t('errorPrefix')), 'error'))
+        .finally(() => {
+          __redoBusy = false
+        })
       return true
     }
 

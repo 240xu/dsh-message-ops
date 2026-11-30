@@ -80,7 +80,7 @@ test('丢弃：二次确认 → POST discard:true（不带 upToSeq）→ 贴条�
     h.click(parts(h).link)
     await h.settle()
     assert.ok(parts(h).yes, '必须二次确认才允许丢弃')
-    assert.match(h.text(), /确认永久丢弃这段被回撤的对话（共 9 条）/, '确认文案必须说明条数')
+    assert.match(h.text(), /所有回撤记录（共 9 条已回撤消息）/, '确认文案必须说明「所有」与条数')
 
     h.click(parts(h).yes)
     await h.settle()
