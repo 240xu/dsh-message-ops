@@ -688,7 +688,11 @@
               if (epoch !== refreshEpoch) return
               // 会话已切走就别把旧会话的 idx 刷到新会话的 DOM 上
               if (bareSessionId(__currentSessionId) !== bareSessionId(id)) return
-              invalidateMessagesMemo() // 兜底档必须是真网络，不许吃缓存
+              // 0.50.0：兜底档只要求「数据必须是写后真值」，不要求「必须打网络」。
+              // 写后 emitChanged 已经作废过 memo，dock/视口随后拉到的那发缓存
+              // （`at >= __lastWriteAt`）本身就是写后数据 —— 复用它可以把一次回滚
+              // 的重复 GET 从 2 发降到 1 发；只有缓存早于本次写盘（或没有缓存）才真打网络。
+              if (!memoIsPostWrite()) invalidateMessagesMemo()
               if (rowsCache) rowsCache.at = 0
               fetchRows(id)
                 .then(cache => {

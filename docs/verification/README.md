@@ -35,6 +35,8 @@
 | 2026-11-30 | 0.48.3 | 真机复验焦点：0.48.2 只修选择器没接调用点（焦点仍掉 BODY），0.48.3 补调用点后 6 个采样点全命中 composer | [2026-11-30-0.48.3-focus-after-revert.md](2026-11-30-0.48.3-focus-after-revert.md) |
 | 2026-11-30 | 0.49.2 | **HMR 真机验证**（不用 dev:web）：改写已装 bundle 触发宿主 stat-poll rebuild；0.48.1 变异后 unmatched=9 / 按钮全禁用，0.49.2 正常 | [2026-11-30-0.49.2-hmr-realmachine.md](2026-11-30-0.49.2-hmr-realmachine.md) |
 | 2026-11-30 | 0.49.2 | 旧宿主 0.2.2-rc.5 真机 GUI：按钮在宿主动作行、0 自建行、回滚后焦点进 composer | [2026-11-30-0.49.2-old-host-0222.md](2026-11-30-0.49.2-old-host-0222.md) |
+| 2026-11-30 | 0.50.0 | **steering 插话块真机**：本地 mock 模型跑真实一轮 + 流中插话，宿主渲染 `flow-kind="steering"`，插件按钮/回滚全绿 | [2026-11-30-0.50.0-steering-realmachine.md](2026-11-30-0.50.0-steering-realmachine.md) |
+| 2026-11-30 | 0.50.0 | 写后读合并精度：一次回滚的 `/messages` GET **2 → 1**（真机 A/B，同一夹具同一路径） | [2026-11-30-0.50.0-read-merge.md](2026-11-30-0.50.0-read-merge.md) |
 
 ## 审计项状态（服务端审计 E1–E20 + 性能）
 

@@ -78,6 +78,11 @@
       'panel.selectHint': '选择一条消息，查看全文和操作。',
       'panel.detailLoading': '正在读取全文…',
       'panel.shadowed': '已回滚',
+      // 0.50.0：恢复重放出的副本（source.replayedFrom）≠ 真人这次说的话。
+      // 面板行用徽标 + title/aria 说明，详情区用整句给出原件 seq。
+      'panel.replayed': '副本',
+      'panel.replayedFrom': '恢复重放出的副本，原件在 seq #{seq}',
+      'panel.replayedUnknown': '恢复重放出的副本（原件 seq 未知）',
       'panel.running': '会话正在运行：回滚、删除、分支需先停止。',
       'panel.revert': '回滚到此条',
       'panel.revertHint': '包含此条及其后的可见消息',
@@ -211,6 +216,9 @@
       'panel.selectHint': 'Pick a message to see its full text and actions.',
       'panel.detailLoading': 'Loading full text…',
       'panel.shadowed': 'reverted',
+      'panel.replayed': 'replay',
+      'panel.replayedFrom': 'Copy replayed by restore; the original is at seq #{seq}',
+      'panel.replayedUnknown': 'Copy replayed by restore (original seq unknown)',
       'panel.running': 'Session is running: stop it before revert, delete, or branch.',
       'panel.revert': 'Revert to here',
       'panel.revertHint': 'Includes this message and all visible messages after it',

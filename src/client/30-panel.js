@@ -14,6 +14,32 @@
       return 'close'
     }
 
+    /**
+     * 「这行是恢复重放出的副本」的说明文案：行 title / aria-label / 详情区共用一句。
+     * 旧日志的副本可能没有来源 seq（服务端显式落 null），此时说「未知」，不伪造 #null。
+     * @param {(key: string, vars?: object) => string} t 字典函数
+     * @param {number|null|undefined} from 原件 seq（服务端 `replayedFrom`）
+     * @returns {string} 本地化说明
+     */
+    function replayCopyText(t, from) {
+      return Number.isSafeInteger(from) ? t('panel.replayedFrom', { seq: String(from) }) : t('panel.replayedUnknown')
+    }
+
+    // 副本徽标是行内 span：字号/颜色/边框全部沿用面板既有 --dsw-* 令牌与 10px 刻度，
+    // 不声明高度、不用绝对定位 —— 虚拟行高（PANEL_ROW_H=46px）必须保持不变。
+    const REPLAY_BADGE_STYLE = {
+      display: 'inline-block',
+      flex: 'none',
+      marginRight: 6,
+      padding: '0 4px',
+      border: '1px solid var(--dsw-alias-border-l2,#d8d8d8)',
+      fontSize: 10,
+      lineHeight: 1,
+      color: 'var(--dsw-alias-label-secondary,#6b6b70)',
+      whiteSpace: 'nowrap',
+      verticalAlign: 'middle',
+    }
+
     function OpsPanel(props) {
       const t = (props && props.t) || __t
       useLocaleRevision()
@@ -450,7 +476,21 @@
         }
       }, [open, confirmDelete, confirmAction])
 
-      const baseRows = query.trim() ? hits || [] : messages
+      // 0.50.0：`/search` 的投影不含 replayed/replayedFrom —— 用已加载的 compact 行
+      // 按 seq 补齐，否则同一个副本在列表里带徽标、在搜索结果里又和真人发言一样。
+      const replayBySeq = useMemo(() => {
+        const map = new Map()
+        for (const m of messages) {
+          if (m && m.replayed === true) map.set(m.seq, Number.isSafeInteger(m.replayedFrom) ? m.replayedFrom : null)
+        }
+        return map
+      }, [messages])
+      const baseRows = useMemo(() => {
+        if (!query.trim()) return messages
+        const list = hits || []
+        if (replayBySeq.size === 0) return list
+        return list.map(h => (h && replayBySeq.has(h.seq) ? { ...h, replayed: true, replayedFrom: replayBySeq.get(h.seq) } : h))
+      }, [query, hits, replayBySeq])
       // 0.33.4（perf-audit #2）：派生值进 useMemo。旧实现每次滚动 setScrollTop
       // 都触发一次渲染 → 全量 filter+sort（实测 50k 行 10–19ms/帧，超 16.7ms 预算）。
       const rows = useMemo(
@@ -1100,13 +1140,25 @@
                                   'aria-posinset': start + i + 1,
                                   tabIndex: -1,
                                   className:
-                                    'mopsRow' + (pickedLive && pickedLive.seq === m.seq ? ' on' : '') + (m.shadowed ? ' shadowed' : ''),
+                                    'mopsRow' +
+                                    (pickedLive && pickedLive.seq === m.seq ? ' on' : '') +
+                                    (m.shadowed ? ' shadowed' : '') +
+                                    (m.replayed === true ? ' replay' : ''),
                                   style: { top: (start + i) * PANEL_ROW_H, height: PANEL_ROW_H },
                                   onClick: () => {
                                     pick(m)
                                     if (listRef.current) listRef.current.focus()
                                   },
-                                  title: '#' + m.seq + ' ' + (m.role || '') + ' · ' + (m.snippet || ''),
+                                  // 0.50.0：副本必须在鼠标/读屏两条通道上都能认出来 ——
+                                  // 可见徽标之外，title 与 aria-label 也带「原件在 seq N」。
+                                  title:
+                                    '#' +
+                                    m.seq +
+                                    ' ' +
+                                    (m.role || '') +
+                                    ' · ' +
+                                    (m.snippet || '') +
+                                    (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : ''),
                                   'aria-label':
                                     '#' +
                                     m.seq +
@@ -1115,11 +1167,30 @@
                                     (m.shadowed ? ' ' + t('panel.shadowed') : '') +
                                     ' · ' +
                                     (m.snippet || '') +
+                                    (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : '') +
                                     (m.time ? ' · ' + fmtClock(m.time) : ''),
                                 },
                                 React.createElement('span', { className: 'mopsSeq' }, '#' + m.seq),
                                 React.createElement('span', { className: 'mopsRole' }, roleCode(m.role)),
-                                React.createElement('span', { className: 'mopsSnippet' }, m.snippet || '—'),
+                                React.createElement(
+                                  'span',
+                                  { className: 'mopsSnippet' },
+                                  // 徽标内联在片段前：行高不变；不可聚焦（span、无 tabIndex），
+                                  // 装饰性 —— 读屏由行 aria-label 统一说明，避免重复播报。
+                                  m.replayed === true
+                                    ? React.createElement(
+                                        'span',
+                                        {
+                                          className: 'mopsReplayBadge',
+                                          'aria-hidden': 'true',
+                                          title: replayCopyText(t, m.replayedFrom),
+                                          style: REPLAY_BADGE_STYLE,
+                                        },
+                                        t('panel.replayed'),
+                                      )
+                                    : null,
+                                  m.snippet || '—',
+                                ),
                                 React.createElement('span', { className: 'mopsClock' }, fmtClock(m.time)),
                               ),
                             ),
@@ -1138,6 +1209,14 @@
                           React.createElement('span', null, '#' + pickedLive.seq),
                           React.createElement('span', null, pickedLive.role || ''),
                           pickedLive.shadowed ? React.createElement('span', null, t('panel.shadowed')) : null,
+                          // 0.50.0：详情区整句说明它是恢复重放出的副本，原件在哪个 seq。
+                          pickedLive.replayed === true
+                            ? React.createElement(
+                                'span',
+                                { className: 'mopsReplayInfo' },
+                                replayCopyText(t, pickedLive.replayedFrom),
+                              )
+                            : null,
                           pickedLive.time ? React.createElement('span', null, fmtClock(pickedLive.time)) : null,
                         ),
                         React.createElement(

@@ -1451,6 +1451,10 @@ function searchCorpusOf(derived) {
       role: m.role,
       marker: m.marker === true,
       shadowed: shadowed.has(m.seq),
+      // 0.50.0：搜索结果的投影必须带副本标记，否则同一副本在列表里有「副本」徽标、
+      // 在搜索结果里却和真人发言一样（面板/客户端无法区分）。
+      replayed: m.replayed === true,
+      replayedFrom: Number.isSafeInteger(m.replayedFrom) ? m.replayedFrom : null,
       text,
       lower,
     })
@@ -1466,11 +1470,35 @@ function searchCorpusOf(derived) {
   return corpus
 }
 
+/**
+ * 把小写文本里的偏移映射回原文偏移。
+ *
+ * `toLowerCase` 可能改变长度（'İ' → 两个码元 'i' + U+0307），旧实现直接拿
+ * `lower.indexOf(query)` 的下标去 slice **原文** —— 原文在小写化时膨胀过，
+ * 命中词就会被窗口整体甩到左边之外，片段里连 query 都不剩（实测 60 个 'İ'
+ * 在命中词之前时 /search 片段只剩「…」）。长度不变时走快路径。
+ * @param {string} text 原文
+ * @param {string} lower text.toLowerCase() 的结果
+ * @param {number} offset 小写文本里的偏移
+ * @returns {number} 原文里的偏移（落在膨胀字符中间时取该字符起点）
+ */
+function originalOffsetOfLower(text, lower, offset) {
+  if (lower.length === text.length) return Math.min(Math.max(offset, 0), text.length)
+  let consumed = 0
+  for (let index = 0; index < text.length; index += 1) {
+    if (consumed >= offset) return index
+    consumed += text[index].toLowerCase().length
+  }
+  return text.length
+}
+
 function searchSnippet(text, query, radius = 45) {
   const lower = text.toLowerCase()
-  const at = lower.indexOf(query)
+  const lowerAt = lower.indexOf(query)
+  const at = lowerAt < 0 ? -1 : originalOffsetOfLower(text, lower, lowerAt)
+  const endAt = lowerAt < 0 ? -1 : originalOffsetOfLower(text, lower, lowerAt + query.length)
   const start = at < 0 ? 0 : Math.max(0, at - radius)
-  const end = at < 0 ? Math.min(text.length, 160) : Math.min(text.length, at + query.length + radius)
+  const end = at < 0 ? Math.min(text.length, 160) : Math.min(text.length, Math.max(endAt, at + query.length) + radius)
   const raw = text.slice(start, end).replace(/\s+/g, ' ').trim()
   return (start > 0 ? '…' : '') + raw.slice(0, 158) + (end < text.length ? '…' : '')
 }
@@ -1502,6 +1530,8 @@ async function opsSearch(targetCtx, sessionId, query, opts = {}) {
       role: row.role,
       marker: row.marker,
       shadowed: row.shadowed,
+      replayed: row.replayed === true,
+      replayedFrom: row.replayedFrom ?? null,
       snippet: searchSnippet(row.text, needle),
     })
   }
@@ -1682,6 +1712,7 @@ async function runDiskWrite({ logPath, diag, plannedOf, scriptOf, resultOf }) {
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
 export const _internals = {
   errorStatusOf,
+  strictIntParam,
   deriveFromEvents,
   validateConfig,
   isConfiguredTrustedHost,
@@ -2267,7 +2298,10 @@ export function apply(ctx, config) {
                 res,
                 200,
                 await opsList(targetCtx, url.searchParams.get('sessionId') || '', {
-                  compact: url.searchParams.get('view') === 'compact',
+                  // 0.50.0：`view` 大小写不敏感（旧实现只认全小写 `compact`，
+                  // `view=COMPACT` 会静默退回全量视图 —— 客户端拿到的载荷差异巨大，
+                  // 排查时极易误判）。未知值仍按全量处理。
+                  compact: String(url.searchParams.get('view') || '').trim().toLowerCase() === 'compact',
                 }),
               )
             } catch (err) {

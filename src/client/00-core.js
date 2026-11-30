@@ -295,9 +295,28 @@
       __panelTextPending = { timer, discard: () => entry.discard() }
       return entry.promise
     }
+    /**
+     * 最近一次**写盘成功**的时刻（0.50.0 读合并精度）。
+     *
+     * 语义：`Date.now() >= __lastWriteAt` 的 `/messages` 响应一定是写后数据。
+     * 兜底刷新（`__refreshSurface` 的 300ms 尾随）据此判断能否复用写后刚拉过的那发
+     * payload —— 旧实现无条件 `invalidateMessagesMemo()`，把 dock 写完立刻拉到的
+     * 同一份数据作废，逼出一次**重复网络请求**（真机实测一次回滚 2 发 GET）。
+     */
+    var __lastWriteAt = 0
+    /** 写盘成功后调用（与 emitChanged 同点，不单独暴露给业务代码）。 */
+    var noteWriteCompleted = () => {
+      __lastWriteAt = Date.now()
+    }
+    /** 当前 memo 是否是**写后**拉到的（没有则调用方必须走真网络）。 */
+    const memoIsPostWrite = () => {
+      const m = __messagesMemo
+      return !!(m && m.settled && m.p && m.at >= __lastWriteAt && Date.now() - m.at < MSG_COALESCE_MS)
+    }
     const emitChanged = () => {
       // 数据变了：连同本地缓存一起作废（否则 8s TTL 会让 openSession 后的
       // scan 拿旧 payload 重算隐藏 = 「回滚了但界面没变」）。
+      noteWriteCompleted()
       clearPanelTextCache()
       invalidateMessagesMemo()
       if (__peekRowsCache) {

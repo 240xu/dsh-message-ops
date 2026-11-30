@@ -308,9 +308,28 @@ window.__ModuleLoader__.load({
       __panelTextPending = { timer, discard: () => entry.discard() }
       return entry.promise
     }
+    /**
+     * 最近一次**写盘成功**的时刻（0.50.0 读合并精度）。
+     *
+     * 语义：`Date.now() >= __lastWriteAt` 的 `/messages` 响应一定是写后数据。
+     * 兜底刷新（`__refreshSurface` 的 300ms 尾随）据此判断能否复用写后刚拉过的那发
+     * payload —— 旧实现无条件 `invalidateMessagesMemo()`，把 dock 写完立刻拉到的
+     * 同一份数据作废，逼出一次**重复网络请求**（真机实测一次回滚 2 发 GET）。
+     */
+    var __lastWriteAt = 0
+    /** 写盘成功后调用（与 emitChanged 同点，不单独暴露给业务代码）。 */
+    var noteWriteCompleted = () => {
+      __lastWriteAt = Date.now()
+    }
+    /** 当前 memo 是否是**写后**拉到的（没有则调用方必须走真网络）。 */
+    const memoIsPostWrite = () => {
+      const m = __messagesMemo
+      return !!(m && m.settled && m.p && m.at >= __lastWriteAt && Date.now() - m.at < MSG_COALESCE_MS)
+    }
     const emitChanged = () => {
       // 数据变了：连同本地缓存一起作废（否则 8s TTL 会让 openSession 后的
       // scan 拿旧 payload 重算隐藏 = 「回滚了但界面没变」）。
+      noteWriteCompleted()
       clearPanelTextCache()
       invalidateMessagesMemo()
       if (__peekRowsCache) {
@@ -437,6 +456,11 @@ window.__ModuleLoader__.load({
       'panel.selectHint': '选择一条消息，查看全文和操作。',
       'panel.detailLoading': '正在读取全文…',
       'panel.shadowed': '已回滚',
+      // 0.50.0：恢复重放出的副本（source.replayedFrom）≠ 真人这次说的话。
+      // 面板行用徽标 + title/aria 说明，详情区用整句给出原件 seq。
+      'panel.replayed': '副本',
+      'panel.replayedFrom': '恢复重放出的副本，原件在 seq #{seq}',
+      'panel.replayedUnknown': '恢复重放出的副本（原件 seq 未知）',
       'panel.running': '会话正在运行：回滚、删除、分支需先停止。',
       'panel.revert': '回滚到此条',
       'panel.revertHint': '包含此条及其后的可见消息',
@@ -570,6 +594,9 @@ window.__ModuleLoader__.load({
       'panel.selectHint': 'Pick a message to see its full text and actions.',
       'panel.detailLoading': 'Loading full text…',
       'panel.shadowed': 'reverted',
+      'panel.replayed': 'replay',
+      'panel.replayedFrom': 'Copy replayed by restore; the original is at seq #{seq}',
+      'panel.replayedUnknown': 'Copy replayed by restore (original seq unknown)',
       'panel.running': 'Session is running: stop it before revert, delete, or branch.',
       'panel.revert': 'Revert to here',
       'panel.revertHint': 'Includes this message and all visible messages after it',
@@ -946,6 +973,32 @@ window.__ModuleLoader__.load({
       if (s.confirmAction) return 'cancelAction'
       if (s.query && String(s.query).trim()) return 'clearQuery'
       return 'close'
+    }
+
+    /**
+     * 「这行是恢复重放出的副本」的说明文案：行 title / aria-label / 详情区共用一句。
+     * 旧日志的副本可能没有来源 seq（服务端显式落 null），此时说「未知」，不伪造 #null。
+     * @param {(key: string, vars?: object) => string} t 字典函数
+     * @param {number|null|undefined} from 原件 seq（服务端 `replayedFrom`）
+     * @returns {string} 本地化说明
+     */
+    function replayCopyText(t, from) {
+      return Number.isSafeInteger(from) ? t('panel.replayedFrom', { seq: String(from) }) : t('panel.replayedUnknown')
+    }
+
+    // 副本徽标是行内 span：字号/颜色/边框全部沿用面板既有 --dsw-* 令牌与 10px 刻度，
+    // 不声明高度、不用绝对定位 —— 虚拟行高（PANEL_ROW_H=46px）必须保持不变。
+    const REPLAY_BADGE_STYLE = {
+      display: 'inline-block',
+      flex: 'none',
+      marginRight: 6,
+      padding: '0 4px',
+      border: '1px solid var(--dsw-alias-border-l2,#d8d8d8)',
+      fontSize: 10,
+      lineHeight: 1,
+      color: 'var(--dsw-alias-label-secondary,#6b6b70)',
+      whiteSpace: 'nowrap',
+      verticalAlign: 'middle',
     }
 
     function OpsPanel(props) {
@@ -1384,7 +1437,21 @@ window.__ModuleLoader__.load({
         }
       }, [open, confirmDelete, confirmAction])
 
-      const baseRows = query.trim() ? hits || [] : messages
+      // 0.50.0：`/search` 的投影不含 replayed/replayedFrom —— 用已加载的 compact 行
+      // 按 seq 补齐，否则同一个副本在列表里带徽标、在搜索结果里又和真人发言一样。
+      const replayBySeq = useMemo(() => {
+        const map = new Map()
+        for (const m of messages) {
+          if (m && m.replayed === true) map.set(m.seq, Number.isSafeInteger(m.replayedFrom) ? m.replayedFrom : null)
+        }
+        return map
+      }, [messages])
+      const baseRows = useMemo(() => {
+        if (!query.trim()) return messages
+        const list = hits || []
+        if (replayBySeq.size === 0) return list
+        return list.map(h => (h && replayBySeq.has(h.seq) ? { ...h, replayed: true, replayedFrom: replayBySeq.get(h.seq) } : h))
+      }, [query, hits, replayBySeq])
       // 0.33.4（perf-audit #2）：派生值进 useMemo。旧实现每次滚动 setScrollTop
       // 都触发一次渲染 → 全量 filter+sort（实测 50k 行 10–19ms/帧，超 16.7ms 预算）。
       const rows = useMemo(
@@ -2034,13 +2101,25 @@ window.__ModuleLoader__.load({
                                   'aria-posinset': start + i + 1,
                                   tabIndex: -1,
                                   className:
-                                    'mopsRow' + (pickedLive && pickedLive.seq === m.seq ? ' on' : '') + (m.shadowed ? ' shadowed' : ''),
+                                    'mopsRow' +
+                                    (pickedLive && pickedLive.seq === m.seq ? ' on' : '') +
+                                    (m.shadowed ? ' shadowed' : '') +
+                                    (m.replayed === true ? ' replay' : ''),
                                   style: { top: (start + i) * PANEL_ROW_H, height: PANEL_ROW_H },
                                   onClick: () => {
                                     pick(m)
                                     if (listRef.current) listRef.current.focus()
                                   },
-                                  title: '#' + m.seq + ' ' + (m.role || '') + ' · ' + (m.snippet || ''),
+                                  // 0.50.0：副本必须在鼠标/读屏两条通道上都能认出来 ——
+                                  // 可见徽标之外，title 与 aria-label 也带「原件在 seq N」。
+                                  title:
+                                    '#' +
+                                    m.seq +
+                                    ' ' +
+                                    (m.role || '') +
+                                    ' · ' +
+                                    (m.snippet || '') +
+                                    (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : ''),
                                   'aria-label':
                                     '#' +
                                     m.seq +
@@ -2049,11 +2128,30 @@ window.__ModuleLoader__.load({
                                     (m.shadowed ? ' ' + t('panel.shadowed') : '') +
                                     ' · ' +
                                     (m.snippet || '') +
+                                    (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : '') +
                                     (m.time ? ' · ' + fmtClock(m.time) : ''),
                                 },
                                 React.createElement('span', { className: 'mopsSeq' }, '#' + m.seq),
                                 React.createElement('span', { className: 'mopsRole' }, roleCode(m.role)),
-                                React.createElement('span', { className: 'mopsSnippet' }, m.snippet || '—'),
+                                React.createElement(
+                                  'span',
+                                  { className: 'mopsSnippet' },
+                                  // 徽标内联在片段前：行高不变；不可聚焦（span、无 tabIndex），
+                                  // 装饰性 —— 读屏由行 aria-label 统一说明，避免重复播报。
+                                  m.replayed === true
+                                    ? React.createElement(
+                                        'span',
+                                        {
+                                          className: 'mopsReplayBadge',
+                                          'aria-hidden': 'true',
+                                          title: replayCopyText(t, m.replayedFrom),
+                                          style: REPLAY_BADGE_STYLE,
+                                        },
+                                        t('panel.replayed'),
+                                      )
+                                    : null,
+                                  m.snippet || '—',
+                                ),
                                 React.createElement('span', { className: 'mopsClock' }, fmtClock(m.time)),
                               ),
                             ),
@@ -2072,6 +2170,14 @@ window.__ModuleLoader__.load({
                           React.createElement('span', null, '#' + pickedLive.seq),
                           React.createElement('span', null, pickedLive.role || ''),
                           pickedLive.shadowed ? React.createElement('span', null, t('panel.shadowed')) : null,
+                          // 0.50.0：详情区整句说明它是恢复重放出的副本，原件在哪个 seq。
+                          pickedLive.replayed === true
+                            ? React.createElement(
+                                'span',
+                                { className: 'mopsReplayInfo' },
+                                replayCopyText(t, pickedLive.replayedFrom),
+                              )
+                            : null,
                           pickedLive.time ? React.createElement('span', null, fmtClock(pickedLive.time)) : null,
                         ),
                         React.createElement(
@@ -4756,7 +4862,11 @@ window.__ModuleLoader__.load({
               if (epoch !== refreshEpoch) return
               // 会话已切走就别把旧会话的 idx 刷到新会话的 DOM 上
               if (bareSessionId(__currentSessionId) !== bareSessionId(id)) return
-              invalidateMessagesMemo() // 兜底档必须是真网络，不许吃缓存
+              // 0.50.0：兜底档只要求「数据必须是写后真值」，不要求「必须打网络」。
+              // 写后 emitChanged 已经作废过 memo，dock/视口随后拉到的那发缓存
+              // （`at >= __lastWriteAt`）本身就是写后数据 —— 复用它可以把一次回滚
+              // 的重复 GET 从 2 发降到 1 发；只有缓存早于本次写盘（或没有缓存）才真打网络。
+              if (!memoIsPostWrite()) invalidateMessagesMemo()
               if (rowsCache) rowsCache.at = 0
               fetchRows(id)
                 .then(cache => {

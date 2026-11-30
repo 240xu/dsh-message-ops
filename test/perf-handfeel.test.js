@@ -209,7 +209,10 @@ test('1b 形状：__refreshSurface 尾随防抖 = 300ms，且仍是「真网络 
   assert.ok(rs, '找不到 __refreshSurface')
   assert.match(rs, /refreshDeadline = now \+ 300/, '尾随窗口必须降到 300ms')
   assert.doesNotMatch(rs, /now \+ 1500/, '1500ms 落点必须消失')
-  assert.match(rs, /invalidateMessagesMemo\(\)/, '兜底必须强制走真网络（不吃合并缓存）')
+  // 0.50.0：兜底档的约束从「必须打网络」精确化为「必须是写后真值」——
+  // 写后刚拉到的那发缓存可以复用（省一次重复 GET），早于本次写盘的缓存必须作废。
+  assert.match(rs, /if \(!memoIsPostWrite\(\)\) invalidateMessagesMemo\(\)/, '兜底必须按「是否写后真值」决定是否作废缓存')
+  assert.doesNotMatch(rs, /invalidateMessagesMemo\(\) \/\/ 兜底档必须是真网络/, '旧的无条件作废写法必须消失')
   assert.match(rs, /applySurfaceVisibility\(document, cache\.idx\)/, '兜底必须重算隐藏（回滚后变灰的最终保障）')
   assert.match(rs, /if \(rowsCache\) rowsCache\.at = 0/, '调用当下就要作废行缓存')
 })
@@ -233,6 +236,7 @@ test('1c 真执行：__refreshSurface 连调 3 次只发 1 次请求（防抖合
     'bareSessionId',
     '__currentSessionId',
     'invalidateMessagesMemo',
+    'memoIsPostWrite',
     'fetchRows',
     'applySurfaceVisibility',
     'document',
@@ -243,6 +247,7 @@ test('1c 真执行：__refreshSurface 连调 3 次只发 1 次请求（防抖合
     id => String(id || '').replace(/^session-/, ''),
     'session-abc',
     () => {},
+    () => false,
     fetchRows,
     () => {
       applied += 1
@@ -532,4 +537,29 @@ test('4g 真执行：同一 seq 在途请求共享一个 promise（单飞，不�
   assert.equal(a, 'ONE')
   assert.equal(b, 'ONE')
   assert.equal(calls.length, 1, `在途请求必须共享，实际发了 ${calls.length} 次`)
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 1e · 读合并精度：写后缓存可复用，写前缓存必须作废
+// ═══════════════════════════════════════════════════════════════════════════
+test('1e 真执行：memoIsPostWrite 精确区分「写后真值」与「写前旧值」', () => {
+  const at = src.indexOf('var __lastWriteAt = 0')
+  const end = src.indexOf('const emitChanged = () => {', at)
+  assert.ok(at >= 0 && end > at, '找不到写后时刻标记块')
+  // 注意：块里自带 `var __lastWriteAt = 0`，不能把它当参数名注入（会被重新声明覆盖成 0），
+  // 改成注入别名再赋值给同名闭包变量。
+  const block = src.slice(at, end).replace('var __lastWriteAt = 0', '__lastWriteAt = __lw')
+  // eslint-disable-next-line no-new-func
+  const make = (memo, lastWriteAt, window) =>
+    new Function('__messagesMemo', '__lw', 'MSG_COALESCE_MS', `${block}; return memoIsPostWrite`)(memo, lastWriteAt, window)
+  const now = Date.now()
+  const memo = (atMs, settled = true) => ({ url: 'u', at: atMs, p: Promise.resolve({}), settled })
+  // 写盘先发生、随后拉到缓存 → 可复用（省一次重复 GET）
+  assert.equal(make(memo(now), now - 5, 1000)(), true, '写后拉到的缓存必须可复用')
+  // 缓存早于写盘 → 不可复用（必须真网络，否则界面停在旧状态）
+  assert.equal(make(memo(now - 500), now - 10, 1000)(), false, '写前缓存必须作废')
+  // 没有缓存 / 未结算 / 超出合并窗口 → 都必须真网络
+  assert.equal(make({ url: null, at: 0, p: null, settled: false }, 0, 1000)(), false, '无缓存必须打网络')
+  assert.equal(make(memo(now, false), now - 5, 1000)(), false, '在途未结算不算真值')
+  assert.equal(make(memo(now - 2000), now - 3000, 1000)(), false, '超出合并窗口的缓存必须重取')
 })

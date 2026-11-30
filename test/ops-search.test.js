@@ -226,3 +226,41 @@ test('compact 投影带 replayed / replayedFrom（面板识别恢复副本，0.4
   assert.equal(full.messages.find(m => m.seq === 2).replayed, false)
   assert.equal(compact.messages.find(m => m.seq === 2).replayedFrom, null)
 })
+
+test('搜索结果带 replayed / replayedFrom（副本在搜索里也能被识别，0.50.0）', async t => {
+  // 副本行在 /messages 早就有这两个字段；/search 的结果投影之前漏了 →
+  // 同一副本在列表里有徽标、在搜索结果里与真人发言无法区分。
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-search-replayed-'))
+  const prev = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  t.after(() => {
+    if (prev === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prev
+    fs.rmSync(home, { recursive: true, force: true })
+  })
+  const SID = 'session-5ea2c4ed-2222-4333-8444-555566667777'
+  const dir = path.join(home, 'sessions', '--tmp-sr--', SID)
+  fs.mkdirSync(dir, { recursive: true })
+  const ev = (seq, type, data, extra) => ({ type, seq, time: 1790000000000 + seq, data, ...(extra || {}) })
+  const events = [
+    ev(0, 'turn/start', { turn: 1 }),
+    ev(1, 'step/start', { turn: 1, step: 1 }),
+    ev(2, 'user/message', { id: 'u2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '关键词原件 alpha' }] }, { surfaceOp: 'append' }),
+    ev(3, 'step/end', { turn: 1, step: 1 }),
+    ev(4, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+    ev(5, 'user/message', { id: 'u2-copy', role: 'user', source: { kind: 'user', replayedFrom: 2 }, content: [{ type: 'text', text: '关键词副本 alpha' }] }, { surfaceOp: 'append' }),
+  ]
+  fs.writeFileSync(
+    path.join(dir, 'session.v4.jsonl.zstd'),
+    encodeSessionFile({ type: 'session', version: 4, id: SID, createdAt: 1, cwd: '/tmp/sr', delegationDepth: 0 }, events),
+  )
+  const ctx = { get: () => undefined }
+  const res = await _internals.opsSearch(ctx, SID, 'alpha', { limit: 10 })
+  const copy = res.results.find(r => r.seq === 5)
+  const orig = res.results.find(r => r.seq === 2)
+  assert.ok(copy && orig, '两条都要命中')
+  assert.equal(copy.replayed, true, '搜索结果必须标出副本')
+  assert.equal(copy.replayedFrom, 2)
+  assert.equal(orig.replayed, false)
+  assert.equal(orig.replayedFrom, null)
+})
