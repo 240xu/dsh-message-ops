@@ -648,6 +648,9 @@
             const msg = t(mode === 'revert' ? 'panel.revertDone' : 'panel.deleteDone')
             setDone(msg)
             setConfirmAction(null)
+            // 0.48.3：面板是**打开的浮层**（自有焦点陷阱 + 键盘导航），写成功后
+            // 焦点留在列表，不抢给 composer —— 否则 Tab/Esc 会跳出面板、
+            // 用户还在确认目标时被踢到输入框。行内按钮路径（无浮层）才回填焦点。
             setTimeout(() => {
               if (listRef.current) listRef.current.focus()
             }, 0)

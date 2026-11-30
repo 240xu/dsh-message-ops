@@ -867,8 +867,11 @@ test('7 focusComposer：从 data-composer-seat 找编辑器（旧选择器只在
   const flow = { querySelector: () => null }
   const fn = blockAt(src, 'function focusComposer()')
   assert.ok(fn, '找不到 focusComposer')
+  // 0.48.3：composer 查找拆成了 composerEditor()，抽取时两个都要带上。
+  const editorFn = blockAt(src, 'function composerEditor()')
+  assert.ok(editorFn, '找不到 composerEditor')
   // eslint-disable-next-line no-new-func
-  const impl = new Function('document', '__currentSessionId', fn + '\nreturn focusComposer')(document, 'session-x')
+  const impl = new Function('document', '__currentSessionId', editorFn + '\n' + fn + '\nreturn focusComposer')(document, 'session-x')
   impl()
   assert.equal(document.activeElement, editor, '焦点必须送回 composer（seat 在消息列之外）')
 })
@@ -964,4 +967,46 @@ test('10 写完成时已切会话：不得把界面拉回旧会话（afterWrite 
   releaseRevert()
   await flush(10)
   assert.deepEqual(opened, [], '写完成时已切走 → 不得 openSession 旧会话（否则把用户拉回去）')
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 13 · 回滚成功后焦点回到 composer（0.48.3：0.48.2 只修选择器、没接调用点）
+// ═══════════════════════════════════════════════════════════════════════════
+test('13 行内回滚成功后焦点送回 composer；用户在别处时不抢', async () => {
+  const env = freshEnv()
+  // 宿主 composer：`[data-composer-seat]` 里放一个 contenteditable
+  const seat = makeEl('div')
+  seat.setAttribute('data-composer-seat', '')
+  const editor = makeEl('div')
+  editor.setAttribute('contenteditable', 'true')
+  seat.appendChild(editor)
+  env.body.appendChild(seat)
+  env.document.activeElement = null // 页面无焦点归属（宿主重建视图后的常见状态）
+
+  const api = loadModule(env)
+  const { slots } = applyPlugin(api)
+  setSession(slots, SID_A)
+  const m = buildMessage(env, { kind: 'user', key: '13:input-messageA' })
+  env.window.dispatchEvent({ type: 'scroll' })
+  await flush()
+  const btn = m.block.querySelector('.mopsUserRevert')
+  assert.ok(btn, '必须有回滚按钮')
+
+  btn.dispatch('click')
+  await flush()
+  assert.ok(env.fetchCalls.some(c => String(c.url).includes('/api/message-ops/revert')), '必须发出 /revert')
+  assert.equal(env.document.activeElement, editor, '回滚成功后焦点必须送回 composer')
+
+  // 反例：用户已经把焦点放在别处（例如面板/菜单）→ 不得抢
+  env.document.activeElement = null
+  const other = makeEl('button')
+  env.body.appendChild(other)
+  other.focus()
+  const m2 = buildMessage(env, { kind: 'user', key: '13:input-messageB', text: '第二条' })
+  env.window.dispatchEvent({ type: 'scroll' })
+  await flush()
+  const btn2 = m2.block.querySelector('.mopsUserRevert')
+  btn2.dispatch('click')
+  await flush()
+  assert.equal(env.document.activeElement, other, '用户在别的元素上持有焦点时不许抢')
 })

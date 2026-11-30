@@ -168,8 +168,8 @@
       return errText(reason, prefix)
     }
 
-    /** 把焦点送回输入框：回撤/发送后那一行会被重建，焦点本来会掉到 body。 */
-    function focusComposer() {
+    /** 当前会话的 composer 编辑器（宿主 `[data-composer-seat]` 内）；找不到返回 null。 */
+    function composerEditor() {
       try {
         // 0.48.2：composer 在宿主 `[data-composer-seat]` 里（`[data-conversation-content]`
         // 的子节点），**不在** `[data-chat-flow]`（消息列）里 —— 旧实现只在消息列里
@@ -177,14 +177,75 @@
         // `[data-session-id]` 在当前宿主不存在（死分支，留作老宿主兜底）。
         const sid = typeof __currentSessionId === 'string' ? __currentSessionId : ''
         const seat = document.querySelector('[data-composer-seat]')
-        const ed =
+        return (
           (seat && seat.querySelector('[contenteditable="true"]')) ||
           (sid && document.querySelector('[data-session-id="' + sid.replace(/"/g, '') + '"] [contenteditable="true"]')) ||
-          (document.querySelector('[data-conversation-content]') || document).querySelector('[contenteditable="true"]')
+          (document.querySelector('[data-conversation-content]') || document).querySelector('[contenteditable="true"]') ||
+          null
+        )
+      } catch {
+        return null
+      }
+    }
+
+    /** 把焦点送回输入框：回撤/发送后那一行会被重建，焦点本来会掉到 body。 */
+    function focusComposer() {
+      try {
+        const ed = composerEditor()
         if (ed && typeof ed.focus === 'function') ed.focus()
       } catch (e) {
         /* 焦点失败不影响主流程 */
       }
+    }
+
+    /** 焦点是否在「无人持有」状态（body/documentElement = 页面没有焦点归属）。 */
+    function focusIsFree() {
+      const active = document.activeElement
+      return !active || active === document.body || active === document.documentElement
+    }
+
+    /**
+     * 回滚/删除写盘成功后把焦点送回输入框（0.48.3）。
+     *
+     * 真机实测（headless Chrome + CDP，0.48.2）：行内回滚 `POST /revert` 返回 200 后，
+     * 50/200/600/1000/1500ms 采样 `document.activeElement` 全是 `BODY` —— 0.48.2 只修了
+     * `focusComposer` 的**选择器**，回滚链路根本没有调用点，等于没生效。
+     *
+     * 为什么要重试：`afterWrite` 会 `openSession` 重建会话视图，composer 被卸载重挂，
+     * 单次 `focus()` 打在旧节点上无效。取 0/120/400ms 三次，命中即停。
+     * 为什么要有守卫：等待期内用户可能主动去点别处（面板/菜单/另一条消息），只在
+     * 「焦点无人持有」且「会话没切走」时才抢，绝不从用户手里夺焦点。
+     *
+     * @param {string} rawSid 写盘时的会话 id（带/不带 `session-` 前缀均可）
+     * @returns {void}
+     */
+    function focusComposerAfterWrite(rawSid) {
+      const want = String(rawSid || '')
+      const sameSession = () => {
+        const cur = String(__currentSessionId || '')
+        if (!cur) return true // 当前会话未知（老宿主/未挂载）时不拦
+        const bare = id => id.replace(/^session-/, '')
+        return bare(cur) === bare(want)
+      }
+      const attempt = () => {
+        if (!sameSession()) return true // 已切走：放弃
+        const ed = composerEditor()
+        if (ed && document.activeElement === ed) return true // 已经在了
+        if (!focusIsFree()) return true // 用户持有焦点：让给用户
+        if (!ed) return false // 视图还没重建完，等下一次
+        try {
+          ed.focus()
+        } catch {
+          return true
+        }
+        return document.activeElement === ed
+      }
+      if (attempt()) return
+      // 显式两次，不用「delay 数组批量排刷新」的写法 —— 那条回归锁针对的是
+      // 0.25.0 删掉的 [150,700,1600] 三连刷新（每次都会重拉 /messages 并重算隐藏），
+      // 这里的两次只是**焦点重试**，只读 DOM、零网络、命中即停。
+      setTimeout(attempt, 120)
+      setTimeout(attempt, 400)
     }
 
     const TOAST_HOST_ID = 'dsh-message-ops-toasts'

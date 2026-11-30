@@ -276,6 +276,8 @@
           markRowsShadowedFrom(target.seq)
           // 与按钮路径同一收尾：先回填再重建视图；回填失败必须说出来（旧实现静默）。
           const filled = refillComposer(rawSid, target.seq)
+          // 0.48.3：与行内回滚同一收尾 —— 回填成功就把焦点送回输入框。
+          if (filled) focusComposerAfterWrite(rawSid)
           afterWrite(rawSid, filled ? __t('undo.done.undo') : __t('done.revertNoRefill'), filled ? undefined : 'warn')
         })
         .catch(reason => notifyDone(errText(reason, __t('errorPrefix')), 'error'))

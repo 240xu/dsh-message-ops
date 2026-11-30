@@ -467,6 +467,10 @@
               // 收尾单点在 afterWrite（emitChanged / safeOpenSession / 重算隐藏）。
               // 0.23.0：回填失败要让用户知道（旧实现报「已回滚」却给出空输入框）。
               const filled = refillComposer(rawSid, row.seq)
+              // 0.48.3：回填成功就把焦点送回 composer。0.48.2 只修了选择器没接调用点，
+              // 真机实测回滚后 1.5s 焦点仍在 BODY（详见 60-session 的
+              // focusComposerAfterWrite 注释）。失败/未回填不抢焦点。
+              if (filled) focusComposerAfterWrite(rawSid)
               afterWrite(rawSid, filled ? __t('done.revert') : __t('done.revertNoRefill'), filled ? undefined : 'warn')
             })
           })
