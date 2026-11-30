@@ -155,6 +155,20 @@ dsh plugin --profile web add file:C:/path/to/dsh-message-ops
 - 插件 GET 与宿主 `/api` 同条件校验 BrowserAuth cookie；有 `credentials` 服务但
   `client-connection/browser-session` 记录不可读时 401 fail-closed，无该服务的老宿主
   保留旧围栏。
+- **反代 / 非回环入口**：围栏优先复用宿主判定（`connection.admit`）。当宿主没有把该
+  判定暴露给插件 fiber 时（0.2.3 服务隔离），部署方用插件配置显式声明可信 Host ——
+  只放宽**来源**，不放宽认证（仍需 BrowserAuth cookie；`sec-fetch-site: cross-site`
+  或异源 `Origin` 一律拒绝）：
+
+  ```yaml
+  # <profile>/cordis.patch.yml（bundle 之后应用的补丁层）
+  - id: dsh-message-ops
+    config:
+      trustedHosts: ['your.domain.example']   # 裸主机名，不含端口/scheme
+  ```
+
+  配置形状 fail-loud：必须是数组、元素非空、裸主机名；未知键直接报错。
+  真机判定矩阵见 [E19 报告](docs/verification/2026-11-29-0.47.1-e19-trusted-hosts.md)。
 
 ## 端点
 
