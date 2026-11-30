@@ -97,8 +97,13 @@
 
     /** 行内挂载点：气泡栈之后、宿主动作行之前（动作行始终在最下面）。 */
     function mountInlineEdit(block, el, rowHint) {
+      // rowHint 来自铅笔自己的祖先：批量 steering 的一个 flow 块里可能有多个 userRow，
+      // 从 block 里 querySelector 会挂到上一条消息下面。
       const rowEl = rowHint || block.querySelector('[class*="userRow"]') || block
-      const acts = rowEl.querySelector('[class*="' + HOST_CLS.actions + '"]') || rowEl.querySelector('[class*="_actions"]')
+      // 0.48.2：宿主动作行统一走 actionsRowsIn（精确 hash → 形状兜底，整段 token 比对）。
+      // 旧实现的第二条腿是裸 `[class*="_actions"]`：hash 漂移时它可能先命中
+      // `_group_actions` 这类**包含子串**的类名，把编辑区插到错误元素前面。
+      const acts = actionsRowsIn(rowEl)[0] || null
       if (acts && acts.parentElement === rowEl) rowEl.insertBefore(el, acts)
       else rowEl.appendChild(el)
       return rowEl

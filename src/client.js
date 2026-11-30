@@ -22,6 +22,18 @@ window.__ModuleLoader__.load({
     const DIALOG_ID = 'message-ops-dialog'
     const EVENT = 'dsh-message-ops:open'
     /**
+     * 本次**模块求值**的身份（0.48.2）。
+     *
+     * 宿主 HMR（`dsh-client-hmr` 的 rebuilt → fiber 重建）会重新执行本 bundle，
+     * 得到一份全新的模块闭包，再对新的 ctx 调一次 `apply`。`window` 上的安装标记
+     * 因此不能是「一次性布尔」：那会让新模块误以为注入器已装好而直接返回 ——
+     * 新模块的 `__refreshSurface` / `__peekRowsCache` 永远是 null，而旧闭包的
+     * 监听器还活着、继续用旧模块的 `__currentSessionId`（切会话后就是旧 sid）。
+     * 带 token 的安装记录才能区分「同一模块重复 apply」（幂等）与「新模块 HMR」
+     * （先 dispose 旧监听再装新的），见 `installUserRevertInjector`。
+     */
+    const MODULE_TOKEN = {}
+    /**
      * 宿主 CSS-module hash（**单点**，审计 §3.1）。
      *
      * ⚠️ 这是本插件跨版本最脆的一处依赖：这些类名是宿主 CSS module 编译产物，
@@ -43,21 +55,38 @@ window.__ModuleLoader__.load({
       /**
        * 动作行的 **hash-agnostic 形状**（兜底用，不是新的 hash 快照）。
        *
-       * CSS module 产出的类名恒为 `<6 位 base36>_actions`：`xzv4MW_actions`（0.2.3 web）、
+       * CSS module 产出的类名恒为 `<6 位 hash>_actions`：`xzv4MW_actions`（0.2.3 web）、
        * `1KfHza_actions`（0.2.2-rc.5 Desktop，issue #10 实测）都是这个形状。
+       * 字符集含 `-`：宿主 0.2.3 里其它模块的 hash 实测有 `hHd-Xa_*` / `l_V-RG_*`
+       * 这种带连字符的写法（ui-sidebar / ui-chat 的 CSS module），所以只排除 `_`
+       * （`_group_actions` 这类「下划线开头的子串类名」正是要避免的误命中）。
        * 宿主换版本后 `actions` 失配时，靠形状在本条消息块内兜底；否则只能退回
        * `mopsUserActionsRow` —— 按钮挂得上，但不跟随官方 hover 显隐。
        *
-       * 只按**整段 class token** 比对：`_group_actions` / `n_file_actions` 这类包含
-       * `_actions` 子串的类名不会误命中（前缀不是 6 位 base36）。
+       * 只按**整段 class token** 比对：`_group_actions` / `n_file_actions` /
+       * `my-group_actions` 这类包含 `_actions` 子串的类名不会误命中。
        */
-      actionsShape: /^[A-Za-z0-9]{6}_actions$/,
+      actionsShape: /^[A-Za-z0-9-]{6}_actions$/,
+      /**
+       * 用户行（`MessageItem` 容器）的 **hash-agnostic 形状**，只服务「整棵子树
+       * 都没有 `data-chat-node-key`」的极老宿主兜底（0.1.x）。当前宿主的锚点判据是
+       * `data-chat-flow-kind="user"|"steering"` + 最近的 `data-chat-node-key`，
+       * 不依赖这个形状；这里只把裸子串 `[class*="_userRow"]` 收紧成整段 token，
+       * 避免 `foo_userRowBar` 这类类名被误当成用户行。
+       */
+      userRowShape: /^[A-Za-z0-9-]{6}_userRow$/,
     }
     /** 元素是否**形状上**是宿主动作行（见 `HOST_CLS.actionsShape`）。 */
     const isHostActionsRow = el => {
       if (!el || el.nodeType !== 1) return false
       const cls = (el.getAttribute && el.getAttribute('class')) || ''
       return String(cls).split(/\s+/).some(c => HOST_CLS.actionsShape.test(c))
+    }
+    /** 元素是否**形状上**是宿主用户行（见 `HOST_CLS.userRowShape`）。 */
+    const isHostUserRow = el => {
+      if (!el || el.nodeType !== 1) return false
+      const cls = (el.getAttribute && el.getAttribute('class')) || ''
+      return String(cls).split(/\s+/).some(c => HOST_CLS.userRowShape.test(c))
     }
     /**
      * `root` 内全部候选动作行：精确 hash 命中项**排在前**（保持精确优先），
@@ -2677,8 +2706,13 @@ window.__ModuleLoader__.load({
 
     /** 行内挂载点：气泡栈之后、宿主动作行之前（动作行始终在最下面）。 */
     function mountInlineEdit(block, el, rowHint) {
+      // rowHint 来自铅笔自己的祖先：批量 steering 的一个 flow 块里可能有多个 userRow，
+      // 从 block 里 querySelector 会挂到上一条消息下面。
       const rowEl = rowHint || block.querySelector('[class*="userRow"]') || block
-      const acts = rowEl.querySelector('[class*="' + HOST_CLS.actions + '"]') || rowEl.querySelector('[class*="_actions"]')
+      // 0.48.2：宿主动作行统一走 actionsRowsIn（精确 hash → 形状兜底，整段 token 比对）。
+      // 旧实现的第二条腿是裸 `[class*="_actions"]`：hash 漂移时它可能先命中
+      // `_group_actions` 这类**包含子串**的类名，把编辑区插到错误元素前面。
+      const acts = actionsRowsIn(rowEl)[0] || null
       if (acts && acts.parentElement === rowEl) rowEl.insertBefore(el, acts)
       else rowEl.appendChild(el)
       return rowEl
@@ -3100,14 +3134,16 @@ window.__ModuleLoader__.load({
     /** 把焦点送回输入框：回撤/发送后那一行会被重建，焦点本来会掉到 body。 */
     function focusComposer() {
       try {
-        // 0.33.12：只在**当前会话**的容器里找编辑器。全文档第一个
-        // [contenteditable=true] 可能是隐藏的旧会话/别的编辑器。
+        // 0.48.2：composer 在宿主 `[data-composer-seat]` 里（`[data-conversation-content]`
+        // 的子节点），**不在** `[data-chat-flow]`（消息列）里 —— 旧实现只在消息列里
+        // 找 contenteditable，恒 0 命中 → 发送成功后焦点掉到 body。
+        // `[data-session-id]` 在当前宿主不存在（死分支，留作老宿主兜底）。
         const sid = typeof __currentSessionId === 'string' ? __currentSessionId : ''
-        const scope =
-          (sid && document.querySelector('[data-session-id="' + sid.replace(/"/g, '') + '"]')) ||
-          document.querySelector('[data-chat-flow]') ||
-          document
-        const ed = scope.querySelector('[contenteditable="true"]')
+        const seat = document.querySelector('[data-composer-seat]')
+        const ed =
+          (seat && seat.querySelector('[contenteditable="true"]')) ||
+          (sid && document.querySelector('[data-session-id="' + sid.replace(/"/g, '') + '"] [contenteditable="true"]')) ||
+          (document.querySelector('[data-conversation-content]') || document).querySelector('[contenteditable="true"]')
         if (ed && typeof ed.focus === 'function') ed.focus()
       } catch (e) {
         /* 焦点失败不影响主流程 */
@@ -3332,6 +3368,11 @@ window.__ModuleLoader__.load({
           fullText: m.fullText ?? null,
           visible: m.visible !== false,
           shadowed: m.shadowed === true,
+          // 0.48.2：恢复重放出的副本带 `source.replayedFrom`。它**仍然是**合法回滚
+          // 目标（在 surface 上、是用户消息），但 UI 需要能识别「这不是真人这次说的」
+          // —— 行表把标记透出来，按钮/面板才可能加「恢复副本」提示（当前不改行为）。
+          replayed: m.replayed === true,
+          replayedFrom: Number.isSafeInteger(m.replayedFrom) ? m.replayedFrom : null,
           turnStartSeq: m.turnStartSeq ?? null,
         }))
         .filter(r => r.sn && (r.sourceKind === null ? !injected(r.raw) : r.sourceKind === 'user'))
@@ -3978,8 +4019,36 @@ window.__ModuleLoader__.load({
     // 可见性由宿主 [data-actions-reveal] 控制。把按钮 append 进该行、与 Copy 同级同层，
     // 可见性天然继承宿主动作行（不再自己玩 hover）。0.6.0 的 absolute 覆盖教训见 README「历史事故记录」#2。
     function installUserRevertInjector() {
-      if (window.__MOPS_USER_REVERT_INSTALLED) return
-      window.__MOPS_USER_REVERT_INSTALLED = true
+      // 0.48.2（HMR 回归）：安装标记按**模块实例**判重，不再是布尔。
+      // 同模块重复 apply（profile 重复 insert / 测试重复调用）→ 直接复用；
+      // 新模块（HMR 重新求值）→ 先 dispose 旧实例的监听器/观察器/定时器再装新的。
+      // 旧写法只置 true：HMR 后新模块的注入器根本不装（`__refreshSurface` 恒 null，
+      // 写后不刷新），旧闭包却继续用旧模块的 `__currentSessionId` 打标 —— 切会话后
+      // 整页按钮变「定位不到 seq」。
+      const prevInstall = window.__MOPS_USER_REVERT_INSTALLED
+      if (prevInstall && prevInstall.token === MODULE_TOKEN) return
+      if (prevInstall && typeof prevInstall.dispose === 'function') {
+        try {
+          prevInstall.dispose()
+        } catch {
+          /* 旧实例清理失败不阻断新实例安装 */
+        }
+      }
+      var disposed = false
+      var disposers = []
+      window.__MOPS_USER_REVERT_INSTALLED = {
+        token: MODULE_TOKEN,
+        dispose: () => {
+          disposed = true
+          for (const fn of disposers.splice(0)) {
+            try {
+              fn()
+            } catch {
+              /* 单个清理失败不影响其余 */
+            }
+          }
+        },
+      }
       var rowsCache = { sid: null, rows: null, at: 0, running: false }
       __peekRowsCache = () => rowsCache
 
@@ -4161,10 +4230,49 @@ window.__ModuleLoader__.load({
         return { hidden, unresolved, shown }
       }
 
-      // 用户消息锚点：优先官方 `HOST_CLS.userRow`（含 `HOST_CLS.actions` 动作行），
-      // 回退稳定属性 `data-chat-flow-kind="user"`（二者都在顶部 HOST_CLS 单点定义）。
-      // 锚点 = 每条用户消息自己的容器（一个块只算一次）：
-      // 从官方动作行反查最近的消息容器，最贴近"一条消息"的粒度。
+      /**
+       * 动作行 → **块级**用户消息锚点（0.48.2）。
+       *
+       * 宿主把用户发言渲染成 `data-chat-flow-kind="user"`（正常发送）或
+       * `"steering"`（运行中插话；宿主 CSS 里与 user 同组排版）的 flowItem，
+       * 动作行在 flowItem **内部**的 `*_userRow` 里。块级锚点必须是**带
+       * `data-chat-node-key` 的那一层**：打标（`data-mops-seq`）与藏行都按 node-key
+       * 查表，停在中间的 `*_userRow` 上会拿到一个查不到 seq 的元素 ——
+       * 旧实现正是这样：steering 消息的按钮恒 disabled（「定位不到 seq」）。
+       *
+       * 非用户类 flow（`question-reply` / `turn-tail` / 过程行 / 工具行）一律返回
+       * null：不给内部节点挂用户动作（社区 PR #5 的判据；question-reply 的
+       * sourceKind 是 `user-question-reply`，本来就不是「我发的消息」）。
+       *
+       * 整棵子树都没有 node-key 的极老宿主：退回类名后缀（保持 0.9.0 语义），
+       * 且 `*_userRow` 用**整段 token** 形状校验（`HOST_CLS.userRowShape`），
+       * 不用裸子串误命中 `foo_userRowBar`。
+       */
+      var userAnchorOf = row => {
+        if (!row || typeof row.closest !== 'function') return null
+        const keyed = row.closest('[data-chat-node-key]')
+        if (keyed) {
+          const flow = keyed.getAttribute('data-chat-flow-kind')
+          if (flow === 'user' || flow === 'steering') return keyed
+          // 没有 flow 属性的老宿主：按**命中行**的类名后缀认用户行
+          // （`*_userRow` 用整段 token 形状校验，`_userStack`/`_bubble` 只作旧类名兜底）。
+          if (flow == null) {
+            const hit = row.closest('[class*="_userRow"], [class*="_userStack"], [class*="_bubble"]')
+            const looksUser =
+              !!hit && (isHostUserRow(hit) || /_userStack|_bubble/.test(String(hit.className || '')))
+            if (looksUser) return keyed
+          }
+          return null
+        }
+        const rowEl = row.closest('[class*="_userRow"]')
+        if (rowEl) {
+          // 精确 hash 快路径 + 形状兜底（与 actionsRowsIn 的「精确优先」同一口径）。
+          const tokens = String(rowEl.className || '').split(/\s+/)
+          if (tokens.includes(HOST_CLS.userRow) || isHostUserRow(rowEl)) return rowEl
+        }
+        return row.closest('[class*="_userStack"], [class*="_bubble"]')
+      }
+      // 用户消息锚点：一条消息一个块，从官方动作行反查最近的 keyed flowItem。
       var userAnchors = () => {
         const out = []
         const seen = new Set()
@@ -4174,27 +4282,14 @@ window.__ModuleLoader__.load({
             out.push(el)
           }
         }
-        const rows = actionsRowsIn(document)
-        for (const r of rows) {
-          const block =
-            r.closest('[data-chat-flow-kind="user"]') ||
-            r.closest('[class*="_userRow"], [class*="_userStack"], [class*="_bubble"]') ||
-            r.parentElement
-          // 0.9.0：只按**稳定属性** + hash-immune 类名后缀判定，不再匹配 CSS-module
-          // 生成的前缀（`Sixlwa_*`）。dsh 0.2.0-rc.2 的哈希已变为 `EvIC1a_flowItem`，
-          // 旧前缀正则把所有块都滤掉 → anchors 为空 → 按钮拿不到 seq → 点击必失败。
-          //
-          // ⚠️ 不要把 `_flowItem` 当兜底：那是**通用**流块，官方把 branch 按钮��放在
-          // `data-chat-flow-kind="turn-tail"` 的 _flowItem 里（实测会把 turn-tail 当成
-          // 用户消息，给它挂上回滚按钮）。只用 user 属性 + user 类名后缀。
-          if (block) {
-            const flow = block.getAttribute('data-chat-flow-kind')
-            const isUser = flow === 'user' || /_userRow|_userStack|_bubble/.test(block.className || '')
-            if (isUser) add(block)
-          }
+        for (const r of actionsRowsIn(document)) {
+          const anchor = userAnchorOf(r)
+          if (anchor) add(anchor)
         }
-        // 回退：属性锚点
-        for (const k of document.querySelectorAll('[data-chat-flow-kind="user"]')) add(k)
+        // 回退：属性锚点（宿主没渲染动作行时也能挂上）
+        for (const k of document.querySelectorAll('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]')) {
+          add(k.getAttribute('data-chat-node-key') ? k : k.closest('[data-chat-node-key]') || k)
+        }
         return out
       }
       // 0.9.0：把配对结果反映到按钮可用性上。
@@ -4306,6 +4401,12 @@ window.__ModuleLoader__.load({
       var ensureAssign = sid =>
         fetchRows(sid).then(cache => {
           if (!cache || !cache.idx) return cache
+          // 0.48.2：会话已切走就别把旧会话的 idx 应用到新会话的 DOM。
+          // node-key 跨会话不重合，旧 idx 只会把新会话所有块打成 unmatched（一帧
+          // 「全部禁用」），下一次 scan 才自愈；这里直接放弃，交给新会话自己的 scan。
+          // 点击路径传入的 sid 是**点击那一刻**的会话：此时跳过配对不会发错 seq
+          // （块的 data-mops-seq 来自该会话上一次成功配对；拿不到就报「定位不到」）。
+          if (__currentSessionId && bareSessionId(sid) !== bareSessionId(__currentSessionId)) return cache
           const idx = cache.idx
           const rows = document.querySelectorAll('[data-chat-node-key]')
           const dataSig = idx.total + '/' + idx.shadowed.size + '/' + idx.visibleTurns.size
@@ -4568,17 +4669,23 @@ window.__ModuleLoader__.load({
       // 共享窗口里的新鲜载荷先把隐藏刷对，不必等兜底那一发。
       var refreshTimer = null
       var refreshDeadline = 0
+      // 卸载代次：dispose（HMR 换新模块）后旧实例的尾随刷新必须作废，
+      // 否则旧闭包会把旧会话的 idx 刷到新 DOM 上。放在本片段内声明，
+      // 使按片段抽取执行的测试（perf-handfeel 1c/1d）也能拿到它。
+      var refreshEpoch = 0
       __refreshSurface = sid => {
         const id = sid || __currentSessionId
         if (!id) return
         if (rowsCache) rowsCache.at = 0 // 强制重取权威数据
         const now = Date.now()
+        const epoch = refreshEpoch
         if (!refreshTimer) refreshDeadline = now + 300
         clearTimeout(refreshTimer)
         refreshTimer = setTimeout(
           () => {
             refreshTimer = null
             try {
+              if (epoch !== refreshEpoch) return
               // 会话已切走就别把旧会话的 idx 刷到新会话的 DOM 上
               if (bareSessionId(__currentSessionId) !== bareSessionId(id)) return
               invalidateMessagesMemo() // 兜底档必须是真网络，不许吃缓存
@@ -4597,6 +4704,7 @@ window.__ModuleLoader__.load({
       }
       var scan = () => {
         try {
+          if (disposed) return
           const sid = __currentSessionId
           if (!sid) return
           const blocks = userAnchors()
@@ -4619,24 +4727,28 @@ window.__ModuleLoader__.load({
         }
       }
       // 触发：hover / 滚动 / DOM 变化 / 变更事件
-      document.addEventListener(
-        'mouseover',
-        e => {
-          try {
-            if (!e || !e.target || !e.target.closest) return
-            if (!__currentSessionId) return
-            // hash 单点：HOST_CLS.userRow 不硬编码在选择器里（见顶部常量块）。
-            // 稳定属性 `data-chat-flow-kind="user"` 在前 —— 宿主换 hash 也不会失配。
-            const block = e.target.closest('[class*="' + HOST_CLS.userRow + '"], [data-chat-flow-kind="user"]')
-            if (!block) return
-            ensureUserActions(block)
-            if (!block.hasAttribute('data-mops-seq')) ensureAssign(__currentSessionId)
-          } catch {
-            /* noop */
-          }
-        },
-        { passive: true },
-      )
+      var onMouseover = e => {
+        try {
+          if (disposed) return
+          if (!e || !e.target || !e.target.closest) return
+          if (!__currentSessionId) return
+          // 0.48.2：不再把 `Sixlwa_userRow` 这个**全 hash** 写进选择器（宿主换构建即失配）。
+          // 稳定属性 user/steering 在前，`_userRow` 后缀只当 hash-immune 候选；
+          // 候选是否真是用户消息由 userAnchorOf 的 flow-kind 判据决定。
+          const hit = e.target.closest(
+            '[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"], [class*="_userRow"]',
+          )
+          if (!hit) return
+          const block = userAnchorOf(hit)
+          if (!block) return
+          ensureUserActions(block)
+          if (!block.hasAttribute('data-mops-seq')) ensureAssign(__currentSessionId)
+        } catch {
+          /* noop */
+        }
+      }
+      document.addEventListener('mouseover', onMouseover, { passive: true })
+      disposers.push(() => document.removeEventListener('mouseover', onMouseover))
       // 0.25.0（手感）：滚动走 rAF 合并。
       //
       // 改前：`scroll` 上一次事件跑一次 `scan()`，而 scan 每次要做 **3 次全文档
@@ -4663,6 +4775,7 @@ window.__ModuleLoader__.load({
         }
       }
       window.addEventListener('scroll', onScroll, { passive: true })
+      disposers.push(() => window.removeEventListener('scroll', onScroll))
       try {
         // 0.9.7（P1-2）回调过滤 + maxWait。
         // ① 过滤：整个 document.body 的 childList 海量 mutation（流式文本、
@@ -4733,15 +4846,28 @@ window.__ModuleLoader__.load({
           attributes: true,
           attributeFilter: ['data-chat-node-key'],
         })
+        disposers.push(() => mo.disconnect())
       } catch {
         /* noop */
       }
-      window.addEventListener(CHANGED_EVENT, () => {
+      var onChanged = () => {
         try {
           document.querySelectorAll('[data-mops-seq]').forEach(b => b.removeAttribute('data-mops-seq'))
         } catch {
           /* noop */
         }
+      }
+      window.addEventListener(CHANGED_EVENT, onChanged)
+      disposers.push(() => window.removeEventListener(CHANGED_EVENT, onChanged))
+      // 卸载时清掉在途定时器：rAF 合并的滚动、300ms 兜底刷新、200ms 扫描防抖。
+      // 不清的话旧闭包会在卸载后再跑一次 scan，拿旧 sid 给新会话的 DOM 打标。
+      disposers.push(() => {
+        rafPending = false
+        refreshEpoch += 1
+        if (refreshTimer) clearTimeout(refreshTimer)
+        refreshTimer = null
+        if (scan && scan._t) clearTimeout(scan._t)
+        if (scan) scan._t = null
       })
       // 样式：与官方 action 按钮同款（28px、ghost），可见性继承宿主动作行
       try {
@@ -4845,8 +4971,28 @@ window.__ModuleLoader__.load({
 
     // ══ 85-sidebar · 侧栏菜单注入 ══
     function installSidebarOps() {
-      if (window.__dshMessageOpsSidebarInstalled) return
-      window.__dshMessageOpsSidebarInstalled = true
+      // 0.48.2：与聊天注入器同一套「按模块实例判重」的安装记录。
+      // HMR 重新求值后旧模块的观察器仍在跑（用旧闭包的字典/状态），必须由新模块接管。
+      const prev = window.__dshMessageOpsSidebarInstalled
+      if (prev && prev.token === MODULE_TOKEN) return
+      if (prev && typeof prev.dispose === 'function') {
+        try {
+          prev.dispose()
+        } catch {
+          /* 旧实例清理失败不阻断新实例 */
+        }
+      }
+      var observer = null
+      window.__dshMessageOpsSidebarInstalled = {
+        token: MODULE_TOKEN,
+        dispose: () => {
+          try {
+            if (observer) observer.disconnect()
+          } catch {
+            /* 已断开 */
+          }
+        },
+      }
       try {
         ensureSidebarOpsItem()
       } catch (e) {
@@ -4870,7 +5016,7 @@ window.__ModuleLoader__.load({
           }
         }, 0)
       }
-      var observer = new MutationObserver(function (mutations) {
+      observer = new MutationObserver(function (mutations) {
         for (var i = 0; i < mutations.length; i++) {
           var added = mutations[i].addedNodes
           for (var j = 0; j < added.length; j++) {
@@ -4971,10 +5117,15 @@ window.__ModuleLoader__.load({
       // emitChanged = 作废消息读缓存 + 清 rowsCache TTL + 广播 CHANGED
       // （dock 重拉 / 已打标 seq 摘牌），一次写只做一次。
       emitChanged()
+      // 0.48.2：写完成时用户可能已经切到别的会话 —— 此时不能把界面**拉回**旧会话。
+      // `safeOpenSession` 是全局导航动作（`uiWorkspace.openSession`），不判当前会话
+      // 就会在慢请求落定时抢走用户正在看的会话。仍停在同一会话才重建视图；
+      // 当前会话未知（dock 未挂载/老宿主）时保持旧行为。
+      const stillHere = !__currentSessionId || bareSessionId(__currentSessionId) === bareSessionId(rawSid)
       // 0.26.0：统一走 safeOpenSession。原实现只在 __MOPS_DEBUG 下才 warn，
       // 而这段注释本身就把「静默吞掉 → 视图重建从未生效」写成了事故档案 ——
       // 现在无条件 warn（排障时不必先知道要开哪个开关）。
-      safeOpenSession(rawSid, 'after-write')
+      if (stillHere) safeOpenSession(rawSid, 'after-write')
       const bare = bareSessionId(rawSid)
       // 0.25.0（手感）：三连 [150,700,1600] → 立即一次（__refreshSurface 自带
       // 300ms 尾随防抖）。视图重建后的「重算隐藏」兜底必须留，只是不再白等 1.6s。

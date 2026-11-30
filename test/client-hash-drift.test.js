@@ -42,12 +42,37 @@ test('形状正则能覆盖当前快照里的 hash（兜底不是死配置）', 
   // 真实出现过的两种构建
   assert.ok(HOST_CLS.actionsShape.test('1KfHza_actions'), '0.2.2-rc.5 Desktop 的 hash 必须命中')
   assert.ok(HOST_CLS.actionsShape.test('xzv4MW_actions'), '0.2.3 web 的 hash 必须命中')
+  // 宿主 CSS module 的 hash 字符集含 `-`（0.2.3 实测：`hHd-Xa_*` / `l_V-RG_*`）
+  assert.ok(HOST_CLS.actionsShape.test('hHd-Xa_actions'), '带连字符的 hash 必须命中（宿主真实字符集）')
   // 不该误命中：包含 _actions 子串但不是 6 位前缀
   const { isHostActionsRow } = loadHelpers()
-  for (const cls of ['_group_actions', 'n_file_actions', 'mopsUserActionsRow', 'actions', 'X_actions', '1234567_actions']) {
+  for (const cls of [
+    '_group_actions',
+    'n_file_actions',
+    'my-group_actions',
+    'ab_cd_actions',
+    'mopsUserActionsRow',
+    'actions',
+    'X_actions',
+    '1234567_actions',
+  ]) {
     assert.equal(isHostActionsRow({ nodeType: 1, getAttribute: () => cls }), false, '不得误判: ' + cls)
   }
   assert.equal(isHostActionsRow({ nodeType: 1, getAttribute: () => 'msgRow_7c1 8leB5q_actions' }), true)
+})
+
+test('用户行形状（*_userRow）用整段 token 比对：覆盖漂移 hash，不误命中子串', () => {
+  const factory = new Function(
+    hostClsSrc + '\n' + blockAt(src, 'const isHostUserRow = ') + '\nreturn { HOST_CLS, isHostUserRow }',
+  )
+  const { HOST_CLS, isHostUserRow } = factory()
+  assert.ok(HOST_CLS.userRowShape.test(HOST_CLS.userRow), 'userRowShape 必须匹配 HOST_CLS.userRow')
+  for (const cls of ['1KfHza_userRow', 'hHd-Xa_userRow']) {
+    assert.equal(isHostUserRow({ nodeType: 1, getAttribute: () => cls }), true, '漂移 hash 必须命中: ' + cls)
+  }
+  for (const cls of ['foo_userRowBar', 'mopsUserActionsRow', 'userRow', '_userRow', 'Sixlwa_userRows']) {
+    assert.equal(isHostUserRow({ nodeType: 1, getAttribute: () => cls }), false, '不得误命中: ' + cls)
+  }
 })
 
 test('actionsRowsIn：精确 hash 排在前，形状兜底随后，去重', () => {

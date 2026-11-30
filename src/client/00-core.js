@@ -9,6 +9,18 @@
     const DIALOG_ID = 'message-ops-dialog'
     const EVENT = 'dsh-message-ops:open'
     /**
+     * 本次**模块求值**的身份（0.48.2）。
+     *
+     * 宿主 HMR（`dsh-client-hmr` 的 rebuilt → fiber 重建）会重新执行本 bundle，
+     * 得到一份全新的模块闭包，再对新的 ctx 调一次 `apply`。`window` 上的安装标记
+     * 因此不能是「一次性布尔」：那会让新模块误以为注入器已装好而直接返回 ——
+     * 新模块的 `__refreshSurface` / `__peekRowsCache` 永远是 null，而旧闭包的
+     * 监听器还活着、继续用旧模块的 `__currentSessionId`（切会话后就是旧 sid）。
+     * 带 token 的安装记录才能区分「同一模块重复 apply」（幂等）与「新模块 HMR」
+     * （先 dispose 旧监听再装新的），见 `installUserRevertInjector`。
+     */
+    const MODULE_TOKEN = {}
+    /**
      * 宿主 CSS-module hash（**单点**，审计 §3.1）。
      *
      * ⚠️ 这是本插件跨版本最脆的一处依赖：这些类名是宿主 CSS module 编译产物，
@@ -30,21 +42,38 @@
       /**
        * 动作行的 **hash-agnostic 形状**（兜底用，不是新的 hash 快照）。
        *
-       * CSS module 产出的类名恒为 `<6 位 base36>_actions`：`xzv4MW_actions`（0.2.3 web）、
+       * CSS module 产出的类名恒为 `<6 位 hash>_actions`：`xzv4MW_actions`（0.2.3 web）、
        * `1KfHza_actions`（0.2.2-rc.5 Desktop，issue #10 实测）都是这个形状。
+       * 字符集含 `-`：宿主 0.2.3 里其它模块的 hash 实测有 `hHd-Xa_*` / `l_V-RG_*`
+       * 这种带连字符的写法（ui-sidebar / ui-chat 的 CSS module），所以只排除 `_`
+       * （`_group_actions` 这类「下划线开头的子串类名」正是要避免的误命中）。
        * 宿主换版本后 `actions` 失配时，靠形状在本条消息块内兜底；否则只能退回
        * `mopsUserActionsRow` —— 按钮挂得上，但不跟随官方 hover 显隐。
        *
-       * 只按**整段 class token** 比对：`_group_actions` / `n_file_actions` 这类包含
-       * `_actions` 子串的类名不会误命中（前缀不是 6 位 base36）。
+       * 只按**整段 class token** 比对：`_group_actions` / `n_file_actions` /
+       * `my-group_actions` 这类包含 `_actions` 子串的类名不会误命中。
        */
-      actionsShape: /^[A-Za-z0-9]{6}_actions$/,
+      actionsShape: /^[A-Za-z0-9-]{6}_actions$/,
+      /**
+       * 用户行（`MessageItem` 容器）的 **hash-agnostic 形状**，只服务「整棵子树
+       * 都没有 `data-chat-node-key`」的极老宿主兜底（0.1.x）。当前宿主的锚点判据是
+       * `data-chat-flow-kind="user"|"steering"` + 最近的 `data-chat-node-key`，
+       * 不依赖这个形状；这里只把裸子串 `[class*="_userRow"]` 收紧成整段 token，
+       * 避免 `foo_userRowBar` 这类类名被误当成用户行。
+       */
+      userRowShape: /^[A-Za-z0-9-]{6}_userRow$/,
     }
     /** 元素是否**形状上**是宿主动作行（见 `HOST_CLS.actionsShape`）。 */
     const isHostActionsRow = el => {
       if (!el || el.nodeType !== 1) return false
       const cls = (el.getAttribute && el.getAttribute('class')) || ''
       return String(cls).split(/\s+/).some(c => HOST_CLS.actionsShape.test(c))
+    }
+    /** 元素是否**形状上**是宿主用户行（见 `HOST_CLS.userRowShape`）。 */
+    const isHostUserRow = el => {
+      if (!el || el.nodeType !== 1) return false
+      const cls = (el.getAttribute && el.getAttribute('class')) || ''
+      return String(cls).split(/\s+/).some(c => HOST_CLS.userRowShape.test(c))
     }
     /**
      * `root` 内全部候选动作行：精确 hash 命中项**排在前**（保持精确优先），

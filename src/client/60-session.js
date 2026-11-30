@@ -171,14 +171,16 @@
     /** 把焦点送回输入框：回撤/发送后那一行会被重建，焦点本来会掉到 body。 */
     function focusComposer() {
       try {
-        // 0.33.12：只在**当前会话**的容器里找编辑器。全文档第一个
-        // [contenteditable=true] 可能是隐藏的旧会话/别的编辑器。
+        // 0.48.2：composer 在宿主 `[data-composer-seat]` 里（`[data-conversation-content]`
+        // 的子节点），**不在** `[data-chat-flow]`（消息列）里 —— 旧实现只在消息列里
+        // 找 contenteditable，恒 0 命中 → 发送成功后焦点掉到 body。
+        // `[data-session-id]` 在当前宿主不存在（死分支，留作老宿主兜底）。
         const sid = typeof __currentSessionId === 'string' ? __currentSessionId : ''
-        const scope =
-          (sid && document.querySelector('[data-session-id="' + sid.replace(/"/g, '') + '"]')) ||
-          document.querySelector('[data-chat-flow]') ||
-          document
-        const ed = scope.querySelector('[contenteditable="true"]')
+        const seat = document.querySelector('[data-composer-seat]')
+        const ed =
+          (seat && seat.querySelector('[contenteditable="true"]')) ||
+          (sid && document.querySelector('[data-session-id="' + sid.replace(/"/g, '') + '"] [contenteditable="true"]')) ||
+          (document.querySelector('[data-conversation-content]') || document).querySelector('[contenteditable="true"]')
         if (ed && typeof ed.focus === 'function') ed.focus()
       } catch (e) {
         /* 焦点失败不影响主流程 */

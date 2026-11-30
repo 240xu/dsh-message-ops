@@ -1,6 +1,6 @@
 {
   "name": "@240xu/dsh-message-ops",
-  "version": "0.48.1",
+  "version": "0.48.2",
   "description": "DSH web 插件：消息级回滚 / 删除 / 恢复 / 分叉 / 编辑重发（补 dsh 官方没有的部分）。",
   "type": "module",
   "license": "MIT",
@@ -46,7 +46,9 @@
     "test": "node --check src/client.js && node --test \"test/*.test.js\"",
     "prepack": "npm run build:client",
     "bench:incremental": "node bench/incremental.mjs",
-    "bench": "node bench/derive.mjs"
+    "bench": "node bench/derive.mjs",
+    "bench:memory": "node bench/memory.mjs",
+    "bench:derive-phases": "node bench/derive-phases.mjs"
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-tools": "^0.1.0-rc.6 || ^0.2.0-rc.1 || ^0.2.2-rc.5 || ^0.2.3-alpha.3",

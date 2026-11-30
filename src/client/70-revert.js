@@ -49,6 +49,11 @@
           fullText: m.fullText ?? null,
           visible: m.visible !== false,
           shadowed: m.shadowed === true,
+          // 0.48.2：恢复重放出的副本带 `source.replayedFrom`。它**仍然是**合法回滚
+          // 目标（在 surface 上、是用户消息），但 UI 需要能识别「这不是真人这次说的」
+          // —— 行表把标记透出来，按钮/面板才可能加「恢复副本」提示（当前不改行为）。
+          replayed: m.replayed === true,
+          replayedFrom: Number.isSafeInteger(m.replayedFrom) ? m.replayedFrom : null,
           turnStartSeq: m.turnStartSeq ?? null,
         }))
         .filter(r => r.sn && (r.sourceKind === null ? !injected(r.raw) : r.sourceKind === 'user'))

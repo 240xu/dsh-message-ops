@@ -15,8 +15,36 @@
     // 可见性由宿主 [data-actions-reveal] 控制。把按钮 append 进该行、与 Copy 同级同层，
     // 可见性天然继承宿主动作行（不再自己玩 hover）。0.6.0 的 absolute 覆盖教训见 README「历史事故记录」#2。
     function installUserRevertInjector() {
-      if (window.__MOPS_USER_REVERT_INSTALLED) return
-      window.__MOPS_USER_REVERT_INSTALLED = true
+      // 0.48.2（HMR 回归）：安装标记按**模块实例**判重，不再是布尔。
+      // 同模块重复 apply（profile 重复 insert / 测试重复调用）→ 直接复用；
+      // 新模块（HMR 重新求值）→ 先 dispose 旧实例的监听器/观察器/定时器再装新的。
+      // 旧写法只置 true：HMR 后新模块的注入器根本不装（`__refreshSurface` 恒 null，
+      // 写后不刷新），旧闭包却继续用旧模块的 `__currentSessionId` 打标 —— 切会话后
+      // 整页按钮变「定位不到 seq」。
+      const prevInstall = window.__MOPS_USER_REVERT_INSTALLED
+      if (prevInstall && prevInstall.token === MODULE_TOKEN) return
+      if (prevInstall && typeof prevInstall.dispose === 'function') {
+        try {
+          prevInstall.dispose()
+        } catch {
+          /* 旧实例清理失败不阻断新实例安装 */
+        }
+      }
+      var disposed = false
+      var disposers = []
+      window.__MOPS_USER_REVERT_INSTALLED = {
+        token: MODULE_TOKEN,
+        dispose: () => {
+          disposed = true
+          for (const fn of disposers.splice(0)) {
+            try {
+              fn()
+            } catch {
+              /* 单个清理失败不影响其余 */
+            }
+          }
+        },
+      }
       var rowsCache = { sid: null, rows: null, at: 0, running: false }
       __peekRowsCache = () => rowsCache
 
@@ -198,10 +226,49 @@
         return { hidden, unresolved, shown }
       }
 
-      // 用户消息锚点：优先官方 `HOST_CLS.userRow`（含 `HOST_CLS.actions` 动作行），
-      // 回退稳定属性 `data-chat-flow-kind="user"`（二者都在顶部 HOST_CLS 单点定义）。
-      // 锚点 = 每条用户消息自己的容器（一个块只算一次）：
-      // 从官方动作行反查最近的消息容器，最贴近"一条消息"的粒度。
+      /**
+       * 动作行 → **块级**用户消息锚点（0.48.2）。
+       *
+       * 宿主把用户发言渲染成 `data-chat-flow-kind="user"`（正常发送）或
+       * `"steering"`（运行中插话；宿主 CSS 里与 user 同组排版）的 flowItem，
+       * 动作行在 flowItem **内部**的 `*_userRow` 里。块级锚点必须是**带
+       * `data-chat-node-key` 的那一层**：打标（`data-mops-seq`）与藏行都按 node-key
+       * 查表，停在中间的 `*_userRow` 上会拿到一个查不到 seq 的元素 ——
+       * 旧实现正是这样：steering 消息的按钮恒 disabled（「定位不到 seq」）。
+       *
+       * 非用户类 flow（`question-reply` / `turn-tail` / 过程行 / 工具行）一律返回
+       * null：不给内部节点挂用户动作（社区 PR #5 的判据；question-reply 的
+       * sourceKind 是 `user-question-reply`，本来就不是「我发的消息」）。
+       *
+       * 整棵子树都没有 node-key 的极老宿主：退回类名后缀（保持 0.9.0 语义），
+       * 且 `*_userRow` 用**整段 token** 形状校验（`HOST_CLS.userRowShape`），
+       * 不用裸子串误命中 `foo_userRowBar`。
+       */
+      var userAnchorOf = row => {
+        if (!row || typeof row.closest !== 'function') return null
+        const keyed = row.closest('[data-chat-node-key]')
+        if (keyed) {
+          const flow = keyed.getAttribute('data-chat-flow-kind')
+          if (flow === 'user' || flow === 'steering') return keyed
+          // 没有 flow 属性的老宿主：按**命中行**的类名后缀认用户行
+          // （`*_userRow` 用整段 token 形状校验，`_userStack`/`_bubble` 只作旧类名兜底）。
+          if (flow == null) {
+            const hit = row.closest('[class*="_userRow"], [class*="_userStack"], [class*="_bubble"]')
+            const looksUser =
+              !!hit && (isHostUserRow(hit) || /_userStack|_bubble/.test(String(hit.className || '')))
+            if (looksUser) return keyed
+          }
+          return null
+        }
+        const rowEl = row.closest('[class*="_userRow"]')
+        if (rowEl) {
+          // 精确 hash 快路径 + 形状兜底（与 actionsRowsIn 的「精确优先」同一口径）。
+          const tokens = String(rowEl.className || '').split(/\s+/)
+          if (tokens.includes(HOST_CLS.userRow) || isHostUserRow(rowEl)) return rowEl
+        }
+        return row.closest('[class*="_userStack"], [class*="_bubble"]')
+      }
+      // 用户消息锚点：一条消息一个块，从官方动作行反查最近的 keyed flowItem。
       var userAnchors = () => {
         const out = []
         const seen = new Set()
@@ -211,27 +278,14 @@
             out.push(el)
           }
         }
-        const rows = actionsRowsIn(document)
-        for (const r of rows) {
-          const block =
-            r.closest('[data-chat-flow-kind="user"]') ||
-            r.closest('[class*="_userRow"], [class*="_userStack"], [class*="_bubble"]') ||
-            r.parentElement
-          // 0.9.0：只按**稳定属性** + hash-immune 类名后缀判定，不再匹配 CSS-module
-          // 生成的前缀（`Sixlwa_*`）。dsh 0.2.0-rc.2 的哈希已变为 `EvIC1a_flowItem`，
-          // 旧前缀正则把所有块都滤掉 → anchors 为空 → 按钮拿不到 seq → 点击必失败。
-          //
-          // ⚠️ 不要把 `_flowItem` 当兜底：那是**通用**流块，官方把 branch 按钮��放在
-          // `data-chat-flow-kind="turn-tail"` 的 _flowItem 里（实测会把 turn-tail 当成
-          // 用户消息，给它挂上回滚按钮）。只用 user 属性 + user 类名后缀。
-          if (block) {
-            const flow = block.getAttribute('data-chat-flow-kind')
-            const isUser = flow === 'user' || /_userRow|_userStack|_bubble/.test(block.className || '')
-            if (isUser) add(block)
-          }
+        for (const r of actionsRowsIn(document)) {
+          const anchor = userAnchorOf(r)
+          if (anchor) add(anchor)
         }
-        // 回退：属性锚点
-        for (const k of document.querySelectorAll('[data-chat-flow-kind="user"]')) add(k)
+        // 回退：属性锚点（宿主没渲染动作行时也能挂上）
+        for (const k of document.querySelectorAll('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]')) {
+          add(k.getAttribute('data-chat-node-key') ? k : k.closest('[data-chat-node-key]') || k)
+        }
         return out
       }
       // 0.9.0：把配对结果反映到按钮可用性上。
@@ -343,6 +397,12 @@
       var ensureAssign = sid =>
         fetchRows(sid).then(cache => {
           if (!cache || !cache.idx) return cache
+          // 0.48.2：会话已切走就别把旧会话的 idx 应用到新会话的 DOM。
+          // node-key 跨会话不重合，旧 idx 只会把新会话所有块打成 unmatched（一帧
+          // 「全部禁用」），下一次 scan 才自愈；这里直接放弃，交给新会话自己的 scan。
+          // 点击路径传入的 sid 是**点击那一刻**的会话：此时跳过配对不会发错 seq
+          // （块的 data-mops-seq 来自该会话上一次成功配对；拿不到就报「定位不到」）。
+          if (__currentSessionId && bareSessionId(sid) !== bareSessionId(__currentSessionId)) return cache
           const idx = cache.idx
           const rows = document.querySelectorAll('[data-chat-node-key]')
           const dataSig = idx.total + '/' + idx.shadowed.size + '/' + idx.visibleTurns.size
@@ -605,17 +665,23 @@
       // 共享窗口里的新鲜载荷先把隐藏刷对，不必等兜底那一发。
       var refreshTimer = null
       var refreshDeadline = 0
+      // 卸载代次：dispose（HMR 换新模块）后旧实例的尾随刷新必须作废，
+      // 否则旧闭包会把旧会话的 idx 刷到新 DOM 上。放在本片段内声明，
+      // 使按片段抽取执行的测试（perf-handfeel 1c/1d）也能拿到它。
+      var refreshEpoch = 0
       __refreshSurface = sid => {
         const id = sid || __currentSessionId
         if (!id) return
         if (rowsCache) rowsCache.at = 0 // 强制重取权威数据
         const now = Date.now()
+        const epoch = refreshEpoch
         if (!refreshTimer) refreshDeadline = now + 300
         clearTimeout(refreshTimer)
         refreshTimer = setTimeout(
           () => {
             refreshTimer = null
             try {
+              if (epoch !== refreshEpoch) return
               // 会话已切走就别把旧会话的 idx 刷到新会话的 DOM 上
               if (bareSessionId(__currentSessionId) !== bareSessionId(id)) return
               invalidateMessagesMemo() // 兜底档必须是真网络，不许吃缓存
@@ -634,6 +700,7 @@
       }
       var scan = () => {
         try {
+          if (disposed) return
           const sid = __currentSessionId
           if (!sid) return
           const blocks = userAnchors()
@@ -656,24 +723,28 @@
         }
       }
       // 触发：hover / 滚动 / DOM 变化 / 变更事件
-      document.addEventListener(
-        'mouseover',
-        e => {
-          try {
-            if (!e || !e.target || !e.target.closest) return
-            if (!__currentSessionId) return
-            // hash 单点：HOST_CLS.userRow 不硬编码在选择器里（见顶部常量块）。
-            // 稳定属性 `data-chat-flow-kind="user"` 在前 —— 宿主换 hash 也不会失配。
-            const block = e.target.closest('[class*="' + HOST_CLS.userRow + '"], [data-chat-flow-kind="user"]')
-            if (!block) return
-            ensureUserActions(block)
-            if (!block.hasAttribute('data-mops-seq')) ensureAssign(__currentSessionId)
-          } catch {
-            /* noop */
-          }
-        },
-        { passive: true },
-      )
+      var onMouseover = e => {
+        try {
+          if (disposed) return
+          if (!e || !e.target || !e.target.closest) return
+          if (!__currentSessionId) return
+          // 0.48.2：不再把 `Sixlwa_userRow` 这个**全 hash** 写进选择器（宿主换构建即失配）。
+          // 稳定属性 user/steering 在前，`_userRow` 后缀只当 hash-immune 候选；
+          // 候选是否真是用户消息由 userAnchorOf 的 flow-kind 判据决定。
+          const hit = e.target.closest(
+            '[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"], [class*="_userRow"]',
+          )
+          if (!hit) return
+          const block = userAnchorOf(hit)
+          if (!block) return
+          ensureUserActions(block)
+          if (!block.hasAttribute('data-mops-seq')) ensureAssign(__currentSessionId)
+        } catch {
+          /* noop */
+        }
+      }
+      document.addEventListener('mouseover', onMouseover, { passive: true })
+      disposers.push(() => document.removeEventListener('mouseover', onMouseover))
       // 0.25.0（手感）：滚动走 rAF 合并。
       //
       // 改前：`scroll` 上一次事件跑一次 `scan()`，而 scan 每次要做 **3 次全文档
@@ -700,6 +771,7 @@
         }
       }
       window.addEventListener('scroll', onScroll, { passive: true })
+      disposers.push(() => window.removeEventListener('scroll', onScroll))
       try {
         // 0.9.7（P1-2）回调过滤 + maxWait。
         // ① 过滤：整个 document.body 的 childList 海量 mutation（流式文本、
@@ -770,15 +842,28 @@
           attributes: true,
           attributeFilter: ['data-chat-node-key'],
         })
+        disposers.push(() => mo.disconnect())
       } catch {
         /* noop */
       }
-      window.addEventListener(CHANGED_EVENT, () => {
+      var onChanged = () => {
         try {
           document.querySelectorAll('[data-mops-seq]').forEach(b => b.removeAttribute('data-mops-seq'))
         } catch {
           /* noop */
         }
+      }
+      window.addEventListener(CHANGED_EVENT, onChanged)
+      disposers.push(() => window.removeEventListener(CHANGED_EVENT, onChanged))
+      // 卸载时清掉在途定时器：rAF 合并的滚动、300ms 兜底刷新、200ms 扫描防抖。
+      // 不清的话旧闭包会在卸载后再跑一次 scan，拿旧 sid 给新会话的 DOM 打标。
+      disposers.push(() => {
+        rafPending = false
+        refreshEpoch += 1
+        if (refreshTimer) clearTimeout(refreshTimer)
+        refreshTimer = null
+        if (scan && scan._t) clearTimeout(scan._t)
+        if (scan) scan._t = null
       })
       // 样式：与官方 action 按钮同款（28px、ghost），可见性继承宿主动作行
       try {

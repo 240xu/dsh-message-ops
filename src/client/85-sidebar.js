@@ -1,7 +1,27 @@
     // ══ 85-sidebar · 侧栏菜单注入 ══
     function installSidebarOps() {
-      if (window.__dshMessageOpsSidebarInstalled) return
-      window.__dshMessageOpsSidebarInstalled = true
+      // 0.48.2：与聊天注入器同一套「按模块实例判重」的安装记录。
+      // HMR 重新求值后旧模块的观察器仍在跑（用旧闭包的字典/状态），必须由新模块接管。
+      const prev = window.__dshMessageOpsSidebarInstalled
+      if (prev && prev.token === MODULE_TOKEN) return
+      if (prev && typeof prev.dispose === 'function') {
+        try {
+          prev.dispose()
+        } catch {
+          /* 旧实例清理失败不阻断新实例 */
+        }
+      }
+      var observer = null
+      window.__dshMessageOpsSidebarInstalled = {
+        token: MODULE_TOKEN,
+        dispose: () => {
+          try {
+            if (observer) observer.disconnect()
+          } catch {
+            /* 已断开 */
+          }
+        },
+      }
       try {
         ensureSidebarOpsItem()
       } catch (e) {
@@ -25,7 +45,7 @@
           }
         }, 0)
       }
-      var observer = new MutationObserver(function (mutations) {
+      observer = new MutationObserver(function (mutations) {
         for (var i = 0; i < mutations.length; i++) {
           var added = mutations[i].addedNodes
           for (var j = 0; j < added.length; j++) {
@@ -126,10 +146,15 @@
       // emitChanged = 作废消息读缓存 + 清 rowsCache TTL + 广播 CHANGED
       // （dock 重拉 / 已打标 seq 摘牌），一次写只做一次。
       emitChanged()
+      // 0.48.2：写完成时用户可能已经切到别的会话 —— 此时不能把界面**拉回**旧会话。
+      // `safeOpenSession` 是全局导航动作（`uiWorkspace.openSession`），不判当前会话
+      // 就会在慢请求落定时抢走用户正在看的会话。仍停在同一会话才重建视图；
+      // 当前会话未知（dock 未挂载/老宿主）时保持旧行为。
+      const stillHere = !__currentSessionId || bareSessionId(__currentSessionId) === bareSessionId(rawSid)
       // 0.26.0：统一走 safeOpenSession。原实现只在 __MOPS_DEBUG 下才 warn，
       // 而这段注释本身就把「静默吞掉 → 视图重建从未生效」写成了事故档案 ——
       // 现在无条件 warn（排障时不必先知道要开哪个开关）。
-      safeOpenSession(rawSid, 'after-write')
+      if (stillHere) safeOpenSession(rawSid, 'after-write')
       const bare = bareSessionId(rawSid)
       // 0.25.0（手感）：三连 [150,700,1600] → 立即一次（__refreshSurface 自带
       // 300ms 尾随防抖）。视图重建后的「重算隐藏」兜底必须留，只是不再白等 1.6s。
