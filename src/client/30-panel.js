@@ -114,6 +114,32 @@
         ensurePanelStyle()
         const handler = e => {
           const d = e && e.detail ? e.detail : {}
+          // 0.54.0：回收站专用入口（shell.overlay 的胶囊）。没有 sessionId ——
+          // 最后一个会话被删掉后用户也需要能进回收站把它恢复回来。
+          if (d.trashOnly === true) {
+            loadSeqRef.current += 1
+            trashSeqRef.current += 1
+            detailReq.current += 1
+            setTarget(null)
+            setOpen(true)
+            setTab('trash')
+            setState('idle')
+            setMessages([])
+            setHits(null)
+            setPicked(null)
+            setDetail('')
+            setDetailState('idle')
+            setTrashState('idle')
+            setTrashError(null)
+            setConfirmDelete(false)
+            setConfirmAction(null)
+            setPurgeId(null)
+            setError(null)
+            setActionError(null)
+            setDone('')
+            setScrollTop(0)
+            return
+          }
           if (!d.sessionId) return
           const active = document.activeElement
           if (!panelRef.current || !panelRef.current.contains(active)) triggerRef.current = active
@@ -861,9 +887,11 @@
 
       if (!open) return null
 
+      // 0.54.0：回收站专用入口下 target 为 null，所有渲染期 `target.*` 取值统一走它。
+      const targetRunning = !!(target && target.running === true)
       const pickedLive = picked ? messages.find(m => m.seq === picked.seq) || picked : null
       // 0.52.0：尾窗只读模式下所有写动作禁用（服务端会 413）。
-      const canAct = !busy && !target.running && !partialInfo && pickedLive && !pickedLive.shadowed
+      const canAct = !busy && !targetRunning && !partialInfo && pickedLive && !pickedLive.shadowed
       // 0.20.0（bug-hunt H-1 / M-3）：AI 消息回滚已在 0.19.0 从动作区下线
       // （用户明确要求「回撤是用户消息那边的用处」）。面板不能留一个
       // 「能回滚 AI 消息却静默不回填」的旁路，故回滚按钮同样限定为用户消息。
@@ -873,17 +901,21 @@
       const revertCount = revertImpact.length
       const revertVisibleCount = revertImpact.filter(m => m.visible).length
       const revertEnd = revertImpact.reduce((max, m) => Math.max(max, m.seq), pickedLive ? pickedLive.seq : 0)
-      const expectedDeleteTitle = target.expectedTitle || ''
+      const expectedDeleteTitle = (target && target.expectedTitle) || ''
       // 0.12.0：分叉/编辑只对**用户消息**成立（与 opencode 一致：fork 的语义是
       // 「这句话说错了，拿回去重说」，AI 消息没有可回填的原文）。
       const pickedIsUser = !!pickedLive && pickedLive.role === 'user'
-      const canFork = !busy && !target.running && pickedIsUser && !pickedLive.shadowed && pickedLive.seq > 0
+      // 0.54.0：只读尾窗下分叉也要禁用 —— 分叉要按 seq 建子会话，尾窗外的坐标不可信。
+      const canFork =
+        !busy && !targetRunning && !partialInfo && pickedIsUser && !pickedLive.shadowed && pickedLive.seq > 0
       // MED-5：只有**真拉到全文**才允许编辑。detail 在 /text 失败时会退化成
       // snippet，而 snippet 被服务端硬截断到 160 字（session-file.js:331）——
       // 拿它冒充原文会让用户改完发出时静默丢掉后半段。
-      const deleteBlockedReason = target.running
+      const deleteBlockedReason = targetRunning
         ? t('panel.running')
-        : state !== 'ready'
+        : partialInfo
+          ? t('panel.partialReadonlyShort')
+          : state !== 'ready'
           ? state === 'error'
             ? t('panel.loadFail')
             : t('panel.loading')
@@ -891,7 +923,12 @@
             ? t('panel.deleteUnavailable')
             : ''
       const canConfirmDelete =
-        !busy && state === 'ready' && !target.running && !!expectedDeleteTitle && confirmTitle.trim() === expectedDeleteTitle
+        !busy &&
+        state === 'ready' &&
+        !targetRunning &&
+        !partialInfo &&
+        !!expectedDeleteTitle &&
+        confirmTitle.trim() === expectedDeleteTitle
       const start = Math.min(Math.max(0, rows.length - 1), Math.max(0, Math.floor(scrollTop / PANEL_ROW_H) - 6))
       const end = Math.min(rows.length, start + Math.ceil(viewport / PANEL_ROW_H) + 12)
       const windowRows = rows.slice(start, end)
@@ -933,9 +970,13 @@
               React.createElement(
                 'div',
                 { className: 'mopsPanelTitle', id: 'mops-panel-title' },
-                target.title || target.expectedTitle || target.sessionId,
+                target ? target.title || target.expectedTitle || target.sessionId : t('panel.trash'),
               ),
-              React.createElement('div', { className: 'mopsPanelSub', id: 'mops-panel-session' }, target.sessionId),
+              React.createElement(
+                'div',
+                { className: 'mopsPanelSub', id: 'mops-panel-session' },
+                target ? target.sessionId : t('panel.trashSub'),
+              ),
             ),
             React.createElement(
               'button',
@@ -1009,7 +1050,7 @@
               ]
             })(),
           ),
-          target.running && tab === 'messages' && !confirmAction
+          targetRunning && tab === 'messages' && !confirmAction
             ? React.createElement('div', { className: 'mopsBanner warn' }, t('panel.running'))
             : null,
           (actionError || error) && !confirmAction
@@ -1427,7 +1468,7 @@
                       deleteBlockedReason
                         ? React.createElement('div', { className: 'mopsBanner warn', role: 'status' }, deleteBlockedReason)
                         : null,
-                      target.running
+                      targetRunning
                         ? React.createElement('div', { className: 'mopsBanner warn', role: 'status' }, t('panel.running'))
                         : null,
                       deleteError ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, deleteError) : null,
@@ -1437,8 +1478,8 @@
                         autoFocus: true,
                         'aria-label': t('panel.deleteSessionHint'),
                         'aria-describedby': 'mops-delete-hint',
-                        placeholder: expectedDeleteTitle || target.title || target.sessionId,
-                        disabled: !!busy || target.running || !expectedDeleteTitle,
+                        placeholder: expectedDeleteTitle || (target ? target.title || target.sessionId : ''),
+                        disabled: !!busy || targetRunning || !expectedDeleteTitle,
                         onChange: e => setConfirmTitle(e.target.value),
                         onKeyDown: e => {
                           if (e.key === 'Enter') {

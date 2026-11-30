@@ -74,6 +74,10 @@ test('面板：partial 响应 → 只读横幅（窗口大小 + 行数）+ 写�
     const enabled = h.findAll(n => n.type === 'button' && !(n.props && n.props.disabled))
     const dangerEnabled = enabled.filter(n => String((n.props && n.props.className) || '').includes('danger'))
     assert.equal(dangerEnabled.length, 0, '只读模式下不得有可用的破坏性按钮')
+    // 0.54.0：分叉与「删除整条会话」同样必须禁用（旧宿主实测这两处仍可点）
+    const labels = enabled.map(n => String((n.props && (n.props['aria-label'] || n.props.title)) || ''))
+    assert.equal(labels.filter(l => /分叉|fork/i.test(l)).length, 0, '只读模式下分叉必须禁用')
+    assert.equal(labels.filter(l => /删除整条会话|delete session/i.test(l)).length, 0, '只读模式下删除整条会话必须禁用')
   } finally {
     h.dispose()
   }

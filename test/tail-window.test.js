@@ -6,8 +6,9 @@
  * （zstd 帧边界定位 + 只解压尾部帧），响应带
  *   partial:true / partialReason:'log-too-large' / partialWindowBytes / partialFromSeq
  *   / derivedFrom:'disk-tail'
- * 且 seq 保留真实值；`/search`、`/text`、`/revert`、`/delete`、`/restore` 维持 413；
- * 不超限的普通会话行为一字不变。
+ * 且 seq 保留真实值；`/search` 降级为尾窗内检索并标 partial（0.53.0），`/text` 只给
+ * 尾窗内的消息行（其余 413，见 test/text-tail-window.test.js），`/revert`、`/delete`、
+ * `/restore` 维持 413；不超限的普通会话行为一字不变。
  *
  * 夹具用**真机事件形状**（turn/start→step/start→request/header{header:{config,
  * tools:[非空]}}→system/user/assistant→step/end→turn/end），多帧 + 把 maxLogBytes
@@ -351,7 +352,7 @@ test('写入仍 413：/revert /delete /restore（磁盘面与 live 面同一道�
   assert.equal(restored.status, 413)
 })
 
-test('0.53.0：/search 降级为「尾窗内检索」并标 partial；/text 仍 413', async t => {
+test('0.53.0：/search 降级为「尾窗内检索」并标 partial；/text 只给尾窗内消息行', async t => {
   withSmallLogLimit(t)
   // 不带 tailWindow 的调用（如内部直调、工具）仍是 413 —— 闸还在。
   await assert.rejects(() => _internals.opsSearch(plainCtx, SID_TAIL, '用户'), err => {
@@ -365,10 +366,16 @@ test('0.53.0：/search 降级为「尾窗内检索」并标 partial；/text 仍 
   assert.equal(search.payload.partial, true)
   assert.equal(search.payload.partialReason, 'log-too-large')
   assert.ok(search.payload.results.length >= 1, '尾窗内的命中必须能查到')
-  // `/text` 仍 413：尾窗无法保证「任意 seq 都能取到全文」。
+  // `/text`：尾窗内的消息行可取（partial），窗口内但非消息行 / 窗口外仍是 413。
+  // 该夹具的默认 4MB 窗口覆盖整份小文件，窗口内消息行（seq 4 = 首轮 user/message）。
+  const textOk = await call('GET', `/api/message-ops/text?sessionId=${SID_TAIL}&seq=4`)
+  assert.equal(textOk.status, 200)
+  assert.equal(textOk.payload.partial, true)
+  assert.equal(textOk.payload.text, '用户第 1 轮：请检查构建状态')
+  // seq 9 是 step/start（窗口内非消息行）→ 413，不是 404。
   const text = await call('GET', `/api/message-ops/text?sessionId=${SID_TAIL}&seq=9`)
   assert.equal(text.status, 413)
-  assert.match(text.payload.error, /compressed, limit /)
+  assert.match(text.payload.error, /read-only tail window/)
   assert.match(text.payload.error, /raising config\.maxLogBytes/)
 })
 

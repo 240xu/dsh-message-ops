@@ -68,6 +68,17 @@ window.__ModuleLoader__.load({
        */
       actionsShape: /^[A-Za-z0-9-]{6}_actions$/,
       /**
+       * 动作行的**宿主自有判据**（0.54.0）：0.2.3 里 `*_actions` 形状不再唯一 ——
+       * 实测同一 bundle 内还有 `TS9iAW_actions`（TurnTailNodeView 动作行）与
+       * `hWmORq_actions`（AssistantMarkdown 代码块动作行）。当宿主换 hash 时，形状兜底
+       * 可能把按钮挂进**助手侧**动作行或代码块动作行。
+       *
+       * `MessageIconActions`（官方用户消息动作行）独有 `data-clock="start|end"`，
+       * 所以形状兜底再要求这个属性；老宿主（0.2.2-rc.5）没有它，则退回纯形状匹配
+       * （现状行为，不因这条加固而丢失旧宿主支持）。
+       */
+      actionsClockAttr: 'data-clock',
+      /**
        * 用户行（`MessageItem` 容器）的 **hash-agnostic 形状**，只服务「整棵子树
        * 都没有 `data-chat-node-key`」的极老宿主兜底（0.1.x）。当前宿主的锚点判据是
        * `data-chat-flow-kind="user"|"steering"` + 最近的 `data-chat-node-key`，
@@ -81,6 +92,18 @@ window.__ModuleLoader__.load({
       if (!el || el.nodeType !== 1) return false
       const cls = (el.getAttribute && el.getAttribute('class')) || ''
       return String(cls).split(/\s+/).some(c => HOST_CLS.actionsShape.test(c))
+    }
+    /**
+     * 形状兜底是否可信（0.54.0）：0.2.3 有多条 `*_actions`，只有用户消息动作行带
+     * `data-clock`。宿主**整体**都不带该属性时（0.2.2-rc.5）退回纯形状匹配，
+     * 避免把旧宿主直接判死；带该属性则必须命中，否则不认。
+     */
+    const hostActionsClockSeen = root =>
+      !!(root && root.querySelector && root.querySelector('[' + HOST_CLS.actionsClockAttr + ']'))
+    const isCredibleActionsRow = (el, root) => {
+      if (!isHostActionsRow(el)) return false
+      if (!hostActionsClockSeen(root)) return true
+      return !!(el.getAttribute && el.getAttribute(HOST_CLS.actionsClockAttr) !== null)
     }
     /** 元素是否**形状上**是宿主用户行（见 `HOST_CLS.userRowShape`）。 */
     const isHostUserRow = el => {
@@ -98,7 +121,7 @@ window.__ModuleLoader__.load({
       const exact = root.querySelectorAll('[class*="' + HOST_CLS.actions + '"]')
       for (const el of exact) out.push(el)
       for (const el of root.querySelectorAll('[class*="_actions"]')) {
-        if (out.indexOf(el) === -1 && isHostActionsRow(el)) out.push(el)
+        if (out.indexOf(el) === -1 && isCredibleActionsRow(el, root)) out.push(el)
       }
       return out
     }
@@ -119,7 +142,6 @@ window.__ModuleLoader__.load({
     var setReadTimeoutForTests = ms => {
       __readTimeoutMs = Number.isSafeInteger(ms) && ms > 0 ? ms : 15000
     }
-    var getReadTimeoutForTests = () => __readTimeoutMs
     var __messagesMemo = { url: null, at: 0, p: null, settled: false }
     var invalidateMessagesMemo = () => {
       __messagesMemo = { url: null, at: 0, p: null, settled: false }
@@ -443,6 +465,7 @@ window.__ModuleLoader__.load({
       'redo.desc': '把回滚掉的消息重新放回对话',
       'panel.messages': '消息',
       'panel.trash': '回收站',
+      'panel.trashSub': '已删除的会话（可恢复或永久删除）',
       'panel.search': '搜索当前会话',
       'panel.searchHint': '搜索全文，不只是摘要',
       'panel.all': '全部',
@@ -455,6 +478,9 @@ window.__ModuleLoader__.load({
       'panel.partialReadonly':
         '只读：会话日志过大（{size}），仅显示最近 {n} 条消息；回滚/删除/恢复已停用（避免写出错误的遮蔽记录）。',
       'panel.partialUnknown': '只读：会话日志过大，仅显示最近的一部分消息；写操作已停用。',
+      'panel.partialReadonlyShort': '只读模式（会话日志过大），不能删除整条会话/分叉。',
+      'chip.trash': '回收站 · {n}',
+      'chip.trashHint': '打开回收站（可恢复或永久删除已删除的会话）',
       'panel.searchFail': '搜索失败：',
       'panel.empty': '没有可显示的消息。',
       'panel.noMatch': '没有匹配结果。',
@@ -586,6 +612,7 @@ window.__ModuleLoader__.load({
       'redo.desc': 'Put the reverted message back into the conversation',
       'panel.messages': 'Messages',
       'panel.trash': 'Trash',
+      'panel.trashSub': 'Deleted sessions (restore or delete permanently)',
       'panel.search': 'Search this session',
       'panel.searchHint': 'Search full text, not just snippets',
       'panel.all': 'All',
@@ -599,6 +626,9 @@ window.__ModuleLoader__.load({
         'Read-only: the session log is too large ({size}); showing the newest {n} messages. Revert/delete/restore are disabled to avoid writing an incorrect shadow record.',
       'panel.partialUnknown':
         'Read-only: the session log is too large; showing only the newest messages. Write actions are disabled.',
+      'panel.partialReadonlyShort': 'Read-only mode (session log too large): deleting the whole session or forking is disabled.',
+      'chip.trash': 'Trash · {n}',
+      'chip.trashHint': 'Open the trash to restore or permanently delete deleted sessions',
       'panel.searchFail': 'Search failed: ',
       'panel.empty': 'No messages to show.',
       'panel.noMatch': 'No matches.',
@@ -892,6 +922,10 @@ window.__ModuleLoader__.load({
           '.mopsPanel{width:560px;max-width:min(560px,100%);height:min(760px,100%);max-height:100%;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);border:1px solid var(--dsw-alias-border-l2,#e6e6e6);box-shadow:0 24px 64px rgba(15,17,21,.24);font-family:inherit;font-size:13px;line-height:1.45;animation:mopsRise .16s cubic-bezier(.2,.8,.3,1)}',
           '@media(prefers-reduced-motion:reduce){.mopsPanelScrim,.mopsPanel{animation:none}}',
           '.mopsPanel *{box-sizing:border-box}',
+          // 0.54.0：回收站入口胶囊（shell.overlay，常驻可用；仅在回收站非空时渲染）
+          '.mopsTrashChip{position:fixed;right:16px;bottom:16px;z-index:40;display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);box-shadow:0 6px 20px rgba(15,17,21,.16);font:inherit;font-size:12px;line-height:1.2;cursor:pointer}',
+          '.mopsTrashChip:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14))}',
+          '.mopsTrashChip:focus-visible{outline:2px solid var(--dsw-alias-interactive-border-focus,#2f6feb);outline-offset:2px}',
           '.mopsPanel button{font:inherit;color:inherit;border-radius:0}',
           '.mopsPanelHead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 18px 12px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6e6e6)}',
           '.mopsPanelKicker{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
@@ -1086,6 +1120,32 @@ window.__ModuleLoader__.load({
         ensurePanelStyle()
         const handler = e => {
           const d = e && e.detail ? e.detail : {}
+          // 0.54.0：回收站专用入口（shell.overlay 的胶囊）。没有 sessionId ——
+          // 最后一个会话被删掉后用户也需要能进回收站把它恢复回来。
+          if (d.trashOnly === true) {
+            loadSeqRef.current += 1
+            trashSeqRef.current += 1
+            detailReq.current += 1
+            setTarget(null)
+            setOpen(true)
+            setTab('trash')
+            setState('idle')
+            setMessages([])
+            setHits(null)
+            setPicked(null)
+            setDetail('')
+            setDetailState('idle')
+            setTrashState('idle')
+            setTrashError(null)
+            setConfirmDelete(false)
+            setConfirmAction(null)
+            setPurgeId(null)
+            setError(null)
+            setActionError(null)
+            setDone('')
+            setScrollTop(0)
+            return
+          }
           if (!d.sessionId) return
           const active = document.activeElement
           if (!panelRef.current || !panelRef.current.contains(active)) triggerRef.current = active
@@ -1833,9 +1893,11 @@ window.__ModuleLoader__.load({
 
       if (!open) return null
 
+      // 0.54.0：回收站专用入口下 target 为 null，所有渲染期 `target.*` 取值统一走它。
+      const targetRunning = !!(target && target.running === true)
       const pickedLive = picked ? messages.find(m => m.seq === picked.seq) || picked : null
       // 0.52.0：尾窗只读模式下所有写动作禁用（服务端会 413）。
-      const canAct = !busy && !target.running && !partialInfo && pickedLive && !pickedLive.shadowed
+      const canAct = !busy && !targetRunning && !partialInfo && pickedLive && !pickedLive.shadowed
       // 0.20.0（bug-hunt H-1 / M-3）：AI 消息回滚已在 0.19.0 从动作区下线
       // （用户明确要求「回撤是用户消息那边的用处」）。面板不能留一个
       // 「能回滚 AI 消息却静默不回填」的旁路，故回滚按钮同样限定为用户消息。
@@ -1845,17 +1907,21 @@ window.__ModuleLoader__.load({
       const revertCount = revertImpact.length
       const revertVisibleCount = revertImpact.filter(m => m.visible).length
       const revertEnd = revertImpact.reduce((max, m) => Math.max(max, m.seq), pickedLive ? pickedLive.seq : 0)
-      const expectedDeleteTitle = target.expectedTitle || ''
+      const expectedDeleteTitle = (target && target.expectedTitle) || ''
       // 0.12.0：分叉/编辑只对**用户消息**成立（与 opencode 一致：fork 的语义是
       // 「这句话说错了，拿回去重说」，AI 消息没有可回填的原文）。
       const pickedIsUser = !!pickedLive && pickedLive.role === 'user'
-      const canFork = !busy && !target.running && pickedIsUser && !pickedLive.shadowed && pickedLive.seq > 0
+      // 0.54.0：只读尾窗下分叉也要禁用 —— 分叉要按 seq 建子会话，尾窗外的坐标不可信。
+      const canFork =
+        !busy && !targetRunning && !partialInfo && pickedIsUser && !pickedLive.shadowed && pickedLive.seq > 0
       // MED-5：只有**真拉到全文**才允许编辑。detail 在 /text 失败时会退化成
       // snippet，而 snippet 被服务端硬截断到 160 字（session-file.js:331）——
       // 拿它冒充原文会让用户改完发出时静默丢掉后半段。
-      const deleteBlockedReason = target.running
+      const deleteBlockedReason = targetRunning
         ? t('panel.running')
-        : state !== 'ready'
+        : partialInfo
+          ? t('panel.partialReadonlyShort')
+          : state !== 'ready'
           ? state === 'error'
             ? t('panel.loadFail')
             : t('panel.loading')
@@ -1863,7 +1929,12 @@ window.__ModuleLoader__.load({
             ? t('panel.deleteUnavailable')
             : ''
       const canConfirmDelete =
-        !busy && state === 'ready' && !target.running && !!expectedDeleteTitle && confirmTitle.trim() === expectedDeleteTitle
+        !busy &&
+        state === 'ready' &&
+        !targetRunning &&
+        !partialInfo &&
+        !!expectedDeleteTitle &&
+        confirmTitle.trim() === expectedDeleteTitle
       const start = Math.min(Math.max(0, rows.length - 1), Math.max(0, Math.floor(scrollTop / PANEL_ROW_H) - 6))
       const end = Math.min(rows.length, start + Math.ceil(viewport / PANEL_ROW_H) + 12)
       const windowRows = rows.slice(start, end)
@@ -1905,9 +1976,13 @@ window.__ModuleLoader__.load({
               React.createElement(
                 'div',
                 { className: 'mopsPanelTitle', id: 'mops-panel-title' },
-                target.title || target.expectedTitle || target.sessionId,
+                target ? target.title || target.expectedTitle || target.sessionId : t('panel.trash'),
               ),
-              React.createElement('div', { className: 'mopsPanelSub', id: 'mops-panel-session' }, target.sessionId),
+              React.createElement(
+                'div',
+                { className: 'mopsPanelSub', id: 'mops-panel-session' },
+                target ? target.sessionId : t('panel.trashSub'),
+              ),
             ),
             React.createElement(
               'button',
@@ -1981,7 +2056,7 @@ window.__ModuleLoader__.load({
               ]
             })(),
           ),
-          target.running && tab === 'messages' && !confirmAction
+          targetRunning && tab === 'messages' && !confirmAction
             ? React.createElement('div', { className: 'mopsBanner warn' }, t('panel.running'))
             : null,
           (actionError || error) && !confirmAction
@@ -2399,7 +2474,7 @@ window.__ModuleLoader__.load({
                       deleteBlockedReason
                         ? React.createElement('div', { className: 'mopsBanner warn', role: 'status' }, deleteBlockedReason)
                         : null,
-                      target.running
+                      targetRunning
                         ? React.createElement('div', { className: 'mopsBanner warn', role: 'status' }, t('panel.running'))
                         : null,
                       deleteError ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, deleteError) : null,
@@ -2409,8 +2484,8 @@ window.__ModuleLoader__.load({
                         autoFocus: true,
                         'aria-label': t('panel.deleteSessionHint'),
                         'aria-describedby': 'mops-delete-hint',
-                        placeholder: expectedDeleteTitle || target.title || target.sessionId,
-                        disabled: !!busy || target.running || !expectedDeleteTitle,
+                        placeholder: expectedDeleteTitle || (target ? target.title || target.sessionId : ''),
+                        disabled: !!busy || targetRunning || !expectedDeleteTitle,
                         onChange: e => setConfirmTitle(e.target.value),
                         onKeyDown: e => {
                           if (e.key === 'Enter') {
@@ -4314,14 +4389,25 @@ window.__ModuleLoader__.load({
             syncSyntheticTurnStyle((d && d.messages) || [], sid)
             // 0.52.0：超大会话的只读尾窗（partial）—— 遮蔽集只覆盖尾窗，注入按钮
             // 会得到「点了必 413」的死操作；scan 见到 partial 直接不注入。
+            const partial = d && d.partial === true
             rowsCache = {
               sid: sid,
               rows: rows,
               idx: idx,
               at: Date.now(),
               running: d && d.running === true,
-              partial: d && d.partial === true,
+              partial: partial,
               partialFromSeq: d && Number.isSafeInteger(d.partialFromSeq) ? d.partialFromSeq : null,
+            }
+            // 0.54.0：partial 结果一到就**立即**摘掉可能已注入的动作按钮 —— 旧实现只在
+            // 下一次 scan 里摘，首次 scan 早于响应时按钮会短暂残留（旧宿主实测 2 个）。
+            // 摘除是幂等的、纯 DOM，不触发额外请求。
+            if (partial) {
+              try {
+                removeUserActions(document)
+              } catch {
+                /* never crash the UI */
+              }
             }
             return rowsCache
           })
@@ -5656,6 +5742,64 @@ window.__ModuleLoader__.load({
       } catch (e) {}
     }
 
+    // ══ 88-trash-chip · 空工作区/无会话时的回收站入口（0.54.0） ══
+    //
+    // 缺陷（旧宿主实测）：面板唯一入口在「会话头部动作」槽，属于 per-session。
+    // 用户把工作区里**最后一个**会话删进回收站后，侧栏空、主区回「选择工作区」，
+    // 手里没有任何 UI 入口能进回收站恢复 —— 回收站里的会话在 UI 上等于永久丢失。
+    //
+    // 修法：在 `shell.overlay`（shell 级、任何页面状态都在）渲染一个只在回收站
+    // **非空**时才出现的小胶囊；点击打开面板的回收站 tab（不需要 sessionId）。
+    // 不轮询：mount 时拉一次，之后靠 `dsh-message-ops:changed`（写操作后广播）与
+    // 会话切换事件刷新，外加 5 分钟兜底重拉（回收站条目会自行过期）。
+    const TRASH_CHIP_POLL_MS = 300000
+
+    function TrashChip(props) {
+      const t = (props && props.t) || __t
+      useLocaleRevision()
+      const [count, setCount] = useState(0)
+      const reqSeq = useRef(0)
+      const load = useCallback(async () => {
+        const requestId = ++reqSeq.current
+        try {
+          const r = await readOpsJson(await fetchWithTimeout('/api/message-ops/session/trash', undefined, __readTimeoutMs))
+          if (requestId !== reqSeq.current) return
+          if (!r.ok) return
+          const entries = Array.isArray(r.data.entries) ? r.data.entries : []
+          setCount(entries.length)
+        } catch {
+          /* 入口探测失败不打扰用户：保持上一次读数 */
+        }
+      }, [])
+      useEffect(() => {
+        void load()
+        const onChanged = () => void load()
+        window.addEventListener(CHANGED_EVENT, onChanged)
+        window.addEventListener(SESSION_EVENT, onChanged)
+        const timer = setTimeout(() => void load(), TRASH_CHIP_POLL_MS)
+        return () => {
+          window.removeEventListener(CHANGED_EVENT, onChanged)
+          window.removeEventListener(SESSION_EVENT, onChanged)
+          clearTimeout(timer)
+        }
+      }, [load])
+      if (count <= 0) return null
+      return React.createElement(
+        'button',
+        {
+          type: 'button',
+          className: 'mopsTrashChip',
+          'data-dsh-message-ops': 'trash-chip',
+          title: t('chip.trashHint'),
+          'aria-label': t('chip.trash', { n: count }),
+          onClick: () => {
+            window.dispatchEvent(new CustomEvent(EVENT, { detail: { trashOnly: true } }))
+          },
+        },
+        t('chip.trash', { n: count }),
+      )
+    }
+
     // ══ 90-apply · 插件装配（apply / 槽注册 / __test） ══
     function apply(ctx) {
       __sessionsSvc = ctx.get('sessions')
@@ -5732,6 +5876,19 @@ window.__ModuleLoader__.load({
           OpsPanel,
         ),
       )
+      // 0.54.0：回收站入口。（会话头部槽是 per-session，最后一个会话删掉后
+      // 用户就没有任何入口能恢复它 —— 见 88-trash-chip 的说明。）
+      ctx.slots.inject(OVERLAY_SLOT, () =>
+        ctx.slots.register(
+          {
+            name: OVERLAY_SLOT,
+            id: 'message-ops-trash-chip',
+            order: 102,
+            ...(__locale ? { locale: NS } : {}),
+          },
+          TrashChip,
+        ),
+      )
       installSidebarOps()
       installUserRevertInjector()
     }
@@ -5748,7 +5905,6 @@ window.__ModuleLoader__.load({
         promptEditedText,
         EDIT_SOURCE,
         // 0.28.0 就地编辑（替代浮层）：真执行测试面
-        IE_CLASS,
         openInlineEdit,
         closeInlineEdit,
         rehydrateInlineEdit,
@@ -5758,7 +5914,6 @@ window.__ModuleLoader__.load({
         panelEscapeAction,
         fetchWithTimeout,
         setReadTimeoutForTests,
-        getReadTimeoutForTests,
         // 0.24.0 P4：按会话隔离的 InputActions 访问面（真执行测试用）
         rememberInputActions,
         forgetInputActions,
@@ -5780,6 +5935,22 @@ window.__ModuleLoader__.load({
         activeMarkers,
         // 0.32.2：/undo 的会话守卫（缓存必须属于当前会话）
         lastRevertable,
+        // 0.53.1：注入器 rowsCache 的**只读快照**（测试观测口）。
+        // 滚动 → rAF → scan → fetchRows 是一条异步链，没有可观察的完成信号时
+        // 测试只能 `sleep(ms)` 赌它跑完 —— 慢机上就是假红。这里交出的是一份
+        // 标量快照（rows 是行数，不是行数组），既改不动缓存本体，也不把闭包
+        // 里的函数/大对象漏出去；未装注入器时返回 null。
+        peekRowsCache: () => {
+          const cache = __peekRowsCache ? __peekRowsCache() : null
+          if (!cache) return null
+          return {
+            sid: cache.sid,
+            at: cache.at,
+            partial: cache.partial === true,
+            running: cache.running === true,
+            rows: Array.isArray(cache.rows) ? cache.rows.length : 0,
+          }
+        },
       },
     }
   },

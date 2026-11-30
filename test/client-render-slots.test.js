@@ -22,7 +22,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mountClient } from './_render.js'
 import { readSource } from './_source.js'
-import { quarantineTimers } from './_timers.js'
+import { quarantineTimers, waitFor } from './_timers.js'
 
 const src = readSource()
 const BARE = '44444444-5555-4666-8777-888888888888'
@@ -77,10 +77,22 @@ const userMsg = (seq, text, extra = {}) => ({
   ...extra,
 })
 
-/** 挂上会话并把 injector 的 rowsCache 真正填好（滚动 → rAF → scan → ensureAssign）。 */
-async function primeRowsCache(h) {
+/**
+ * 挂上会话并把 injector 的 rowsCache 真正填好（滚动 → rAF → scan → ensureAssign）。
+ *
+ * 0.53.1：这条链是异步的，旧写法 `sleep(60)` 是在赌它跑完 —— 慢机上
+ * `/messages` 回得慢一点，rowsCache 仍指向旧会话，后续断言就假红。
+ * 现在等 `__test.peekRowsCache()` 这个只读快照落到目标会话（行数 > 0）。
+ * @param h harness
+ * @param {string} [bareSid] 期望的裸 uuid（默认 BARE）
+ */
+async function primeRowsCache(h, bareSid = BARE) {
   h.g.window.dispatchEvent({ type: 'scroll' })
-  await new Promise(r => setTimeout(r, 60))
+  const ok = await waitFor(() => {
+    const cache = h.api.__test.peekRowsCache()
+    return !!cache && cache.sid === bareSid && cache.rows > 0
+  })
+  assert.ok(ok, '滚动后 rowsCache 必须在超时前落地；实际: ' + JSON.stringify(h.api.__test.peekRowsCache()))
   await h.settle()
 }
 
@@ -270,7 +282,7 @@ test('/undo 会话守卫：切到会话 B 后不得拿 A 缓存的 seq 发 /reve
     assert.equal(toasts.at(-1).kind, 'error')
 
     // B 的扫描落地后再 /undo：用 B 自己的目标
-    await primeRowsCache(h)
+    await primeRowsCache(h, BARE_B)
     assert.equal(source.matchEnter(null, '/undo'), 'handled')
     await h.settle()
     assert.deepEqual(posts, [{ sessionId: BARE_B, seq: 9 }])
@@ -342,6 +354,49 @@ test('/redo：无活跃 marker 只报错；有 marker 用 marker seq 调 /restor
     assert.equal(toasts.at(-1).msg, '已恢复上一条被回滚的消息')
     assert.equal(toasts.at(-1).kind, 'ok')
     assert.ok(changes.length > before, '写盘成功后必须 emitChanged（作废缓存 + dock 重拉）')
+  } finally {
+    h.dispose()
+    timers.restore()
+  }
+})
+
+test('慢机不假红：/messages 延迟 200ms 时「滚动 → rowsCache → /undo」仍靠事件推进', async () => {
+  const timers = quarantineTimers()
+  const posts = []
+  const messageDelays = []
+  const fetch = async (url, init) => {
+    if (String(url).startsWith('/api/message-ops/messages')) {
+      const startedAt = Date.now()
+      await new Promise(r => setTimeout(r, 200))
+      messageDelays.push(Date.now() - startedAt)
+      return okRes({ session: { id: BARE }, running: false, messages: [userMsg(10, '慢机下的唯一一句')] })
+    }
+    if (url === '/api/message-ops/revert') {
+      posts.push(JSON.parse(init.body))
+      return okRes({})
+    }
+    return okRes({})
+  }
+  const it = fakeInputTriggers()
+  const h = mountClient(src, { fetch, services: { inputTriggers: it } })
+  h.g.window.__MOPS_TEST_INPUT_TRIGGERS = it
+  const toasts = captureToasts(h)
+  try {
+    const source = undoSource(h)
+    h.mount(h.component(DOCK_ID), { sessionId: SID })
+
+    // 旧写法在这里 sleep(60) 就断言 —— 200ms 的 /messages 还没回来，必假红。
+    await primeRowsCache(h)
+    assert.ok(messageDelays.length >= 1, 'primeRowsCache 返回时延迟中的 /messages 仍未回来；实际 rowsCache=' + JSON.stringify(h.api.__test.peekRowsCache()))
+    assert.ok(messageDelays[0] >= 190, '实测 /messages 延迟: ' + messageDelays[0] + 'ms')
+    assert.equal(posts.length, 0, '光挂会话/扫描不得发写请求')
+
+    assert.equal(source.matchEnter(null, '/undo'), 'handled')
+    await h.settle()
+    assert.deepEqual(posts, [{ sessionId: BARE, seq: 10 }], '慢机下 /undo 仍取到滚动后落地的缓存目标')
+    assert.equal(toasts.at(-1).msg, '已回滚上一条消息')
+    assert.equal(toasts.at(-1).kind, 'ok')
+    assert.equal(JSON.parse(h.g.localStorage.getItem(DRAFT_KEY + SID)).draft, '慢机下的唯一一句')
   } finally {
     h.dispose()
     timers.restore()

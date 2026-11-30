@@ -185,20 +185,22 @@ dsh plugin --profile web add file:C:/path/to/dsh-message-ops
   必须是 1MB–1GB 的整数；未知键直接报错。
   真机判定矩阵见 [E19 报告](docs/verification/2026-11-29-0.47.1-e19-trusted-hosts.md)。
 
-- **超大会话的读盘闸**：会话日志压缩后超过 `config.maxLogBytes`（默认 64MB）时，
-  插件**立刻**返回 `413`，而不是去全量读盘。实测一条 131MB（解压 1.0GB）的真实会话：
-  全量读要 **26.8s 且 RSS 2.1GB**（默认堆上限 2.24GB），且读盘是同步的 ——
-  会把宿主事件循环冻住几十秒。加闸后 **10ms / 53MB** 就返回可读错误：
-  `session log too large to load safely (131.0MB compressed, limit 64.0MB): …`。
-  确实要打开这种会话，先把 `maxLogBytes` 放宽（或 /compact、导出后再用）。
+- **超大会话：只读尾窗（0.52.0–0.54.0）**：会话日志压缩后超过 `config.maxLogBytes`
+  （默认 64MB）时，**读**接口不再全量读盘，而是只解压尾部有界窗口（4→64MB，按 zstd
+  帧边界对齐）：`/messages`、`/search`、`/text` 都返回最近内容并带 `partial*` 标记；
+  **写**接口（revert/delete/restore）仍然 `413` —— 尾窗算不出窗口外的遮蔽区间，
+  写出 marker 会是错的（例外：会话已被宿主加载，事件本体在内存，允许写）。
+  实测一条 131MB（解压 1.0GB）的真实会话：全量读要 **26.8s / RSS 2.1GB**；
+  尾窗冷读 **0.58s / +56MB**，命中缓存 **3–5ms / +0MB**，`/text` 命中 **1.9ms**。
+  确实要完整处理这种会话，先把 `maxLogBytes` 放宽（或 /compact、导出后再用）。
 
 ## 端点
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET  | `/api/message-ops/messages?sessionId=<id>` | 消息级列表（磁盘真相 + 可见性标注 + running 状态）。顶层：`ok/session/running/runningSource/total/visibleCount/shadowedCount/markerCount/turnEndSeq/messages/derivedFrom/frames`；行：`seq/type/role/id/marker/snippet/fullText/range/sourceKind/replayed/replayedFrom/restoresSeq/time/turn/syntheticTurn/step/turnStartSeq/visible/shadowed`（marker 行另有 `restoreComplete/committed/superseded/pendingTurns`）。`&view=compact`（**大小写不敏感**）只回 `seq/role/snippet/time/visible/shadowed/turnStartSeq/id/marker/range/restoreComplete/committed/superseded/replayed/replayedFrom` |
-| GET  | `/api/message-ops/search?sessionId=<id>&q=&role=&limit=` | 服务端检索：匹配**消息行（含已回滚行，结果带 `shadowed:true`）**、marker 文案、`[tool] <name>` 摘要；**不含** tool/result 正文。`role` 限 `user/assistant/system/tool`；`limit` 默认 50、夹取 1–100；`total` 为过滤后命中总数，`truncated=true` 表示还有更多。返回 query 对齐片段（小写化改变长度的字符也保证片段含命中词），结果行带 `replayed/replayedFrom` |
-| GET  | `/api/message-ops/text?sessionId=<id>&seq=` | 单条消息全文（引用/铅笔按需取）。`seq` 必须是安全整数且 ≥1（`0` 是日志头哨兵 → 404），返回 `{ok,seq,text}` |
+| GET  | `/api/message-ops/search?sessionId=<id>&q=&role=&limit=` | 服务端检索（**超大会话**只在只读尾窗内检索，响应带 `partial/partialReason/partialWindowBytes/partialFromSeq`；窗口外的命中查不到，调用方必须据此判断「不是全库没有」）：匹配**消息行（含已回滚行，结果带 `shadowed:true`）**、marker 文案、`[tool] <name>` 摘要；**不含** tool/result 正文。`role` 限 `user/assistant/system/tool`；`limit` 默认 50、夹取 1–100；`total` 为过滤后命中总数，`truncated=true` 表示还有更多。返回 query 对齐片段（小写化改变长度的字符也保证片段含命中词），结果行带 `replayed/replayedFrom` |
+| GET  | `/api/message-ops/text?sessionId=<id>&seq=` | 单条消息全文（引用/铅笔按需取）。`seq` 必须是安全整数且 ≥1（`0` 是日志头哨兵 → 404），返回 `{ok,seq,text}`。**超大会话**（磁盘路径 + 超过 `maxLogBytes`）：`seq` 落在只读尾窗内 → `200` 且带 `partial:true/partialFromSeq`（`text` 与全量读取逐字节一致）；窗口外/窗口内非消息行 → `413` 并写明窗口起点（不是 404 —— 别让调用方以为消息不存在） |
 | GET  | `/api/message-ops/session/trash` | 回收站列表（自动清理过期条目） |
 | POST | `/api/message-ops/revert`  | `{sessionId, seq}` 回滚到该条（含） |
 | POST | `/api/message-ops/delete`  | `{sessionId, seq}` 仅遮蔽该条 |

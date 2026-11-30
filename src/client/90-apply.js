@@ -74,6 +74,19 @@
           OpsPanel,
         ),
       )
+      // 0.54.0：回收站入口。（会话头部槽是 per-session，最后一个会话删掉后
+      // 用户就没有任何入口能恢复它 —— 见 88-trash-chip 的说明。）
+      ctx.slots.inject(OVERLAY_SLOT, () =>
+        ctx.slots.register(
+          {
+            name: OVERLAY_SLOT,
+            id: 'message-ops-trash-chip',
+            order: 102,
+            ...(__locale ? { locale: NS } : {}),
+          },
+          TrashChip,
+        ),
+      )
       installSidebarOps()
       installUserRevertInjector()
     }
@@ -90,7 +103,6 @@
         promptEditedText,
         EDIT_SOURCE,
         // 0.28.0 就地编辑（替代浮层）：真执行测试面
-        IE_CLASS,
         openInlineEdit,
         closeInlineEdit,
         rehydrateInlineEdit,
@@ -100,7 +112,6 @@
         panelEscapeAction,
         fetchWithTimeout,
         setReadTimeoutForTests,
-        getReadTimeoutForTests,
         // 0.24.0 P4：按会话隔离的 InputActions 访问面（真执行测试用）
         rememberInputActions,
         forgetInputActions,
@@ -122,5 +133,21 @@
         activeMarkers,
         // 0.32.2：/undo 的会话守卫（缓存必须属于当前会话）
         lastRevertable,
+        // 0.53.1：注入器 rowsCache 的**只读快照**（测试观测口）。
+        // 滚动 → rAF → scan → fetchRows 是一条异步链，没有可观察的完成信号时
+        // 测试只能 `sleep(ms)` 赌它跑完 —— 慢机上就是假红。这里交出的是一份
+        // 标量快照（rows 是行数，不是行数组），既改不动缓存本体，也不把闭包
+        // 里的函数/大对象漏出去；未装注入器时返回 null。
+        peekRowsCache: () => {
+          const cache = __peekRowsCache ? __peekRowsCache() : null
+          if (!cache) return null
+          return {
+            sid: cache.sid,
+            at: cache.at,
+            partial: cache.partial === true,
+            running: cache.running === true,
+            rows: Array.isArray(cache.rows) ? cache.rows.length : 0,
+          }
+        },
       },
     }

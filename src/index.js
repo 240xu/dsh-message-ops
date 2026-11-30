@@ -1041,13 +1041,21 @@ function trimDerivedCache(pinKey) {
 //    `setMaxLogBytes` 改上限不影响已缓存的尾窗结果（它只依赖文件 + 窗口参数）。
 //  - 尾窗不可用（unavailable）与计算失败**不缓存**：negative caching 会改变 413
 //    的可恢复性（放宽配置/追加日志后必须立刻重算）。
+//  - **并发去重（single-flight）**：同一 key 的冷请求共享同一次「读窗口 + 解压 +
+//    派生」。跟随者 await 领导者的 Promise（计入 inflightHits），不重复算、不重读盘；
+//    失败时清掉在途条目（不粘住），下一次照常重算。
 //  - 命中返回的 derived 与全量派生一样归缓存所有，调用方不得原地修改（opsList /
 //    opsSearch 只在每请求副本上挂 visible/shadowed，见上方「刻意不进缓存」注释块）。
 const TAIL_CACHE_MAX = 2
 const TAIL_CACHE_MAX_BYTES = 48 * 1024 * 1024
 /** key -> { derived, tail, bytes, ... }；Map 插入序 = LRU 序。 */
 const tailCache = new Map()
-const tailCacheCounters = { hits: 0, misses: 0, evictions: 0 }
+/**
+ * key -> 在途 Promise（single-flight）。只承载「同 key 的冷计算」：解析后交给
+ * tailCache，失败后立刻删除（失败不粘住，否则一次瞬时读错会传给后续所有请求）。
+ */
+const tailInFlight = new Map()
+const tailCacheCounters = { hits: 0, misses: 0, evictions: 0, inflightHits: 0, computes: 0 }
 /** 测试/bench 钩子：false = 查找与登记都绕过缓存（用于「与现算逐字段对拍」）。 */
 let __tailCacheEnabled = true
 
@@ -1110,8 +1118,13 @@ function trimTailCache(pinKey) {
 
 /**
  * 尾窗缓存观测口（测试 / bench / 真机验证用，非公开 API）。
+ *
+ * 计数口径：`misses` = 真正发起计算的请求（single-flight 跟随者不算）；
+ * `inflightHits` = 等待同 key 在途计算的请求；`computes` = 实际调用
+ * readSessionTail 的次数（冷计算次数，含缓存被禁用时的现算）。
  * @returns {{enabled:boolean, entries:number, bytes:number, hits:number, misses:number,
- *   evictions:number, maxEntries:number, maxBytes:number, items:Array<object>}}
+ *   evictions:number, inflightHits:number, computes:number, inflight:number,
+ *   maxEntries:number, maxBytes:number, items:Array<object>}}
  */
 function tailCacheStats() {
   const items = []
@@ -1132,6 +1145,9 @@ function tailCacheStats() {
     hits: tailCacheCounters.hits,
     misses: tailCacheCounters.misses,
     evictions: tailCacheCounters.evictions,
+    inflightHits: tailCacheCounters.inflightHits,
+    computes: tailCacheCounters.computes,
+    inflight: tailInFlight.size,
     maxEntries: TAIL_CACHE_MAX,
     maxBytes: TAIL_CACHE_MAX_BYTES,
     items,
@@ -1584,8 +1600,41 @@ async function buildTailDerived(logPath, st, tailWindowOptions) {
       tailCacheCounters.hits += 1
       return { derived: hit.derived, tail: hit.tail }
     }
+    // single-flight：同 key 的第二个冷请求只等领导者的结果，不再读一遍窗口。
+    // 跟随者拿到的是同一个 value 对象（与命中缓存共享 derived 同语义：调用方不得原地修改）。
+    const pending = tailInFlight.get(cacheKey)
+    if (pending) {
+      tailCacheCounters.inflightHits += 1
+      return pending
+    }
     tailCacheCounters.misses += 1
   }
+  const compute = computeTailDerived(logPath, st, tailWindowOptions, cacheKey, windowKey)
+  // 绕过缓存（测试对拍 / bench）时不登记在途：语义是「每次都现算」。
+  if (!cacheKey) return compute
+  tailInFlight.set(cacheKey, compute)
+  try {
+    return await compute
+  } finally {
+    // 成功：tailCache 已接管；失败：不粘住，下一次照常重算。
+    if (tailInFlight.get(cacheKey) === compute) tailInFlight.delete(cacheKey)
+  }
+}
+
+/**
+ * 尾窗冷计算本体（读窗口 → 派生 → 按需登记 tailCache）。
+ *
+ * 只由 buildTailDerived 调用：缓存在位时同一 key 同时只有一个实例在跑
+ * （single-flight），本函数不负责在途登记，失败也不写负缓存。
+ * @param {string} logPath 日志路径
+ * @param {{size:number, mtimeMs:number}} st 读前 stat（413 文案与缓存 key）
+ * @param {object} [tailWindowOptions] 尾窗参数
+ * @param {string|null} cacheKey 尾窗缓存 key（null = 不登记，每次现算）
+ * @param {string} windowKey 归一化窗口参数（写进缓存条目供观测）
+ * @returns {Promise<{derived:object, tail:object}>} 尾窗派生与元数据
+ */
+async function computeTailDerived(logPath, st, tailWindowOptions, cacheKey, windowKey) {
+  tailCacheCounters.computes += 1
   const tail = await readSessionTail(logPath, tailWindowOptions)
   if (tail.unavailable) throw tooLargeLogError(st.size)
   let derived
@@ -1924,6 +1973,34 @@ async function opsSearch(targetCtx, sessionId, query, opts = {}) {
 }
 
 /**
+ * `/text` 尾窗模式下「该 seq 取不到」的 413（**不回 404**）。
+ *
+ * 文案必须同时说清两件事：① 该 seq 不在只读尾窗内（给出窗口起点，调用方不会把
+ * 413 误读成「消息不存在」）；② 0.51.0 的放宽建议（否则用户不知道出口在哪）。
+ * 窗口内但不是消息行、以及尾窗派生降级（坏 marker 时没有文本索引）各有独立措辞。
+ * @param {number} size 压缩后字节数
+ * @param {number} seq 请求的事件 seq
+ * @param {number|null} fromSeq 尾窗起点 seq（窗口内没有 seq 事件时为 null）
+ * @param {boolean} degraded 尾窗派生降级（无文本索引）时为 true
+ * @returns {OpsError} status=413
+ */
+function tailWindowTextError(size, seq, fromSeq, degraded) {
+  const mb = n => (n / 1048576).toFixed(1) + 'MB'
+  const start = Number.isSafeInteger(fromSeq) ? `seq ${fromSeq}` : 'the first event in the window'
+  const where = degraded
+    ? `the read-only tail window has no text index for this session log (degraded derive); seq ${seq} is unavailable`
+    : Number.isSafeInteger(fromSeq) && seq >= fromSeq
+      ? `seq ${seq} is not a message row in the read-only tail window (window starts at ${start})`
+      : `seq ${seq} is not in the read-only tail window (window starts at ${start})`
+  return new OpsError(
+    where +
+      `; the session log is too large to load safely (${mb(size)} compressed, limit ${mb(__maxLogBytes)}): ` +
+      'raising config.maxLogBytes may freeze the host for tens of seconds — prefer compacting or exporting the session first',
+    413,
+  )
+}
+
+/**
  * 单条消息全文（GET /api/message-ops/text 的唯一实现）。
  *
  * 0.25.0 修的就是这个绕路：旧路由每次 `readSessionFileAsync(logPath)` 全量重读
@@ -1933,18 +2010,52 @@ async function opsSearch(targetCtx, sessionId, query, opts = {}) {
  *
  * 未命中（不在 messages 行里 / 缓存被 LRU 挤出 / 文件已变化）：退回「按需
  * 现读」，语义与旧实现完全一致（旧实现本来就是 ev 不存在 → 404）。
+ *
+ * 尾窗模式（`opts.tailWindow === true`，只由 GET /text 路由传）：超大会话的**磁盘**
+ * 路径不再一律 413 —— seq 落在只读尾窗的派生索引里就返回与全量路径**逐字节一致**的
+ * `messageTextFull` 结果（同一事件、同一口径），并通过 `opts.meta` 报告
+ * `{partial, partialFromSeq}`。不在窗口内（或窗口内但不是消息行）仍 413，但文案写明
+ * 窗口起点并保留放宽建议：**不回 404**，否则调用方会把「窗口外/未索引」误读成
+ * 「这条消息不存在」。live 路径与未超限会话的行为一字不变（全量、无 partial）。
+ * @param {string} sessionId 会话 id
+ * @param {number} seq 事件 seq
+ * @param {object} [targetCtx] 插件上下文（无宿主服务时为 undefined）
+ * @param {{tailWindow?:boolean, tailWindowOptions?:object, meta?:object}} [opts] 尾窗选项；
+ *   `meta` 是响应元数据收集器（尾窗命中时填入 partial 身份，由路由拼进响应）。
  * @returns {Promise<string>} 全文（未索引的行返回 '')
- * @throws {OpsError} 404 = 该 seq 在日志里不存在；400 = 参数非法
+ * @throws {OpsError} 404 = 该 seq 在日志里不存在；400 = 参数非法；
+ *   413 = 超大会话且该 seq 不可从只读尾窗取得
  */
-async function opsText(sessionId, seq, targetCtx) {
+async function opsText(sessionId, seq, targetCtx, opts = {}) {
   if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
   if (!Number.isSafeInteger(seq) || seq < 0) throw new OpsError('invalid seq', 400)
   // seq 0 在日志头里是结构事件区（permission/preset 等，实测恒非消息），
   // messageText 恒空串；引用按钮/编辑框不可能点它 —— 保持 404 而不是 200 {text:""}。
   if (seq === 0) throw new OpsError('no quotable message at seq 0', 404)
   const { logPath } = pickSessionDir(sessionId)
-  const derived = (await derivedAndLive(targetCtx, sessionId, logPath)).derived
+  // 复用 /messages 的尾窗判定与缓存：超大会话的磁盘路径降级为只读尾窗；live 与
+  // 未超限会话仍返回全量派生（此时 state.tail 为 undefined）。
+  const tailMode = opts && opts.tailWindow === true
+  const state = await derivedAndLive(
+    targetCtx,
+    sessionId,
+    logPath,
+    tailMode ? { tailWindow: true, tailWindowOptions: opts.tailWindowOptions } : {},
+  )
+  const { derived, tail } = state
   const texts = derivedTexts.get(derived)
+  if (tail) {
+    if (texts && texts.has(seq)) {
+      if (opts.meta && typeof opts.meta === 'object') {
+        opts.meta.partial = true
+        opts.meta.partialFromSeq = tail.fromSeq ?? null
+      }
+      return texts.get(seq)
+    }
+    // 尾窗路径**不得**回落到全量读盘（文件本来就超限）：明确 413 + 窗口信息。
+    const st = await statFile(logPath)
+    throw tailWindowTextError(st.size, seq, tail.fromSeq, !texts)
+  }
   if (texts && texts.has(seq)) return texts.get(seq)
   // 冷分支：缓存里没有这条 seq。两种可能 ——
   //   a) 它压根不是消息事件（tool/result 之类）：旧实现也会找到 event 并返回
@@ -2148,6 +2259,8 @@ export const _internals = {
   // 让 buildTailDerived 完全绕过缓存，用于与「现算」逐字段对拍。
   tailCacheStats,
   tailCache,
+  // single-flight 在途表（观测/测试用，非公开 API）：失败后必须回到 0。
+  tailInFlight,
   tailCacheBytes,
   trimTailCache,
   tailWindowKeyOf,
@@ -2855,7 +2968,16 @@ export function apply(ctx, config) {
               if (seq === undefined) {
                 return sendJson(res, 400, { ok: false, error: 'invalid seq' })
               }
-              return sendJson(res, 200, { ok: true, seq, text: await opsText(sessionId, seq, targetCtx) })
+              // 尾窗模式（超大会话的磁盘路径）：尾窗内的消息行仍可取全文并标 partial；
+              // 窗口外/未索引 → 413（文案带窗口起点），不回 404 误导「消息不存在」。
+              const meta = {}
+              const text = await opsText(sessionId, seq, targetCtx, { tailWindow: true, meta })
+              return sendJson(res, 200, {
+                ok: true,
+                seq,
+                text,
+                ...(meta.partial === true ? { partial: true, partialFromSeq: meta.partialFromSeq ?? null } : {}),
+              })
             } catch (err) {
               const pub = publicErrorOf(err, errorStatusOf(err))
               return sendJson(res, pub.status, { ok: false, error: pub.error })

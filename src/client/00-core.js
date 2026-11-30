@@ -55,6 +55,17 @@
        */
       actionsShape: /^[A-Za-z0-9-]{6}_actions$/,
       /**
+       * 动作行的**宿主自有判据**（0.54.0）：0.2.3 里 `*_actions` 形状不再唯一 ——
+       * 实测同一 bundle 内还有 `TS9iAW_actions`（TurnTailNodeView 动作行）与
+       * `hWmORq_actions`（AssistantMarkdown 代码块动作行）。当宿主换 hash 时，形状兜底
+       * 可能把按钮挂进**助手侧**动作行或代码块动作行。
+       *
+       * `MessageIconActions`（官方用户消息动作行）独有 `data-clock="start|end"`，
+       * 所以形状兜底再要求这个属性；老宿主（0.2.2-rc.5）没有它，则退回纯形状匹配
+       * （现状行为，不因这条加固而丢失旧宿主支持）。
+       */
+      actionsClockAttr: 'data-clock',
+      /**
        * 用户行（`MessageItem` 容器）的 **hash-agnostic 形状**，只服务「整棵子树
        * 都没有 `data-chat-node-key`」的极老宿主兜底（0.1.x）。当前宿主的锚点判据是
        * `data-chat-flow-kind="user"|"steering"` + 最近的 `data-chat-node-key`，
@@ -68,6 +79,18 @@
       if (!el || el.nodeType !== 1) return false
       const cls = (el.getAttribute && el.getAttribute('class')) || ''
       return String(cls).split(/\s+/).some(c => HOST_CLS.actionsShape.test(c))
+    }
+    /**
+     * 形状兜底是否可信（0.54.0）：0.2.3 有多条 `*_actions`，只有用户消息动作行带
+     * `data-clock`。宿主**整体**都不带该属性时（0.2.2-rc.5）退回纯形状匹配，
+     * 避免把旧宿主直接判死；带该属性则必须命中，否则不认。
+     */
+    const hostActionsClockSeen = root =>
+      !!(root && root.querySelector && root.querySelector('[' + HOST_CLS.actionsClockAttr + ']'))
+    const isCredibleActionsRow = (el, root) => {
+      if (!isHostActionsRow(el)) return false
+      if (!hostActionsClockSeen(root)) return true
+      return !!(el.getAttribute && el.getAttribute(HOST_CLS.actionsClockAttr) !== null)
     }
     /** 元素是否**形状上**是宿主用户行（见 `HOST_CLS.userRowShape`）。 */
     const isHostUserRow = el => {
@@ -85,7 +108,7 @@
       const exact = root.querySelectorAll('[class*="' + HOST_CLS.actions + '"]')
       for (const el of exact) out.push(el)
       for (const el of root.querySelectorAll('[class*="_actions"]')) {
-        if (out.indexOf(el) === -1 && isHostActionsRow(el)) out.push(el)
+        if (out.indexOf(el) === -1 && isCredibleActionsRow(el, root)) out.push(el)
       }
       return out
     }
@@ -106,7 +129,6 @@
     var setReadTimeoutForTests = ms => {
       __readTimeoutMs = Number.isSafeInteger(ms) && ms > 0 ? ms : 15000
     }
-    var getReadTimeoutForTests = () => __readTimeoutMs
     var __messagesMemo = { url: null, at: 0, p: null, settled: false }
     var invalidateMessagesMemo = () => {
       __messagesMemo = { url: null, at: 0, p: null, settled: false }

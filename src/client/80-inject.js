@@ -68,14 +68,25 @@
             syncSyntheticTurnStyle((d && d.messages) || [], sid)
             // 0.52.0：超大会话的只读尾窗（partial）—— 遮蔽集只覆盖尾窗，注入按钮
             // 会得到「点了必 413」的死操作；scan 见到 partial 直接不注入。
+            const partial = d && d.partial === true
             rowsCache = {
               sid: sid,
               rows: rows,
               idx: idx,
               at: Date.now(),
               running: d && d.running === true,
-              partial: d && d.partial === true,
+              partial: partial,
               partialFromSeq: d && Number.isSafeInteger(d.partialFromSeq) ? d.partialFromSeq : null,
+            }
+            // 0.54.0：partial 结果一到就**立即**摘掉可能已注入的动作按钮 —— 旧实现只在
+            // 下一次 scan 里摘，首次 scan 早于响应时按钮会短暂残留（旧宿主实测 2 个）。
+            // 摘除是幂等的、纯 DOM，不触发额外请求。
+            if (partial) {
+              try {
+                removeUserActions(document)
+              } catch {
+                /* never crash the UI */
+              }
             }
             return rowsCache
           })

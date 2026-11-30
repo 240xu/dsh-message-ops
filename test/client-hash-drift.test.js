@@ -28,11 +28,17 @@ function blockAt(source, anchor) {
 }
 
 const hostClsSrc = blockAt(src, 'const HOST_CLS = ')
-const helpersSrc = blockAt(src, 'const isHostActionsRow = ') + '\n' + blockAt(src, 'const actionsRowsIn = ')
+// 0.54.0：`hostActionsClockSeen` / `isCredibleActionsRow` 是箭头函数（首个 `{` 在下一个
+// 函数里），不能用花括号配平抽块 —— 按锚点切片。
+const credSrc = src.slice(src.indexOf('const hostActionsClockSeen = '), src.indexOf('const actionsRowsIn = '))
+const helpersSrc =
+  blockAt(src, 'const isHostActionsRow = ') + '\n' + credSrc + '\n' + blockAt(src, 'const actionsRowsIn = ')
 const ensureHostSrc = blockAt(src, 'var ensureActionsHost = ')
 
 function loadHelpers() {
-  const factory = new Function(hostClsSrc + '\n' + helpersSrc + '\nreturn { HOST_CLS, isHostActionsRow, actionsRowsIn }')
+  const factory = new Function(
+    hostClsSrc + '\n' + helpersSrc + '\nreturn { HOST_CLS, isHostActionsRow, isCredibleActionsRow, actionsRowsIn }',
+  )
   return factory()
 }
 
@@ -149,4 +155,22 @@ test('ensureUserActions 只在一处建行（回滚按钮与铅笔共用宿主�
   const createCount = (src.match(/createElement\('div'\)/g) || []).length
   const selfRowCreate = src.split('\n').filter(line => /className\s*=\s*'mopsUserActionsRow'/.test(line)).length
   assert.equal(selfRowCreate, 1, '自建动作行只允许一处创建（实际 ' + selfRowCreate + ' 处；createElement(div) 全局 ' + createCount + '）')
+})
+
+
+test('0.54.0：形状兜底要求 data-clock（0.2.3 有多条 *_actions，助手侧/代码块行不该被认）', () => {
+  const { isCredibleActionsRow } = loadHelpers()
+  // 带 data-clock 的宿主页面：只有用户消息动作行带该属性
+  const hostRoot = { querySelector: sel => (sel === '[data-clock]' ? { nodeType: 1 } : null) }
+  const withClock = { nodeType: 1, getAttribute: name => (name === 'class' ? 'AbCdEf_actions' : name === 'data-clock' ? 'start' : null) }
+  const withoutClock = { nodeType: 1, getAttribute: name => (name === 'class' ? 'TS9iAW_actions' : null) }
+  assert.equal(isCredibleActionsRow(withClock, hostRoot), true, '用户动作行（有 data-clock）必须可信')
+  assert.equal(isCredibleActionsRow(withoutClock, hostRoot), false, '助手侧动作行（无 data-clock）必须被排除')
+
+  // 老宿主（0.2.2-rc.5）：整页都没有 data-clock → 退回纯形状匹配，不能把旧宿主判死
+  const oldHostRoot = { querySelector: () => null }
+  assert.equal(isCredibleActionsRow(withoutClock, oldHostRoot), true, '老宿主无该属性时必须退回形状匹配')
+  // 非动作行的形状依然不认
+  const notActions = { nodeType: 1, getAttribute: name => (name === 'class' ? 'xzv4MW_msgRow' : null) }
+  assert.equal(isCredibleActionsRow(notActions, oldHostRoot), false)
 })
