@@ -193,9 +193,14 @@ test('restore rejects a manifest whose rel escapes the sessions root', async (t)
   fs.writeFileSync(path.join(source, 'session.v4.jsonl.zstd'), 'evil-frame')
   const escaped = path.resolve(path.join(home, 'sessions'), rel)
 
+  // 0.57.0（error-surface）：清单形状损坏一律 409 + 「purge by id」出口
+  // （旧实现抛 500，被路由脱敏成「internal error」，用户既不知道清单坏了也没有出口）。
   await assert.rejects(
     () => restoreTrash(ctx, trashId),
-    (e) => /invalid|rel|path|escape/i.test(e.message),
+    (e) =>
+      e.status === 409 &&
+      /trash entry is corrupt/i.test(e.message) &&
+      /purge it by id instead of restoring/i.test(e.message),
   )
   assert.equal(fs.existsSync(escaped), false, 'must not move outside the sessions root')
 })
@@ -210,7 +215,7 @@ test('restore rejects a manifest with a non-session id', async (t) => {
 
   await assert.rejects(
     () => restoreTrash(ctx, trashId),
-    (e) => /invalid|sessionId/i.test(e.message),
+    (e) => e.status === 409 && /trash entry is corrupt/i.test(e.message) && /sessionId/i.test(e.message),
   )
 })
 

@@ -15,6 +15,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { serviceOf } from './host-services.js'
+// 0.57.0（error-surface）：存储/歧义类错误与文案单点在 errors.js —— 回收站与消息级
+// 写路径必须是同一套 507/403 文案（此前各写一套：同一 ENOSPC 在回收站是 507，
+// 在消息级 /delete 是 500「internal error」）。
+import { storageError, ambiguousSessionError } from './errors.js'
 import { withSessionLock } from './write-lock.js'
 import {
   noteMetaFailure,
@@ -390,30 +394,6 @@ async function restoreMetadata(ctx, sessionId, meta, warnings = []) {
 }
 
 /**
- * 把底层存储错误转成**可操作**的 OpsError。
- *
- * 0.52.1（disk-audit）：此前 ENOSPC/EACCES 原样上抛，`publicErrorOf` 把非 OpsError
- * 一律 500 并脱敏成「internal error」——用户只看到「内部错误」，不知道是磁盘满了还是
- * 目录没权限，也没有「日志本身未损坏」这条关键信息。recovery 状态（会话文件是否已
- * 搬走）由调用方决定措辞，这里只保证状态码与建议可见。
- * @param {string} action 正在做的事（出现在错误文案里）
- * @param {string} target 涉及的路径
- * @param {unknown} error 原始错误
- * @returns {OpsError} 带状态码与建议的错误
- */
-function storageError(action, target, error) {
-  const code = error && error.code
-  const detail = String((error && error.message) || error).slice(0, 200)
-  if (code === 'ENOSPC' || code === 'EDQUOT') {
-    return new OpsError(`${action} failed: ${target} is out of disk space (${detail}); free space, then retry — the session log itself is unchanged`, 507)
-  }
-  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
-    return new OpsError(`${action} failed: permission denied on ${target} (${detail}); fix the permissions of the dsh data directory, then retry`, 403)
-  }
-  return new OpsError(`${action} failed for ${target}: ${detail}`, 500)
-}
-
-/**
  * 搬目录（同盘 rename；跨盘退回 copy+delete）。
  *
  * 跨盘复制失败时必须清掉**本次新建**的目标目录：目标是 `sessions/<slug>/<id>/`，
@@ -479,7 +459,7 @@ function writeManifest(dir, manifest) {
     } catch {
       /* tmp 残留最多占几十字节，不影响正确性 */
     }
-    throw storageError('write trash manifest', dir, error)
+    throw storageError('write the trash manifest', 'the trash manifest', error)
   }
   try {
     const dirFd = fs.openSync(dir, 'r')
@@ -651,7 +631,17 @@ async function unarchiveByVariant(registry, sessionId) {
     if (stillArchived === false || stillArchived === null) return variant
     // stillArchived === true → 这次调用是 no-op，换下一种拼写。
   }
-  throw new OpsError(`unarchive failed: ${lastError && lastError.message ? lastError.message : 'session is still archived after trying both id variants'}`, 500)
+  // 0.57.0（error-surface）：宿主拒绝 unarchive 是**状态冲突**（会话仍被宿主记成
+  // archived），不是内部缺陷。旧实现抛 500 → 路由脱敏成「internal error (details in
+  // the dsh server log)」：用户只看到「内部错误」，不知道会话其实还在归档集合里、
+  // 也不知道要重启宿主；且与姊妹路径 archive 失败（409 + 指引）不同码不同文案。
+  // 原始宿主错误只进日志（它可能带路径/内部标识），响应体给可操作文案。
+  if (lastError) console.warn('[message-ops] unarchive failed:', String((lastError && lastError.message) || lastError))
+  throw new OpsError(
+    'unarchive failed: the host did not clear the archived flag, so the session is still hidden from the sidebar; ' +
+      'retry after the host settles — restart the dsh host if it persists, then retry',
+    409,
+  )
 }
 
 /**
@@ -668,7 +658,8 @@ export async function deleteSessionToTrash(ctx, sessionId, confirmTitle) {
 async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
   const dirs = findAllSessionDirs(sessionId)
   if (dirs.length === 0) throw new OpsError('session not found', 404)
-  if (dirs.length > 1) throw new OpsError(`ambiguous session id: found ${dirs.length} directories`, 409)
+  // 0.57.0（error-surface）：与 index.js 的 pickSessionDir 共用同一句文案。
+  if (dirs.length > 1) throw ambiguousSessionError(dirs.length)
   if (agentRunning(ctx, sessionId)) throw new OpsError('session is running; stop it first', 409)
 
   const meta = readMetadata(ctx, sessionId)
@@ -726,9 +717,18 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
       } catch {
         /* best effort */
       }
-      // archive 只会因「会话仍有活动」（turn/subagent/job/schedule）被拒；
-      // 对用户统一映射成 409，让他先停掉活动再删。
-      throw new OpsError(`archive failed (session still active?): ${err && err.message ? err.message : err}`, 409)
+      // archive 只会因「会话仍有活动」（turn/subagent/job/schedule）被拒；对用户统一
+      // 映射成 409，让他先停掉活动再删。
+      //
+      // 0.57.0（error-surface）：旧文案把宿主原文直接拼进 409 响应体（可能带路径/内部
+      // 标识），且以 `(session still active?)` 的问句形式给出——问句不是下一步。宿主
+      // 原文只进日志，响应体给「为什么 + 怎么办」。
+      if (err) console.warn('[message-ops] archive failed:', String((err && err.message) || err))
+      throw new OpsError(
+        'archive failed: the host refused to archive the session — it still has active work (a running turn, subagent, job or schedule); ' +
+          'stop that work, then retry — restart the dsh host if it persists',
+        409,
+      )
     }
   }
   const live = liveSessionId(ctx, sessionId)
@@ -826,7 +826,19 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
         /* best effort */
       }
     }
-    throw err instanceof OpsError ? err : storageError('delete session', source, err)
+    // 0.57.0（error-surface）：回滚也失败 = **结果未知**（文件可能一半在 sessions/、
+    // 一半在回收站）。这时不能只说「删除了但失败了」、也不能声称「日志未改动」——
+    // 回收站条目以 state=moving 保留（listTrash 明列为人工恢复孤儿），文案必须让
+    // 用户去看那个条目，而不是直接重试。
+    if (!dataBack) {
+      const mapped = err instanceof OpsError ? err : storageError('delete session', 'the session directory', err)
+      throw new OpsError(
+        'delete session failed: the session files could not be moved back — they may be split between the sessions directory and the trash; ' +
+          'check the recycle-bin entry (kept for manual recovery) and free disk space or fix permissions before retrying',
+        mapped.status,
+      )
+    }
+    throw err instanceof OpsError ? err : storageError('delete session', 'the session directory', err)
   }
 
   return {
@@ -916,7 +928,10 @@ export async function listTrash(ctx, { purgeExpired = false, now = Date.now() } 
     // 从未用过回收站（目录不存在）→ 空列表；其它读取失败必须报错，
     // 不能像旧实现那样 200 [] 掩盖存储故障（srv-audit D10）。
     if (err && err.code === 'ENOENT') return []
-    throw new OpsError(`trash directory is unreadable: ${err && err.message ? err.message : err}`, 500)
+    // 0.57.0（error-surface）：旧实现直接 500 → 响应被脱敏成「internal error」，
+    // 用户既看不到是权限还是磁盘问题，也没有下一步。EACCES/ENOSPC 必须走与删除
+    // 路径同一套 403/507 文案（同一原因不允许两种码）。
+    throw storageError('list trash', 'the trash directory', err)
   }
   const entries = []
   for (const name of names) {
@@ -973,28 +988,57 @@ export async function listTrash(ctx, { purgeExpired = false, now = Date.now() } 
   return entries
 }
 
-function restoreTarget(manifest) {
+/**
+ * 清单形状损坏（**可解析的 JSON，但字段不合法**）的统一错误。
+ *
+ * 0.57.0（error-surface）：旧实现对这类清单抛 500 —— 响应被脱敏成
+ * 「internal error (details in the dsh server log)」。而**清单不可解析**的分支
+ * 早就是 409 + 「purge it by id instead of restoring」：同一原因（回收站清单损坏）
+ * 两种码、两种文案，其中 500 那条完全没有下一步。这里统一成 409 + 可操作出口。
+ * @param {string} reason 哪个字段坏了（已脱敏，不含路径）
+ * @param {'restore'|'purge'} action 调用方在做什么（决定出口措辞）
+ * @returns {OpsError} status=409
+ */
+function corruptManifestError(reason, action) {
+  if (action === 'purge') {
+    return new OpsError(
+      `trash entry is corrupt (${reason}); its session files cannot be located, so purge refuses to guess — ` +
+        'delete this entry directory under the dsh trash directory manually, then handle that session from the host',
+      409,
+    )
+  }
+  return new OpsError(`trash entry is corrupt (${reason}); purge it by id instead of restoring`, 409)
+}
+
+/**
+ * 从清单解析恢复目标（sessions/<slug>/<id>）。
+ * @param {object} manifest 回收站清单
+ * @param {'restore'|'purge'} [action] 调用方在做什么（损坏文案的出口不同）
+ * @returns {{rel: string, target: string}} 目标相对/绝对路径
+ * @throws {OpsError} 409 = 清单形状损坏
+ */
+function restoreTarget(manifest, action = 'restore') {
   if (!manifest || !Array.isArray(manifest.dirs) || manifest.dirs.length !== 1) {
-    throw new OpsError('unsupported trash manifest', 500)
+    throw corruptManifestError('it does not describe exactly one session directory', action)
   }
   if (!isSessionId(manifest.sessionId)) {
-    throw new OpsError('invalid trash manifest sessionId', 500)
+    throw corruptManifestError('its sessionId is not a session id', action)
   }
   const raw = manifest.dirs[0].rel
   if (typeof raw !== 'string' || raw.length === 0 || path.isAbsolute(raw)) {
-    throw new OpsError('invalid trash manifest rel', 500)
+    throw corruptManifestError('its directory entry is not a relative path', action)
   }
   const parts = raw.split(/[\\/]+/)
   if (parts.length !== 2 || parts.some(part => !part || part === '.' || part === '..')) {
-    throw new OpsError('invalid trash manifest rel', 500)
+    throw corruptManifestError('its directory entry is not <project>/<session>', action)
   }
   if (!sessionIdVariants(manifest.sessionId).includes(parts[1])) {
-    throw new OpsError('trash manifest rel does not match sessionId', 500)
+    throw corruptManifestError('its directory entry does not match its sessionId', action)
   }
   const root = path.resolve(sessionsRoot())
   const target = path.join(root, ...parts)
   if (!target.startsWith(root + path.sep)) {
-    throw new OpsError('trash manifest rel escapes the sessions root', 500)
+    throw corruptManifestError('its directory entry escapes the sessions root', action)
   }
   return { rel: path.join(...parts), target }
 }
@@ -1066,7 +1110,12 @@ async function restoreTrashUnderLock(ctx, trashId, peek) {
   }
 
   const { rel, target } = restoreTarget(manifest)
-  if (fs.existsSync(target)) throw new OpsError('session directory already exists; refusing to overwrite', 409)
+  if (fs.existsSync(target)) {
+    throw new OpsError(
+      'session directory already exists; refusing to overwrite — move or rename the existing directory, then retry the restore',
+      409,
+    )
+  }
 
   const source = path.join(root, 'data', rel)
   let sourceStat
@@ -1103,7 +1152,7 @@ async function restoreTrashUnderLock(ctx, trashId, peek) {
     } catch {
       /* leave both for manual recovery */
     }
-    throw err instanceof OpsError ? err : storageError('restore session from trash', target, err)
+    throw err instanceof OpsError ? err : storageError('restore session from trash', 'the session directory', err, { logUnchanged: false })
   }
 
   try {
@@ -1131,7 +1180,7 @@ export async function purgeTrash(ctx, trashId) {
     try {
       fs.rmSync(path.join(trashRoot(), trashId), { recursive: true, force: true })
     } catch (error) {
-      throw storageError('purge trash entry', path.join(trashRoot(), trashId), error)
+      throw storageError('purge trash entry', 'the trash entry', error)
     }
     return { ok: true, trashId, corrupt: true }
   }
@@ -1142,7 +1191,7 @@ export async function purgeTrash(ctx, trashId) {
       try {
         fs.rmSync(path.join(trashRoot(), trashId), { recursive: true, force: true })
       } catch (error) {
-        throw storageError('purge trash entry', path.join(trashRoot(), trashId), error)
+        throw storageError('purge trash entry', 'the trash entry', error)
       }
       return { ok: true, trashId, corrupt: true }
     }
@@ -1159,17 +1208,17 @@ async function purgeTrashUnderLock(ctx, trashId, peek) {
     if (liveSessionId(ctx, manifest.sessionId) !== null) {
       throw new OpsError('session is still loaded in the host; restart the host before deleting its files', 409)
     }
-    const { target } = restoreTarget(manifest)
+    const { target } = restoreTarget(manifest, 'purge')
     try {
       fs.rmSync(target, { recursive: true, force: true })
     } catch (error) {
-      throw storageError('purge session files', target, error)
+      throw storageError('purge session files', 'the session files', error)
     }
   }
   try {
     fs.rmSync(root, { recursive: true, force: true })
   } catch (error) {
-    throw storageError('purge trash entry', root, error)
+    throw storageError('purge trash entry', 'the trash entry', error)
   }
   // 0.55.0：会话文件已永久删除，再清宿主自有元数据（投影行 / 工作区成员 /
   // archive·pin 集合）。best-effort：失败只回报 warnings，不阻断 purge

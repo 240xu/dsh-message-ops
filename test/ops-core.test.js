@@ -271,7 +271,10 @@ test('工具 execute：async ops 被 await（list/revert/delete/restore 全路�
     createMessageOpsTool({ defineTool: (x) => { d2 = x }, ops: { list: () => { throw new Error('boom') } }, ctx: {}, authorizeTarget: async () => {} })
     return d2.execute({ action: 'list', sessionId: 'session-abc' })
   })()
-  assert.match(String(errTool), /list failed: boom/)
+  // 0.57.0（error-surface）：工具面与 HTTP 面同一套投影 —— 未知异常只说
+  // 「internal error (details in the dsh server log)」，不再把原始 message（可能带
+  // 绝对路径/内部标识）喂给模型；状态码必须带上（模型据此区分「参数错」与「写冲突」）。
+  assert.match(String(errTool), /^list failed \(500\): internal error \(details in the dsh server log\)$/)
 })
 
 // ── 0.5.4 P0 回归：system/message 必须带正 turn/step（0.2.0 v4 准入收紧，

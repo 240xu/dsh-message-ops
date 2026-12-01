@@ -282,6 +282,20 @@
         closeInlineEdit()
         return
       }
+      // 0.57.0：跨消息切换会丢弃上一条的未保存编辑（既有契约：Esc/取消=丢弃）。
+      // 以前是**静默**丢弃 —— 用户在 A 上改了一半、顺手点了 B 的铅笔，改动就没了且
+      // 无任何提示。这里在丢弃前给出一次 warn（不改变丢弃语义，也不写草稿：
+      // 宿主 composer 草稿是单槽，静默覆盖用户当前输入比丢弃更糟）。
+      const dropping = inlineEdit && inlineEdit.ta && typeof inlineEdit.ta.value === 'string'
+        ? inlineEdit.ta.value
+        : null
+      if (dropping !== null && dropping !== inlineEdit.original && dropping.trim() !== '') {
+        try {
+          ;(deps && deps.notify ? deps.notify : notifyDone)(__t('edit.discardedOnSwitch'), 'warn')
+        } catch (e) {
+          console.warn('[message-ops] inline edit discard notice failed:', e)
+        }
+      }
       closeInlineEdit()
       ensureIeStyle()
       // 批量 steering 的一个 flow 块里可能有多个 userRow（pending/echo 各一条），

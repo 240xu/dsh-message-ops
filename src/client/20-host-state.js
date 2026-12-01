@@ -244,6 +244,11 @@
           '.mopsPanelClose{width:30px;height:30px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:transparent;cursor:pointer;font-size:16px;line-height:1;flex:none}',
           '.mopsPanelClose:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(15,17,21,.06))}',
           '.mopsTabs{display:flex;border-bottom:1px solid var(--dsw-alias-border-l2,#e6e6e6)}',
+          // 0.57.0（a11y）：嵌套确认层要把「确认层之外的面板内容」整体 inert/aria-hidden。
+          // 内容容器与 .mopsPanel / .mopsTabPanel 同构（纵向 flex、flex:1、min-height:0），
+          // 只是多一层分组：列表的 flex:1 与滚动、详情区高度、页脚位置全部不变。
+          // 确认层容器不参与布局（`.mopsConfirm` 本来就是相对 .mopsPanel 的绝对定位覆盖层）。
+          '.mopsPanelBody{flex:1;min-height:0;display:flex;flex-direction:column}',
           // 0.33.3：tabpanel 包装层与 .mopsPanel 的纵向 flex 布局等价（不改变视觉）。
           '.mopsTabPanel{flex:1;min-height:0;display:flex;flex-direction:column}',
           '.mopsTab{flex:1;padding:9px 12px;border:0;border-bottom:2px solid transparent;background:transparent;cursor:pointer;font-size:12px;color:var(--dsw-alias-label-secondary,#6b6b70)}',
@@ -280,7 +285,11 @@
           '.mopsDetailMeta{display:flex;gap:8px;align-items:center;font-size:10px;color:var(--dsw-alias-label-tertiary,#8a8a8e);margin-bottom:6px}',
           '.mopsDetailText{margin:0;white-space:pre-wrap;word-break:break-word;max-height:none;overflow:visible;font-family:inherit;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-primary,#0f1115)}',
           '.mopsDetailHint{padding:10px 0 14px;color:var(--dsw-alias-label-tertiary,#8a8a8e);font-size:12px}',
-          '.mopsDetailNote{margin-top:6px;font-size:11px;line-height:1.5;color:var(--dsw-alias-state-warning-primary,#c99a06)}',
+          // 0.57.0：原来写的是 `--dsw-alias-state-warning-primary` —— 宿主没有这个令牌
+          // （只有 `state-warn-primary`），于是恒走硬编码 fallback #c99a06（浅色 2.38:1）。
+          // 这条是**信息性**说明（尾窗来源 / 仅摘要 / 读取超时），不是警告，改用
+          // `label-secondary`：浅色 5.32:1、深色 11.44:1，两侧都过 AA 且不偏离宿主语义。
+          '.mopsDetailNote{margin-top:6px;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary,#61666b)}',
           '.mopsActions{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}',
           '.mopsActionConfirm{display:flex;flex-direction:column;gap:7px;margin-top:10px;padding:10px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:var(--dsw-alias-bg-layer-1,#fff)}',
           '.mopsImpactTitle{font-size:12px;font-weight:500}',
@@ -296,6 +305,9 @@
           '.mopsDanger{border:1px solid var(--dsw-alias-state-error-primary,#c63b32);background:transparent;color:var(--dsw-alias-state-error-primary,#c63b32);height:28px;padding:0 9px;cursor:pointer;font-size:11px}',
           '.mopsDanger:hover{background:rgba(198,59,50,.06)}',
           '.mopsBanner{padding:7px 18px;font-size:11px;border-bottom:1px solid var(--dsw-alias-border-l1,#efefef)}',
+          // 0.57.0：正文色**保持与宿主同口径**（宿主自己也把 state-warn-primary 当正文，
+          // 浅色 1.99:1 —— 属宿主设计系统的选择）。底色保留硬编码固定 wash，不跟令牌走：
+          // 改成 color-mix(token 8%) 会让主题间出现可见色差，收益不抵风险（用户决策）。
           '.mopsBanner.warn{color:var(--dsw-alias-state-warn-primary,#9a6500);background:rgba(154,101,0,.06)}',
           '.mopsBanner.err{color:var(--dsw-alias-state-error-primary,#c63b32);background:rgba(198,59,50,.06)}',
           '.mopsBanner.ok{color:var(--dsw-alias-state-success-primary,#2f7d4a);background:rgba(47,125,74,.06)}',

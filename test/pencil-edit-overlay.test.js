@@ -200,6 +200,8 @@ const EDIT_KEYS = [
   'edit.manual',
   // 0.55.1：诚实反馈 / 编辑目标失效（插在 edit.manual 之后，与实现同序）
   'edit.manualUnsaved',
+  // 0.57.0：跨消息切换时丢弃未保存编辑的提示（与实现同序）
+  'edit.discardedOnSwitch',
   'edit.targetGone',
   'edit.targetGoneKept',
   'edit.running',

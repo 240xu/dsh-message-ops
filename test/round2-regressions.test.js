@@ -22,6 +22,9 @@ process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-round2-
 
 const { encodeSessionFile, readSessionFile, looksLikeOwnMarker } = await import('../src/session-file.js')
 const { isOwnMarkerEvent } = await import('../src/ops-core.js')
+// 0.57.0：diskAppend 的失败映射单点在 errors.js；eval 抠函数时必须把同一个实现注入，
+// 否则测的是「一个不存在 writeFailureError 的环境」。
+const { writeFailureError } = await import('../src/errors.js')
 const { _internals } = await import('../src/index.js')
 const { blockAt, readSource } = await import('./_source.js')
 
@@ -141,6 +144,7 @@ function loadDiskAppend() {
     'truncateFile',
     'zstdCompressSync',
     'OpsError',
+    'writeFailureError',
     `${rollbackBlock}\n${block}\nreturn diskAppend;`,
   )
 }
@@ -177,6 +181,7 @@ function harness({ afterSize, writeError }) {
         this.status = status
       }
     },
+    writeFailureError,
   )
   return { diskAppend, truncations, opened, state }
 }

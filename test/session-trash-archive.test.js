@@ -166,9 +166,20 @@ test('archive 模式下 restore：搬回文件 + 恢复投影 + unarchive + pin'
 test('unarchive 两种拼写都被拒 → restore 明确失败（不得静默 200）', async (t) => {
   const { ctx, global } = setup(t, { live: true, unarchiveRejects: true })
   const { trashId } = await deleteSessionToTrash(ctx, SID, '会话标题')
+  // 0.57.0（error-surface）：状态码从 500 改成 409 ——
+  //  - 500 会被路由层脱敏成「internal error (details in the dsh server log)」，
+  //    用户既看不到「会话其实还在 archived 集合里」，也没有「重启宿主」这条下一步；
+  //  - 宿主拒绝 unarchive 是**状态冲突**（会话仍被宿主记为 archived），与姊妹路径
+  //    archive 失败（409 + 指引）必须同码同风格；
+  //  - 旧断言 `status === 500` 锁的正是这个不可操作的旧行为。
   await assert.rejects(
     () => restoreTrash(ctx, trashId),
-    e => e instanceof OpsError && e.status === 500 && /unarchive failed/.test(e.message),
+    e =>
+      e instanceof OpsError &&
+      e.status === 409 &&
+      /unarchive failed/.test(e.message) &&
+      /still hidden from the sidebar/.test(e.message) &&
+      /restart the dsh host/.test(e.message),
   )
   assert.equal(global.archivedSessionIds.includes(SID), true, '失败后不能假装已归档')
 })

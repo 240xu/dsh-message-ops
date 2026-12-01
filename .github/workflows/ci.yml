@@ -45,3 +45,16 @@ jobs:
           node bench/incremental.mjs 20000 --json > perf.json
           cat perf.json
           node -e "const p=require('./perf.json'); const t=p.revertApplyMs+p.restoreApplyMs; if (t>200) { console.error('incremental apply too slow:', t+'ms'); process.exit(1) }"
+      - name: Performance gates (caches / tail window / incremental / panel payload)
+        # 0.56.0：派生缓存（48 条 / 估算 96MB）、尾窗缓存（2 条 / 估算 48MB）、增量化与
+        # compact 载荷此前只有一次性 bench 测量，没有机器闸 —— 内存翻倍、派生退化、
+        # 尾窗缓存失效不生效都不会让 CI 变红。这里跑 14 项检查，任一超限 exit 1。
+        # 失败时 cat 出的 JSON 已带全部 measurements（4 份夹具的条数/估算字节/RSS、
+        # 热读 p50、尾窗命中耗时与读盘字节、增量耗时与全量比值、compact 每行字节），
+        # 定位不需要再跑一遍。阈值与抖动理由见 bench/gate.mjs 顶部注释。
+        run: |
+          set +e
+          node bench/gate.mjs --json > perf-gate.json
+          status=$?
+          cat perf-gate.json
+          exit $status

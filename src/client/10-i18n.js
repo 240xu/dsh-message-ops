@@ -32,6 +32,7 @@
       // 0.55.1：诚实反馈 —— 降级路径回读失败 / 草稿写不进去时不许说「已放进输入框」。
       'edit.manualUnsaved': '已回撤，但改后的文本没能放进输入框——请先复制文本再手动发送',
       // 0.55.1：编辑中的消息被别处回滚/删除时，编辑框必须关掉并说明（旧实现静默留一个看不见的框）。
+      'edit.discardedOnSwitch': '已放弃上一条消息里未保存的编辑',
       'edit.targetGone': '这条消息已被回滚或删除，编辑框已关闭',
       'edit.targetGoneKept': '这条消息已被回滚或删除，编辑框已关闭；你的改动已放回输入框',
       'edit.running': '会话正在运行：可以先改文字，但要等它停下来才能撤销并发送',
@@ -186,6 +187,7 @@
       'edit.doneSubmitted': 'Reverted; the edited message has been submitted',
       'edit.manual': 'Reverted; the edited text is in the composer — press Enter to send',
       'edit.manualUnsaved': 'Reverted, but the edited text could not be put in the composer — copy it and send it manually',
+      'edit.discardedOnSwitch': 'Discarded the unsaved edit on the previous message',
       'edit.targetGone': 'This message was reverted or deleted; the editor has been closed',
       'edit.targetGoneKept': 'This message was reverted or deleted; the editor has been closed and your edits are back in the composer',
       'edit.running': 'The session is running: edit freely, but Undo and send waits until it stops',

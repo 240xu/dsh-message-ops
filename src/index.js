@@ -63,41 +63,21 @@ import { captureServices, serviceOf, resetCapturedServicesForTests } from './hos
 import { applyDerivedBatch, derivedTextsOf, NotIncrementalError } from './derived-incremental.js'
 import { withSessionLock, withWriteLock } from './write-lock.js'
 import { deleteSessionToTrash, listTrash, restoreTrash, purgeTrash, resolveSessionTitle } from './session-trash.js'
+// 0.57.0（error-surface）：错误映射与文案单点在 errors.js —— 这里不再自己写一套，
+// 否则同一个原因在回收站/写路径/工具面上会长出不同的状态码与措辞。
+import {
+  errorStatusOf,
+  publicErrorOf,
+  writeFailureError,
+  storageError,
+  ambiguousSessionError,
+} from './errors.js'
 
 export const name = 'dsh-message-ops'
 // 保持 inject 为空：tools 是可选增强而非硬依赖（cordis 的 inject 是
 // 硬依赖声明，缺服务会让整个插件 apply 永远不执行）。工具注册在
 // apply 内部容错探测，见 registerToolTolerantly。
 export const inject = []
-
-/**
- * 判定错误该回什么 HTTP 状态（0.39.6）。
- *
- * srv-audit D13：路由此前只认 `OpsError`，其余一律 500 —— 但**引擎/宿主契约拒绝**
- * （surface replace 溯源不全、turn/step 关系闸、消息形状）本就是「请求与当前状态
- * 冲突」，README 承诺 409，且客户端凭状态码区分「可重试」与「已失效」。
- * 损坏日志（D17）同理：应 409 并附修复指引而不是 500。
- * @param {unknown} err 抛出的错误
- * @returns {number} HTTP 状态码
- */
-function errorStatusOf(err) {
-  if (err instanceof OpsError) return err.status
-  const message = String((err && err.message) || err)
-  if (
-    /invalid replace surfaceOp|does not open the expected turn|does not match an open turn|does not match an open step|must include every shadowed|is not a surface event|lacks an identified message|invalid message role|mismatched tool call ids/i.test(
-      message,
-    )
-  ) {
-    return 409
-  }
-  // 0.47.0（srv-audit E20）：宿主/读取层的「日志本身坏了」是**状态问题**（可打开宿主修复），
-  // 不是内部 500。旧实现只匹配 /session log has/，漏了宿主 workspace 校验器的
-  // `corrupt session log "<path>"`（E20 实测列表/全文/写三路都落 500 并被 0.43.2 脱敏）。
-  if (/empty or header-less session log|invalid zstd frame|unsupported session version|session log has|corrupt session log|unsupported session format/i.test(message)) {
-    return 409
-  }
-  return 500
-}
 
 /**
  * 严格解析整数查询参数（0.41.2，srv-audit D18）。
@@ -116,34 +96,48 @@ function strictIntParam(raw) {
 }
 
 /**
- * 把错误压成**可回给客户端**的文案（0.43.2，srv-audit P3 + D8 泄露面）。
+ * 读盘前的 stat（0.57.0 error-surface）。
  *
- * - 领域错误（OpsError）：保留 message，但去掉尾部内部诊断 `[resolve: …]`
- *   （诊断仍进服务端日志，便于排障；不再出现在响应体/工具结果里）。
- * - 其它错误（500）：响应只说 internal error，**不泄露绝对路径/内部标识**；
- *   完整信息走 console.error。
- * @param {unknown} err 抛出值
- * @param {string} status 已判定的 HTTP 状态
- * @param {string} [where] 日志用路由标签
- * @returns {{status:number, error:string}} 响应状态与文案
+ * 两种真实的失败面此前都落 500「internal error」：
+ *  - **并发删除**：`pickSessionDir` 刚命中目录，回收站 purge/搬移在 stat 之前把它
+ *    删掉 → ENOENT。语义是「会话确实不在了」→ 404，客户端据此收起 dock（500 会让
+ *    它当成服务端故障反复重试）。
+ *  - **权限/磁盘**：EACCES/EROFS/ENOSPC → 403/507 + 具体下一步（否则用户只看到
+ *    「内部错误」，不知道要去改目录权限）。
+ * @param {string} logPath 会话日志路径
+ * @param {string} [action] 文案里的动作名
+ * @returns {Promise<{size:number, mtimeMs:number}>} stat 结果
+ * @throws {OpsError} 404 / 403 / 507
  */
-function publicErrorOf(err, status, where = 'route') {
-  const raw = String((err && err.message) || err)
-  const diagAt = raw.indexOf('[resolve:')
-  const message = diagAt === -1 ? raw : raw.slice(0, diagAt).trim()
-  if (diagAt !== -1) {
-    console.warn('[message-ops] internal resolve diagnostic (' + where + '):', raw.slice(diagAt))
+async function statSessionLog(logPath, action = 'read the session log') {
+  try {
+    return await statFile(logPath)
+  } catch (err) {
+    if (err && err.code === 'ENOENT') throw new OpsError('session log not found', 404)
+    if (err && typeof err.code === 'string' && err.code) throw storageError(action, 'the session log', err)
+    throw err
   }
-  // 0.47.0（E20）：损坏日志的宿主文案带绝对路径 —— 409 也要脱敏（细节进日志）。
-  if (status === 409 && /corrupt session log|invalid zstd frame|unsupported session (version|format)/i.test(message)) {
-    console.warn('[message-ops] unreadable session log (' + where + '):', message)
-    return { status, error: 'session log is corrupt or unreadable; open it once in the dsh host to repair, then retry' }
+}
+
+/**
+ * 读会话日志（0.57.0 error-surface）：只对**文件系统错误**做映射。
+ *
+ * `corrupt session log` / `empty or header-less …` 这类读入层错误**必须原样抛出**：
+ * `errorStatusOf` 会把它们判成 409 并给出宿主修复指引（换成 403/507 会丢掉语义）。
+ * @param {string} logPath 会话日志路径
+ * @param {string} [action] 文案里的动作名
+ * @returns {Promise<object>} readSessionFileAsync 的结果
+ */
+async function readSessionLog(logPath, action = 'read the session log') {
+  try {
+    return await readSessionFileAsync(logPath)
+  } catch (err) {
+    if (err && typeof err.code === 'string' && err.code) {
+      if (err.code === 'ENOENT') throw new OpsError('session log not found', 404)
+      throw storageError(action, 'the session log', err)
+    }
+    throw err
   }
-  if (status === 500) {
-    console.error('[message-ops] internal error (' + where + '):', raw, err && err.stack ? String(err.stack).split('\n').slice(1, 4).join(' | ') : '')
-    return { status, error: 'internal error (details in the dsh server log)' }
-  }
-  return { status, error: message || 'request failed' }
 }
 
 function sendJson(res, status, body) {
@@ -159,12 +153,24 @@ function sendJson(res, status, body) {
 
 const MAX_BODY_BYTES = 1024 * 1024 // 评审 P2：无上限的 body 缓存可打爆进程
 
+/**
+ * 请求体形状非法时的统一文案（0.57.0 error-surface）。
+ *
+ * 旧文案只有 `invalid json` 两个词：既没说「期望什么形状」，也没说「哪个字段少了」。
+ * 数组/`null`/字符串都能通过 JSON.parse，调用方无法从原文案区分「语法错」与
+ * 「形状错」。
+ */
+const INVALID_BODY_COPY = 'invalid request body: expected a JSON object with sessionId/seq fields'
+
 async function readJsonBody(req) {
   const chunks = []
   let total = 0
   for await (const c of req) {
     total += c.length
-    if (total > MAX_BODY_BYTES) throw new OpsError('request body too large', 413)
+    // 0.57.0：文案必须给出上限（只说 "too large" 用户不知道能传多大、也不知道能改哪里）。
+    if (total > MAX_BODY_BYTES) {
+      throw new OpsError(`request body too large (max ${MAX_BODY_BYTES} bytes); send only the sessionId/seq/discard fields`, 413)
+    }
     chunks.push(c)
   }
   if (chunks.length === 0) return {}
@@ -689,9 +695,15 @@ async function diskAppend(logPath, newEvents) {
         // 之后追加了自己的帧，无条件 truncate(before) 会把对方的数据一并截掉。
         await rollbackAppend(logPath, before, frame)
       } catch (rollbackError) {
-        throw new AggregateError([error, rollbackError], `failed to roll back append to "${logPath}"`)
+        // 0.57.0（error-surface）：回滚失败 = **结果未知**（日志尾可能留半帧）。必须
+        // 507/403 + 「让宿主修复日志」的下一步；原样上抛 AggregateError 会被脱敏成
+        // 「internal error」，用户既不知道磁盘满，也不知道日志可能已经不完整。
+        throw writeFailureError(
+          'append to the session log',
+          new AggregateError([error, rollbackError], `failed to roll back append to "${logPath}"`),
+        )
       }
-      throw error
+      throw writeFailureError('append to the session log', error)
     }
   } finally {
     await closeHandle()
@@ -812,38 +824,38 @@ function agentsServiceVisible(ctx, session, win) {
  * 会话完成修复，用户再重试。v3 的 system/message 必须带 plugin source，
  * 而我们的 source 形状按 v4 写，写一次就会让 v3 校验器拒绝整份日志。
  * @param {{header:object,tornTail:boolean,tornRecords:number}} read 读盘结果
- * @param {string} logPath 会话日志路径（仅用于报错）
+ * @param {string} logPath 会话日志路径（**只进日志**，不进响应体：0.57.0 error-surface
+ *   起 409 文案不再带绝对路径 —— 同族的 `corrupt session log` 409 早就脱敏了，
+ *   这两条写闸文案不能成为唯一泄露绝对路径的 409）
  */
 function assertWritableSessionLog(read, logPath) {
   const raw = read && read.header ? read.header.version : undefined
+  const report = message => console.warn('[message-ops] unwritable session log (' + logPath + '):', message)
   // 0.41.0（srv-audit D14）：旧实现只挡「整数且 ≠4」。header 无 version（旧单帧格式）
   // 或 version 是字符串 "4" 时会被放行，并按「v3 形状」写出 marker（正文进
   // message.content、无 opsMarker）—— 在 v4 宿主里会被当成系统提示注入模型。
   // 磁盘写只接受**明确的数值 v4**；其它一律 409 并给出修复指引。
   if (raw === undefined) {
-    throw new OpsError(
-      `session log ${logPath} has no numeric format version; disk writes only support v4 — open the session once in the host so it migrates, then retry`,
-      409,
-    )
+    const message = 'this session log has no numeric format version; disk writes only support v4 — open the session once in the dsh host so it migrates, then retry'
+    report(message)
+    throw new OpsError(message, 409)
   }
   const version = Number.isSafeInteger(raw) ? raw : Number.NaN
   if (!Number.isSafeInteger(version) || version !== 4) {
-    throw new OpsError(
-      `session log ${logPath} is format v${version}; disk writes only support v4 (v3 requires a plugin source shape). Open the session once in the host so it migrates, then retry`,
-      409,
-    )
+    const message = `this session log is format v${version}; disk writes only support v4 (v3 requires a plugin source shape) — open the session once in the dsh host so it migrates, then retry`
+    report(message)
+    throw new OpsError(message, 409)
   }
   if (read && read.tornTail) {
-    throw new OpsError(
-      `session log ${logPath} has a torn tail (uncommitted write). Open the session once in the host to repair it, then retry`,
-      409,
-    )
+    const message =
+      'this session log has a torn tail (an interrupted write); open the session once in the dsh host so it repairs the log, then retry — no bytes were appended'
+    report(message)
+    throw new OpsError(message, 409)
   }
   if (read && read.tornRecords > 0) {
-    throw new OpsError(
-      `session log ${logPath} contains ${read.tornRecords} torn record(s) inside complete frames; refusing to append until the host repairs it`,
-      409,
-    )
+    const message = `this session log contains ${read.tornRecords} torn record(s) inside complete frames; open the session once in the dsh host so it repairs the log, then retry — no bytes were appended`
+    report(message)
+    throw new OpsError(message, 409)
   }
 }
 
@@ -851,12 +863,20 @@ function assertWritableSessionLog(read, logPath) {
 // 核心操作：HTTP 与 message_ops 工具共用（返回普通对象，失败抛 OpsError）
 // ---------------------------------------------------------------------------
 
-/** 多 project slug 命中同一 id 时的静默 dirs[0] 是隐患（评审 P2）：显式报歧义。 */
+/**
+ * 多 project slug 命中同一 id 时的静默 dirs[0] 是隐患（评审 P2）：显式报歧义。
+ *
+ * 0.57.0（error-surface）：文案不再拼 `dirs[].dir`（**绝对路径**，而且工具面会把
+ * 它直接喂给模型）；与 `session-trash` 的同名判定共用 `ambiguousSessionError`
+ * —— 同一原因不允许两套措辞。
+ * @param {string} sessionId 会话 id
+ * @returns {{dir: string, logPath: string}} 唯一命中的目录
+ * @throws {OpsError} 404 不存在 / 409 歧义
+ */
 function pickSessionDir(sessionId) {
   const dirs = findSessionDirs(sessionId)
   if (dirs.length === 0) throw new OpsError('session log not found', 404)
-  if (dirs.length > 1)
-    throw new OpsError(`ambiguous session id: found in ${dirs.length} project slugs (${dirs.map(d => d.dir).join(', ')})`, 409)
+  if (dirs.length > 1) throw ambiguousSessionError(dirs.length)
   return dirs[0]
 }
 
@@ -1177,7 +1197,7 @@ const derivedTexts = new WeakMap() // derived -> Map<seq, string>
  */
 async function buildDerived(logPath) {
   // 大日志的逐帧解压走异步让出路径，避免阻塞 GUI 事件循环（评审 P1）。
-  const { header, events, frameCount, partial } = await readSessionFileAsync(logPath)
+  const { header, events, frameCount, partial } = await readSessionLog(logPath)
   // 0.40.4（srv-audit D22）：`partial`（>500 帧）此前计算了但无人消费 —— 大日志
   // （实测 26363 帧 / 137MB）用户看不到任何提示。这里随派生结果带出，由 GET 响应
   // 的 `frames`/`partial` 字段回给客户端。
@@ -1459,7 +1479,7 @@ async function derivedAndLive(ctx, sessionId, logPath, options = {}) {
   // `live` 事件是权威且便宜（宿主已付过读盘成本），不套尾窗；只有「宿主没有
   // 该会话、必须自己读盘」的那条路径才会撞上 maxLogBytes 闸。
   if (options.tailWindow === true) {
-    const st = await statFile(logPath)
+    const st = await statSessionLog(logPath)
     if (st.size > __maxLogBytes) {
       const { derived, tail } = await buildTailDerived(logPath, st, options.tailWindowOptions)
       return { derived, live, derivedFrom: 'disk-tail', tail }
@@ -1473,7 +1493,7 @@ async function derivedAndLive(ctx, sessionId, logPath, options = {}) {
  * 打，mtimeMs+size 不符即重算；同 key 的在途请求共享同一个 Promise。
  */
 async function loadDerived(logPath) {
-  const st = await statFile(logPath)
+  const st = await statSessionLog(logPath)
   assertLogSizeWithinLimit(st.size)
   const hit = derivedCache.get(logPath)
   if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
@@ -1941,7 +1961,7 @@ async function opsSearch(targetCtx, sessionId, query, opts = {}) {
   let derived
   let partialInfo = null
   if (opts && opts.tailWindow === true) {
-    const st = await statFile(logPath)
+    const st = await statSessionLog(logPath)
     if (st.size > __maxLogBytes) {
       // 0.55.0（入口一致性）：**先判 live** —— 会话已被宿主加载时，事件本体在内存里，
       // 完全不需要读盘，`/messages`、`/text` 走的也是 live 权威面。旧实现在这里只看
@@ -2086,7 +2106,7 @@ async function opsText(sessionId, seq, targetCtx, opts = {}) {
       return texts.get(seq)
     }
     // 尾窗路径**不得**回落到全量读盘（文件本来就超限）：明确 413 + 窗口信息。
-    const st = await statFile(logPath)
+    const st = await statSessionLog(logPath)
     throw tailWindowTextError(st.size, seq, tail.fromSeq, !texts)
   }
   if (texts && texts.has(seq)) return texts.get(seq)
@@ -2094,7 +2114,7 @@ async function opsText(sessionId, seq, targetCtx, opts = {}) {
   //   a) 它压根不是消息事件（tool/result 之类）：旧实现也会找到 event 并返回
   //      messageTextFull 的结果（可能非空），所以这里同样按需读盘，**不改变** 404 语义；
   //   b) 缓存条目刚被 LRU 淘汰/文件已变：读盘后就是最新真相。
-  const { events } = await readSessionFileAsync(logPath)
+  const { events } = await readSessionLog(logPath)
   const ev = events.find(e => e && e.seq === seq)
   if (!ev) throw new OpsError('seq not found', 404)
   return messageTextFull(ev)
@@ -2212,29 +2232,45 @@ function adoptIncrementalCache(logPath, preEvents, batch, statBefore) {
   }
 }
 
-async function runDiskWrite({ logPath, diag, plannedOf, scriptOf, resultOf }) {
+/**
+ * store-miss（lazy-view 只读盘会话）的磁盘写路径。
+ *
+ * 0.57.0（error-surface）：整段包一层存储失败映射 —— 0.52.1 只把回收站搬移的
+ * ENOSPC/EACCES 映射成 507/403，**消息级写**（revert/delete/restore）仍然是裸
+ * 500「internal error」：用户不知道是磁盘满/没权限，也不知道「回滚成功=日志未改动」
+ * 还是「回滚失败=可能留半帧」。映射只认文件系统错误码，OpsError（规划/写闸/引擎
+ * 拒绝）与损坏日志原样抛出，保持各自语义。
+ * @param {{op:string, logPath:string, diag:object, plannedOf:Function, scriptOf:Function,
+ *   resultOf:Function}} spec 写入计划
+ * @returns {Promise<object>} resultOf 的返回值
+ */
+async function runDiskWrite({ op, logPath, diag, plannedOf, scriptOf, resultOf }) {
   return withWriteLock(logPath, async () => {
-    // 0.44.0（D6）：读盘前 stat —— 增量接管缓存时用它证明「缓存派生与本次读到的是
-    // 同一文件状态」，否则绝不拿陈旧派生做增量（三铁律之一）。
-    const statBefore = await statFile(logPath).catch(() => null)
-    const read = await readSessionFileAsync(logPath)
-    assertWritableSessionLog(read, logPath)
-    let planned
     try {
-      planned = plannedOf(read.events)
+      // 0.44.0（D6）：读盘前 stat —— 增量接管缓存时用它证明「缓存派生与本次读到的是
+      // 同一文件状态」，否则绝不拿陈旧派生做增量（三铁律之一）。
+      const statBefore = await statFile(logPath).catch(() => null)
+      const read = await readSessionLog(logPath, op)
+      assertWritableSessionLog(read, logPath)
+      let planned
+      try {
+        planned = plannedOf(read.events)
+      } catch (err) {
+        throw withResolveDiag(err, diag)
+      }
+      const script = scriptOf(planned)
+      const materialized = materializeDisk(script, {
+        startSeq: nextSeqFrom(read.events),
+        baseTime: Date.now(),
+        version: read.header.version ?? 4,
+      })
+      await diskAppend(logPath, materialized.batch)
+      // D6：写后增量更新派生缓存（失败静默退回全量）
+      adoptIncrementalCache(logPath, read.events, materialized.batch, statBefore)
+      return resultOf(planned, materialized, read)
     } catch (err) {
-      throw withResolveDiag(err, diag)
+      throw writeFailureError(op, err)
     }
-    const script = scriptOf(planned)
-    const materialized = materializeDisk(script, {
-      startSeq: nextSeqFrom(read.events),
-      baseTime: Date.now(),
-      version: read.header.version ?? 4,
-    })
-    await diskAppend(logPath, materialized.batch)
-    // D6：写后增量更新派生缓存（失败静默退回全量）
-    adoptIncrementalCache(logPath, read.events, materialized.batch, statBefore)
-    return resultOf(planned, materialized, read)
   })
 }
 
@@ -2339,7 +2375,7 @@ async function commitUnderLock(targetCtx, mode, sessionId, seq) {
   // 0.52.0：写路径只在「必须自己读盘」时拒绝超大会话。live 会话的事件本体在宿主
   // 内存里（宿主已付过读盘成本），规划不需要插件读整份日志 → 允许写入；只有磁盘
   // 路径才需要全量语料（尾窗算不出窗口外的 replace，会写出语义错误的 marker）。
-  const logSize = (await statFile(logPath)).size
+  const logSize = (await statSessionLog(logPath, mode)).size
   // 0.8.2：空闲会话（实测 340/364）没有打开的 turn/step → 用自足的**合成 turn**
   // 承载 notice，而不是拒绝。引擎 append-only 插不进已有 step，但合成一整个 turn 合法
   //（已对官方校验闸实测：append 型 / 单节点 replace / 多节点 replace 全 PASS，遮蔽受保护头正确拒绝）。
@@ -2364,7 +2400,7 @@ async function commitUnderLock(targetCtx, mode, sessionId, seq) {
       const liveEvents = sessionLogOf(session)
       // 0.33.1：live 面是权威；只有拿不到事件本体时才读盘做规划兜底（store 命中时
       // 磁盘可能落后于落盘批窗，先读盘会把「已存在的 marker」判成不存在）。
-      const sourceEvents = liveEvents || mergePendingLiveWrites(logPath, (await readSessionFileAsync(logPath)).events)
+      const sourceEvents = liveEvents || mergePendingLiveWrites(logPath, (await readSessionLog(logPath, mode)).events)
       win = planNoticeWindow(sourceEvents)
       const turnStep = { turn: win.turn, step: win.step }
       // 0.5.4（P0）：v4 准入要求 system/message 带正 turn/step——缺字段时持久层
@@ -2452,6 +2488,7 @@ async function commitUnderLock(targetCtx, mode, sessionId, seq) {
   // 0.8.2：磁盘路径同样把 marker 包进合成 turn（裸 zstd 写、零校验，写错就是整份日志报废）。
   // 0.34.0：事件序列由 ops-write 单一脚本层物化（与 live 共用同一份语义脚本）。
   return runDiskWrite({
+    op: mode,
     logPath,
     diag,
     plannedOf: events => {
@@ -2486,7 +2523,7 @@ async function restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, disca
   const { logPath } = pickSessionDir(sessionId)
   // 0.52.0：与 opsCommit 同一条写闸 —— 只有「必须自己读盘」时才拒绝超大会话
   // （live 会话事件本体在宿主内存，规划不需要插件读整份日志）。
-  const logSize = (await statFile(logPath)).size
+  const logSize = (await statSessionLog(logPath, 'restore')).size
   // ⚠️ 这里曾尝试用 `session.lock` 存在性判定「宿主仍持有写租约」，已撤回：
   // 宿主崩溃后锁文件会残留（文件在、flock 已释放），只查存在性会把磁盘写永久 409。
   // 0.33.1：磁盘写走进程内 per-logPath 串行队列（withWriteLock），并在锁内重读；
@@ -2585,7 +2622,7 @@ async function restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, disca
       return await withWriteLock(logPath, async () => {
       const liveEvents = sessionLogOf(acq.session)
       // 0.33.1：live 面是权威；拿不到事件本体才读盘兜底。
-      const sourceEvents = liveEvents || mergePendingLiveWrites(logPath, (await readSessionFileAsync(logPath)).events)
+      const sourceEvents = liveEvents || mergePendingLiveWrites(logPath, (await readSessionLog(logPath, 'restore')).events)
       ;({ win, plan } = buildPlan(sourceEvents))
       // 0.33.10：agents 缺失只告警，不阻断。
       agentsServiceVisible(targetCtx, acq.session, win)
@@ -2622,6 +2659,7 @@ async function restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, disca
   // 0.33.1：read→plan→append 串行化，并在锁内重读重规划（并发 restore 会写出重复 seq）。
   // 0.34.0：notice / 多助手 step 分配 / postamble 由 ops-write 脚本统一物化。
   return runDiskWrite({
+    op: 'restore',
     logPath,
     diag,
     plannedOf: events => {
@@ -2743,9 +2781,19 @@ export function createMessageOpsTool({ defineTool, ops, ctx, authorizeTarget = a
         return renderResult(action, scrubbed)
       } catch (e) {
         // 0.55.0：带上状态码（HTTP 面一直有，工具面没有 —— 模型分不清「参数错」和
-        // 「写冲突」）。同时保留原文，便于测试与模型对齐。
-        const status = e && Number.isFinite(e.status) ? ` (${e.status})` : ''
-        return `${action} failed${status}: ${e && e.message ? e.message : e}`
+        // 「写冲突」）。
+        //
+        // 0.57.0（error-surface）：文案必须与 HTTP 面**同一套投影**，不能让模型看到
+        // 客户端看不到的东西。旧实现直接 `e.message`，于是：
+        //  · 内部诊断 `[resolve: …]`（路由层会剥掉）在工具面照发；
+        //  · 绝对路径（`session log /home/…/session.v4.jsonl.zstd has a torn tail`）进模型上下文；
+        //  · 同一句损坏日志在 HTTP 是 409 + 修复指引，在工具面是「list failed: corrupt
+        //    session log: invalid zstd frame magic」（无状态码、无下一步）。
+        // 统一走 errorStatusOf + publicErrorOf：500 只说 internal error（细节进日志），
+        // 409 损坏日志给统一修复文案，其余保留可操作的领域文案。
+        const status = errorStatusOf(e)
+        const pub = publicErrorOf(e, status, 'tool message_ops/' + action)
+        return `${action} failed (${status}): ${pub.error}`
       }
     },
   })
@@ -2783,12 +2831,20 @@ async function authorizeToolTarget(exec, sessionId) {
     exec && exec.agent && exec.agent.session && exec.agent.session.header && typeof exec.agent.session.header.cwd === 'string'
       ? exec.agent.session.header.cwd
       : null
-  if (!caller) throw new OpsError('message_ops requires a workspace-bound agent (no session cwd)', 403)
+  if (!caller) {
+    throw new OpsError(
+      'message_ops requires a workspace-bound agent (no session cwd); call it from a session opened in a workspace, not from a detached subagent',
+      403,
+    )
+  }
   if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
   const { logPath } = pickSessionDir(sessionId)
   const header = readSessionHeader(logPath)
   if (typeof header.cwd === 'string' && header.cwd !== caller) {
-    throw new OpsError('target session belongs to another workspace', 403)
+    throw new OpsError(
+      'target session belongs to another workspace; only sessions whose cwd equals this agent\'s cwd can be read or changed here',
+      403,
+    )
   }
 }
 
@@ -3079,7 +3135,7 @@ export function apply(ctx, config) {
       if (!(await writeFence(targetCtx, req, res))) return
       const body = await readFencedBody(req, res)
       if (body === undefined) return
-      if (!body || typeof body !== 'object') return sendJson(res, 400, { ok: false, error: 'invalid json' })
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(res, 400, { ok: false, error: INVALID_BODY_COPY })
       try {
         return sendJson(res, 200, await opsCommit(targetCtx, mode, body.sessionId, body.seq))
       } catch (err) {
@@ -3119,7 +3175,7 @@ export function apply(ctx, config) {
             if (!(await writeFence(targetCtx, req, res))) return
             const body = await readFencedBody(req, res)
             if (body === undefined) return
-            if (!body || typeof body !== 'object') return sendJson(res, 400, { ok: false, error: 'invalid json' })
+            if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(res, 400, { ok: false, error: INVALID_BODY_COPY })
             try {
               // 0.8.0：body.upToSeq 存在 → 按轮步进恢复（只到该 seq）
               // 0.33.2：不得用 Number() 强转（"2"/true/[] 都会被接受）。
@@ -3193,7 +3249,7 @@ export function apply(ctx, config) {
               if (!(await writeFence(targetCtx, req, res))) return
               const body = await readFencedBody(req, res)
               if (body === undefined) return
-              if (!body || typeof body !== 'object') return sendJson(res, 400, { ok: false, error: 'invalid json' })
+              if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(res, 400, { ok: false, error: INVALID_BODY_COPY })
               try {
                 return sendJson(res, 200, await action(targetCtx, body))
               } catch (err) {

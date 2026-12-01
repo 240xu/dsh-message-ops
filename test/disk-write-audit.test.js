@@ -416,19 +416,28 @@ test('⑤ 日志损坏：帧间垃圾字节 → errorStatusOf 409，公开文案
   assert.match(pub.error, /open it once in the dsh host to repair/)
 })
 
-test('⑤ 未修边界（index.js 禁改）：真实 ENOSPC 的 append 回滚被跳过，错误落成脱敏 500', { skip: process.platform !== 'linux' ? '需要 /dev/full' : false }, async () => {
+test('⑤ 真实 ENOSPC + 回滚被跳过：必须 507 并可操作（0.57.0 修掉「脱敏 500」）', { skip: process.platform !== 'linux' ? '需要 /dev/full' : false }, async () => {
   // 构造：/dev/full 的任何写入都返回 ENOSPC（真实内核错误，不是注入）。
-  // index.js 的 diskAppend 只在「文件大小恰好 = before + 本帧长度」时回滚；磁盘满
-  // 是**部分写**，大小对不上 → 跳过 truncate → 日志尾部留下半帧，且抛 AggregateError
-  // （不是 OpsError）→ errorStatusOf 500 → publicErrorOf 脱敏成 internal error。
-  // 读侧容忍半帧、写侧 409 闸能兜住，但「错误不可操作」与「半帧留在日志里」这两点
-  // 需要改 index.js 才能修（本审计禁改），故只锁定现状。
+  // diskAppend 只在「文件大小恰好 = before + 本帧长度」时回滚；磁盘满时大小对不上
+  // → 跳过 truncate → 抛 AggregateError（append 错误 + rollback 错误）。
+  //
+  // 0.57.0（error-surface）起，这条路径在 diskAppend 内部就被映射成
+  // 「507 + 结果未知 + 让宿主修复」：
+  //  - 旧行为是裸 AggregateError → errorStatusOf 500 → publicErrorOf 脱敏成
+  //    「internal error (details in the dsh server log)」，用户既不知道是磁盘满，
+  //    也不知道日志尾可能留了半帧；
+  //  - 与同一次 ENOSPC 在 /session/delete（507 + 指引）不同码不同文案 = 漂移。
   const error = await _internals.diskAppend('/dev/full', [userEvent(0, '写不进去')]).catch(e => e)
   assert.ok(error, 'ENOSPC 必须抛出')
-  assert.equal(error instanceof AggregateError, true, '回滚被跳过的形态：append 错误 + rollback 错误聚合')
-  assert.match(String(error.message), /failed to roll back append/)
-  assert.equal(_internals.errorStatusOf(error), 500, '非 OpsError → 500')
-  assert.match(_internals.publicErrorOf(error, 500).error, /^internal error/, '500 会被脱敏，用户看不到 ENOSPC')
+  assert.equal(error instanceof AggregateError, false, '回滚失败形态已被映射成 OpsError（不再外泄 AggregateError）')
+  assert.equal(_internals.errorStatusOf(error), 507, '磁盘满必须是 507（不是脱敏 500）')
+  const pub = _internals.publicErrorOf(error, 507)
+  assert.equal(pub.status, 507)
+  assert.match(pub.error, /out of disk space|disk is full/, '必须说明磁盘满')
+  assert.match(pub.error, /could not be rolled back/, '必须说明结果未知：半帧可能留在日志里')
+  assert.match(pub.error, /open the session once in the dsh host so it repairs the log/, '必须给出修复下一步')
+  assert.match(pub.error, /free space/, '必须给出磁盘满的下一步')
+  assert.doesNotMatch(pub.error, /\/dev\/full|\/home\/|\.zstd/, '响应体不得带内部路径')
 })
 
 // ───────────────────────────────────────────────────────────────────────────

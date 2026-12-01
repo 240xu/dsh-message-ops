@@ -127,13 +127,22 @@ test('已全部恢复的 marker：discard 仍可执行（清理动作幂等）',
   assert.ok(appended.some(e => e.data && e.data.discarded === true))
 })
 
-test('损坏 marker 的大区间：restoreProgress 受 MAX_SPAN 约束，快速失败', () => {
+test('损坏 marker 的大区间：restoreProgress 受 MAX_SPAN 约束，快速失败且是 409（不是 404）', () => {
   const events = [
     ev(0, 'user/message', { id: 'u', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'x' }] }, { surfaceOp: 'append' }),
     ev(1, 'system/message', { turn: 1, step: 1, text: '[消息回滚] 损坏区间', message: { id: 'm', role: 'system', source: { kind: 'system-prompt' }, content: [] } }, { surfaceOp: { op: 'replace', startSeq: 0, endSeq: 2_000_000 } }),
   ]
   const started = Date.now()
-  assert.throws(() => restoreProgress(events, 1), e => e.status === 404 && /MAX_SPAN/.test(e.message))
+  // 0.57.0（error-surface）：404 → 409。
+  //  - 404 的语义是「目标不存在」，而这里会话/事件都在，坏的是**日志内容**（marker 区间
+  //    超上限）；客户端对 404 走「已删除/已失效」分支（实测 dock 会永久隐藏该会话），
+  //    把一次可修复的日志损坏误报成「会话没了」；
+  //  - 同族的损坏日志（corrupt session log 等）一律 409 + 宿主修复指引，这里必须同码；
+  //  - 旧断言锁的是 404，那是把「日志损坏」当「目标不存在」的错误映射。
+  assert.throws(
+    () => restoreProgress(events, 1),
+    e => e.status === 409 && /MAX_SPAN/.test(e.message) && /repair/.test(e.message),
+  )
   assert.ok(Date.now() - started < 500, '必须立即失败，不能展开百万级区间')
 })
 

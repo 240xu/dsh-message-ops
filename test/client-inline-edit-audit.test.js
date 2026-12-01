@@ -674,3 +674,53 @@ test('E3 Esc 处理器 preventDefault（宿主全局快捷键按 defaultPrevente
     h.dispose()
   }
 })
+
+// ---------------------------------------------------------------------------
+// G 组（0.57.0）：跨消息切换丢弃未保存编辑时必须有提示（旧实现静默丢）
+// ---------------------------------------------------------------------------
+test('G1 跨消息切换：有未保存改动 → 丢弃前发 warn 提示（不再静默）', async () => {
+  const h = createEditor({ seq: 12 })
+  try {
+    const ta = h.ta()
+    ta.value = '改到一半的内容'
+    const { block, row, actions } = userBlock(20)
+    h.g.document.body.appendChild(block)
+    const btn2 = new El('button')
+    btn2.className = 'mopsUserEdit'
+    actions.appendChild(btn2)
+    h.__test.openInlineEdit(btn2, block, { seq: 20, fullText: '另一条原文' }, h.rawSid, h.deps)
+    const warns = h.calls.notify.filter(([, level]) => level === 'warn')
+    assert.equal(warns.length, 1, '必须恰好一次 warn 提示，实际: ' + JSON.stringify(h.calls.notify))
+    assert.match(String(warns[0][0]), either('放弃', 'Discarded'))
+    assert.equal(h.block.querySelector('.mopsIeWrap'), null, '旧编辑器仍要关闭（丢弃语义不变）')
+  } finally {
+    h.dispose()
+  }
+})
+
+test('G2 未改动 / 空白改动：切换时不打扰用户', async () => {
+  const h = createEditor({ seq: 12 })
+  try {
+    // 未改动
+    const { block, row, actions } = userBlock(20)
+    h.g.document.body.appendChild(block)
+    const btn2 = new El('button')
+    btn2.className = 'mopsUserEdit'
+    actions.appendChild(btn2)
+    h.__test.openInlineEdit(btn2, block, { seq: 20, fullText: 'x' }, h.rawSid, h.deps)
+    assert.equal(h.calls.notify.filter(([, l]) => l === 'warn').length, 0, '未改动不得提示')
+    // 只删成空白（当前编辑器挂在第二个块上，不能再用第一个块的查询器）
+    const currentTa = block.querySelector('.mopsIeText')
+    assert.ok(currentTa, '第二个编辑器必须已挂载')
+    currentTa.value = '   '
+    const third = userBlock(30)
+    h.g.document.body.appendChild(third.block)
+    const btn3 = new El('button')
+    btn3.className = 'mopsUserEdit'
+    third.actions.appendChild(btn3)
+    h.__test.openInlineEdit(btn3, third.block, { seq: 30, fullText: 'y' }, h.rawSid, h.deps)
+    assert.equal(h.calls.notify.filter(([, l]) => l === 'warn').length, 0, '空白改动（等价清空）不提示')
+  } finally {
+    h.dispose()
+  }
+})

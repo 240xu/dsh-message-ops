@@ -22,6 +22,8 @@ import { OpsError } from './session-file.js'
  */
 
 import { readReplaceOp, messageText, messageTextFull, computeShadowed, looksLikeOwnMarker, MARKER_TEXT_PREFIXES } from './session-file.js'
+// 0.57.0（error-surface）：损坏 marker 区间的错误构造与文案单点在 errors.js。
+import { corruptReplaceSpanError } from './errors.js'
 
 // messageText 的单点实现在 session-file.js（listMessages 同用）；此处转出保持
 // 既有导入面兼容（ops-core 的 messageText 调用方不受影响）。
@@ -229,7 +231,15 @@ function assistantReplaySource(item, version) {
       typeof source.model !== 'string' ||
       !source.model
     ) {
-      throw new OpsError('assistant replay requires the original model source', 500)
+      // 0.57.0（error-surface）：这是**日志数据**问题（v4 的 assistant/message 缺少
+      // model source，多来自旧版插件/外部损坏），不是内部缺陷 —— 旧实现抛 500 被脱敏成
+      // 「internal error」，用户既不知道为什么恢复不了，也不知道还能怎么办。恢复是可
+      // 回退的操作：其它轮次仍可恢复，整段可改用 discard 停用，所以 409 + 明确出口。
+      throw new OpsError(
+        'cannot replay this assistant message: its log entry has no model source (provider/model), which v4 requires; ' +
+          'restore the other turns, or discard this revert marker to stop restoring it — open the session once in the dsh host to repair the log if it persists',
+        409,
+      )
     }
     return { ...source }
   }
@@ -530,7 +540,7 @@ export function expandSourceSeqs(value) {
         throw new OpsError('surface replace source ranges require integer start <= end', 500)
       }
       if (end - start > MAX_SPAN) {
-        throw new OpsError(`surface replace source range too large: [${start}..${end}] exceeds MAX_SPAN=${MAX_SPAN}`, 404)
+        throw corruptReplaceSpanError(`[${start}..${end}]`)
       }
       for (let seq = start; seq <= end; seq += 1) push(seq)
     } else {
@@ -1175,7 +1185,7 @@ function markerShadowedSeqs(events, marker, fold = null) {
   // 0.33.2：数值回退必须与 computeShadowed 同一上限，否则一条损坏/伪造 marker
   // （end-start 可达 1e9）就能把 /messages 的事件循环卡死（实测 8s 超时）。
   if (range.endSeq - range.startSeq > MAX_SPAN) {
-    throw new OpsError(`surface replace span too large: [${range.startSeq}..${range.endSeq}] exceeds MAX_SPAN=${MAX_SPAN}`, 404)
+    throw corruptReplaceSpanError(`[${range.startSeq}..${range.endSeq}]`)
   }
   const out = []
   for (let q = range.startSeq; q <= range.endSeq; q += 1) out.push(q)

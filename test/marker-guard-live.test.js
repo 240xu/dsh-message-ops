@@ -105,10 +105,19 @@ function fixtureEvents() {
   ]
 }
 
-/** 真实日志落盘（findSessionDirs 会扫 $DSH_HOME/sessions/<slug>/<id>/）。 */
+/**
+ * 真实日志落盘（findSessionDirs 会扫 $DSH_HOME/sessions/<slug>/<id>/）。
+ *
+ * 0.57.0：头必须是 **v4**。事件流本来就是 v4 形状（见 fixtureEvents 的注释），
+ * 而磁盘写入口只接受数值 v4（D14 的准入闸）。旧夹具写的是 `version: 3` +
+ * `session.v3.jsonl.zstd`，于是 ④「store-miss → 磁盘路径拦截 marker」根本走不到
+ * `planDeleteFromEvents`：先被 v3 准入闸拒掉，而当时的断言用 `/marker/i` 匹配
+ * **错误文案里的临时目录名**（`dsh-msgops-marker-guard-…`）才「通过」—— 一旦文案
+ * 不再泄露绝对路径（0.57.0 error-surface），这个假通过就暴露了。
+ */
 function writeSessionLog(events) {
-  const header = { type: 'session', version: 3, id: SID, createdAt: 1, cwd: '/tmp/marker-guard', delegationDepth: 0 }
-  const logPath = path.join(process.env.DSH_HOME, 'sessions', 'proj-marker', SID, 'session.v3.jsonl.zstd')
+  const header = { type: 'session', version: 4, id: SID, createdAt: 1, cwd: '/tmp/marker-guard', delegationDepth: 0 }
+  const logPath = path.join(process.env.DSH_HOME, 'sessions', 'proj-marker', SID, 'session.v4.jsonl.zstd')
   fs.mkdirSync(path.dirname(logPath), { recursive: true })
   fs.writeFileSync(logPath, encodeSessionFile(header, events))
   return logPath

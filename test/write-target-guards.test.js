@@ -79,7 +79,7 @@ test('磁盘路径：revert/delete 指向 tool/result → 409，且日志一个�
   assert.ok(fx.size() > before, '对照 revert 必须真的落盘（否则本用例的 409 是假阳性）')
 })
 
-test('磁盘路径：恢复重放缺 model source 的 assistant 消息 → 500，且日志不变', async () => {
+test('磁盘路径：恢复重放缺 model source 的 assistant 消息 → 409 可操作，且日志不变', async () => {
   const sid = 'session-7a1c0000-0000-4000-8000-000000000002'
   const fx = seed(sid, [
     ev(0, 'turn/start', { turn: 1 }),
@@ -108,8 +108,15 @@ test('磁盘路径：恢复重放缺 model source 的 assistant 消息 → 500�
   await assert.rejects(
     () => _internals.opsRestore(ctx, sid, 6),
     err => {
-      assert.equal(err.status, 500, `缺 model source 的重放必须 500（实际 ${err.status}: ${err.message}）`)
-      assert.match(err.message, /assistant replay requires the original model source/)
+      // 0.57.0（error-surface）：500 → 409。
+      //  - 这是**日志数据**问题（v4 的 assistant/message 缺 model source），不是内部缺陷；
+      //    旧 500 会被脱敏成「internal error (details in the dsh server log)」，用户看不到
+      //    为什么恢复不了、也不知道还能怎么办；
+      //  - 恢复本身可回退：其它轮次仍可恢复、整段可 discard 停用 —— 409（状态冲突）+
+      //    「为什么 + 怎么办」才是这个失败面的正确报告。
+      assert.equal(err.status, 409, `缺 model source 的重放必须 409（实际 ${err.status}: ${err.message}）`)
+      assert.match(err.message, /cannot replay this assistant message/)
+      assert.match(err.message, /discard this revert marker/, '必须给出可回退的下一步')
       return true
     },
     '缺 model source 的 assistant 重放必须拒绝',

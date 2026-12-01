@@ -15,6 +15,56 @@
     }
 
     /**
+     * 嵌套确认层的**背景隔离**：沿 `layer → root` 的祖先链，把每一层里不在链上的
+     * 兄弟节点设 `inert` + `aria-hidden="true"`，链本身（含确认层）保持可用。
+     *
+     * 为什么不直接隐藏「面板内容容器」：整会话删除确认层是容器外的覆盖层，直接
+     * 隐藏内容容器即可；但单条动作确认层是详情区里**就地展开**的行内块，整体隐藏
+     * 内容容器会连它一起废掉。逐层隐藏兄弟是两种层级的统一做法，且不改任何布局
+     * （`inert` / `aria-hidden` 都不产生盒子，也不改变尺寸与滚动）。
+     *
+     * 每个节点先记录原值，返回的还原函数逐节点精确恢复：原先没有属性的移除属性，
+     * 原先有值的原样写回（包括 `aria-hidden="false"` 这种显式值）。
+     * @param {Element} layer 确认层根节点
+     * @param {Element} root 隔离范围的根；root 本身不会被隐藏，也不向上越界
+     * @returns {null|(() => void)} 还原函数；layer 不在 root 内时返回 null（不动 DOM）
+     */
+    function isolateOutsideChain(layer, root) {
+      if (!layer || !root || layer === root) return null
+      const chain = new Set()
+      let el = layer
+      while (el && el !== root) {
+        chain.add(el)
+        el = el.parentElement
+      }
+      // layer 不在 root 子树里（或 DOM 尚未提交）：什么都不做，绝不误伤别处节点。
+      if (el !== root || chain.size === 0) return null
+      const hidden = []
+      for (const node of chain) {
+        const parent = node.parentElement
+        if (!parent || !parent.children) continue
+        for (const sib of Array.from(parent.children)) {
+          if (sib === node || chain.has(sib)) continue
+          hidden.push({
+            node: sib,
+            inert: sib.getAttribute('inert'),
+            aria: sib.getAttribute('aria-hidden'),
+          })
+          sib.setAttribute('inert', '')
+          sib.setAttribute('aria-hidden', 'true')
+        }
+      }
+      return () => {
+        for (const item of hidden) {
+          if (item.inert === null) item.node.removeAttribute('inert')
+          else item.node.setAttribute('inert', item.inert)
+          if (item.aria === null) item.node.removeAttribute('aria-hidden')
+          else item.node.setAttribute('aria-hidden', item.aria)
+        }
+      }
+    }
+
+    /**
      * 「这行是恢复重放出的副本」的说明文案：行 title / aria-label / 详情区共用一句。
      * 旧日志的副本可能没有来源 seq（服务端显式落 null），此时说「未知」，不伪造 #null。
      * @param {(key: string, vars?: object) => string} t 字典函数
@@ -556,6 +606,31 @@
         }
       }, [open, confirmDelete, confirmAction])
 
+      // 0.57.0（a11y）：嵌套确认层打开时，把确认层之外的面板内容对键盘与读屏一起隔离。
+      // 旧实现只把 Tab 关在确认层作用域里，读屏的浏览模式（虚拟光标）不受 Tab 约束 ——
+      // 仍能读到背后的消息列表、详情区、页脚与回收站条目，模态在可访问性树上失效。
+      // 面板因此分两层：内容容器 `.mopsPanelBody` + 确认层容器 `.mopsConfirmLayer`。
+      // 整会话删除确认层是内容容器之外的覆盖层 → 只隐藏内容容器；单条动作确认层是
+      // 详情区里的行内块 → 沿祖先链隐藏兄弟（见 isolateOutsideChain 的说明）。
+      // 关闭（确认/取消/Esc/切会话）时 effect 清理函数逐节点还原原值。
+      useEffect(() => {
+        if (!open) return undefined
+        const panel = panelRef.current
+        if (!panel || typeof panel.querySelector !== 'function') return undefined
+        const content = panel.querySelector('.mopsPanelBody')
+        let layer = null
+        let root = null
+        if (confirmDelete) {
+          layer = panel.querySelector('.mopsConfirm')
+          root = panel
+        } else if (confirmAction) {
+          layer = content && content.querySelector('.mopsActionConfirm')
+          root = content
+        }
+        if (!layer || !root) return undefined
+        return isolateOutsideChain(layer, root) || undefined
+      }, [open, confirmDelete, confirmAction])
+
       // 0.50.0：`/search` 的投影不含 replayed/replayedFrom —— 用已加载的 compact 行
       // 按 seq 补齐，否则同一个副本在列表里带徽标、在搜索结果里又和真人发言一样。
       const replayBySeq = useMemo(() => {
@@ -991,7 +1066,9 @@
           {
             className: 'mopsPanel',
             role: 'dialog',
-            'aria-modal': 'true',
+            // 嵌套确认层打开时，模态语义属于**内层**那一层：外层面板显式降级为
+            // aria-modal="false"，避免读屏把两个模态对话框同时当成顶层；关闭后还原。
+            'aria-modal': confirmDelete || confirmAction ? 'false' : 'true',
             'aria-labelledby': 'mops-panel-title',
             'aria-describedby': 'mops-panel-session',
             'aria-busy': busy || state === 'loading' ? 'true' : undefined,
@@ -1000,688 +1077,701 @@
             style: { position: 'relative' },
           },
           React.createElement(
-            'header',
-            { className: 'mopsPanelHead' },
+            'div',
+            { className: 'mopsPanelBody' },
+            React.createElement(
+              'header',
+              { className: 'mopsPanelHead' },
+              React.createElement(
+                'div',
+                { style: { minWidth: 0 } },
+                React.createElement('div', { className: 'mopsPanelKicker' }, t('dialog.title')),
+                React.createElement(
+                  'div',
+                  { className: 'mopsPanelTitle', id: 'mops-panel-title' },
+                  target ? target.title || target.expectedTitle || target.sessionId : t('panel.trash'),
+                ),
+                React.createElement(
+                  'div',
+                  { className: 'mopsPanelSub', id: 'mops-panel-session' },
+                  target ? target.sessionId : t('panel.trashSub'),
+                ),
+              ),
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  className: 'mopsPanelClose',
+                  title: t('dialog.cancel'),
+                  'aria-label': t('dialog.cancel'),
+                  onClick: close,
+                  disabled: !!busy,
+                },
+                '×',
+              ),
+            ),
+            // 0.56.0（a11y）：常驻礼貌播报区。恢复/永久删除**只有**面板内绿色横幅这一条
+            // 反馈通道（0.47.3 刻意不弹同文案 toast），旧实现下读屏用户听不到结果；
+            // 回滚/分叉/删除已有 toast 播报，这里不再写同一句，避免同一结果播两遍。
+            // 必须常驻：ARIA live region 只有在「先存在、后变化」时才保证播报 ——
+            // 随文案一起插入的 role=status 横幅在多数读屏里会被吞掉。
             React.createElement(
               'div',
-              { style: { minWidth: 0 } },
-              React.createElement('div', { className: 'mopsPanelKicker' }, t('dialog.title')),
-              React.createElement(
-                'div',
-                { className: 'mopsPanelTitle', id: 'mops-panel-title' },
-                target ? target.title || target.expectedTitle || target.sessionId : t('panel.trash'),
-              ),
-              React.createElement(
-                'div',
-                { className: 'mopsPanelSub', id: 'mops-panel-session' },
-                target ? target.sessionId : t('panel.trashSub'),
-              ),
+              {
+                className: 'mopsSrOnly',
+                role: 'status',
+                'aria-live': 'polite',
+                'aria-atomic': 'true',
+              },
+              announce,
             ),
             React.createElement(
-              'button',
-              {
-                type: 'button',
-                className: 'mopsPanelClose',
-                title: t('dialog.cancel'),
-                'aria-label': t('dialog.cancel'),
-                onClick: close,
-                disabled: !!busy,
-              },
-              '×',
-            ),
-          ),
-          // 0.56.0（a11y）：常驻礼貌播报区。恢复/永久删除**只有**面板内绿色横幅这一条
-          // 反馈通道（0.47.3 刻意不弹同文案 toast），旧实现下读屏用户听不到结果；
-          // 回滚/分叉/删除已有 toast 播报，这里不再写同一句，避免同一结果播两遍。
-          // 必须常驻：ARIA live region 只有在「先存在、后变化」时才保证播报 ——
-          // 随文案一起插入的 role=status 横幅在多数读屏里会被吞掉。
-          React.createElement(
-            'div',
-            {
-              className: 'mopsSrOnly',
-              role: 'status',
-              'aria-live': 'polite',
-              'aria-atomic': 'true',
-            },
-            announce,
-          ),
-          React.createElement(
-            'div',
-            { className: 'mopsTabs', role: 'tablist', 'aria-label': t('dialog.title') },
-            (() => {
-              // 0.33.3（ui-live P2-4）：APG tabs 模式 —— id/aria-controls/tabpanel/
-              // roving tabindex/方向键。旧实现只有 aria-selected。
-              const switchTab = (key, focus) => {
-                setTab(key)
-                setConfirmDelete(false)
-                setConfirmAction(null)
-                setDeleteError(null)
-                if (focus && typeof document !== 'undefined') {
-                  const el = document.getElementById('mops-tab-' + key)
-                  if (el && typeof el.focus === 'function') el.focus()
+              'div',
+              { className: 'mopsTabs', role: 'tablist', 'aria-label': t('dialog.title') },
+              (() => {
+                // 0.33.3（ui-live P2-4）：APG tabs 模式 —— id/aria-controls/tabpanel/
+                // roving tabindex/方向键。旧实现只有 aria-selected。
+                const switchTab = (key, focus) => {
+                  setTab(key)
+                  setConfirmDelete(false)
+                  setConfirmAction(null)
+                  setDeleteError(null)
+                  if (focus && typeof document !== 'undefined') {
+                    const el = document.getElementById('mops-tab-' + key)
+                    if (el && typeof el.focus === 'function') el.focus()
+                  }
                 }
-              }
-              const onTabKey = e => {
-                if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
-                  e.preventDefault()
-                  const next = e.key === 'Home' ? 'messages' : e.key === 'End' ? 'trash' : tab === 'messages' ? 'trash' : 'messages'
-                  switchTab(next, true)
+                const onTabKey = e => {
+                  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
+                    e.preventDefault()
+                    const next = e.key === 'Home' ? 'messages' : e.key === 'End' ? 'trash' : tab === 'messages' ? 'trash' : 'messages'
+                    switchTab(next, true)
+                  }
                 }
-              }
-              return [
-                React.createElement(
-                  'button',
-                  {
-                    key: 'messages',
-                    type: 'button',
-                    id: 'mops-tab-messages',
-                    className: 'mopsTab' + (tab === 'messages' ? ' on' : ''),
-                    role: 'tab',
-                    'aria-selected': tab === 'messages',
-                    // 未选中的 tabpanel 整块卸载（见下方条件渲染），写死的 aria-controls
-                    // 就成了指向不存在 id 的悬空 IDREF。APG 允许省略 aria-controls；
-                    // 指向空气比不指更糟，故只在选中（面板真的存在）时给。
-                    'aria-controls': tab === 'messages' ? 'mops-tabpanel-messages' : undefined,
-                    tabIndex: tab === 'messages' ? 0 : -1,
-                    onKeyDown: onTabKey,
-                    onClick: () => switchTab('messages', false),
-                  },
-                  t('panel.messages') + ' ' + totalCount,
-                ),
-                React.createElement(
-                  'button',
-                  {
-                    key: 'trash',
-                    type: 'button',
-                    id: 'mops-tab-trash',
-                    className: 'mopsTab' + (tab === 'trash' ? ' on' : ''),
-                    role: 'tab',
-                    'aria-selected': tab === 'trash',
-                    'aria-controls': tab === 'trash' ? 'mops-tabpanel-trash' : undefined,
-                    tabIndex: tab === 'trash' ? 0 : -1,
-                    onKeyDown: onTabKey,
-                    onClick: () => switchTab('trash', false),
-                  },
-                  t('panel.trash') + (trash.length ? ' ' + trash.length : ''),
-                ),
-              ]
-            })(),
-          ),
-          targetRunning && tab === 'messages' && !confirmAction
-            ? React.createElement('div', { className: 'mopsBanner warn' }, t('panel.running'))
-            : null,
-          (actionError || error) && !confirmAction
-            ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, actionError || error)
-            : null,
-          done
-            ? React.createElement(
-                'div',
-                { className: 'mopsBanner ok' },
-                done,
-                childId
-                  ? React.createElement(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'mopsAction primary',
-                        style: { marginLeft: 10 },
-                        onClick: () => {
-                          safeOpenSession(childId, 'panel-branch')
-                        },
-                      },
-                      t('panel.openNew'),
-                    )
-                  : null,
-              )
-            : null,
-          tab === 'messages'
-            ? React.createElement(
-                'div',
-                {
-                  className: 'mopsTabPanel',
-                  role: 'tabpanel',
-                  id: 'mops-tabpanel-messages',
-                  'aria-labelledby': 'mops-tab-messages',
-                },
-                React.createElement(
-                  'div',
-                  { className: 'mopsSearchRow' },
-                  React.createElement('input', {
-                    ref: searchRef,
-                    className: 'mopsSearch',
-                    value: query,
-                    placeholder: t('panel.searchHint'),
-                    'aria-label': t('panel.search'),
-                    // PA-3：Enter/↓ 直接进列表并选中第一条（不必 Tab 过全部 chips）
-                    onKeyDown: e => {
-                      if (e.key !== 'Enter' && e.key !== 'ArrowDown') return
-                      e.preventDefault()
-                      if (listRef.current) listRef.current.focus()
-                      const first = rows[0]
-                      if (first) pick(first)
+                return [
+                  React.createElement(
+                    'button',
+                    {
+                      key: 'messages',
+                      type: 'button',
+                      id: 'mops-tab-messages',
+                      className: 'mopsTab' + (tab === 'messages' ? ' on' : ''),
+                      role: 'tab',
+                      'aria-selected': tab === 'messages',
+                      // 未选中的 tabpanel 整块卸载（见下方条件渲染），写死的 aria-controls
+                      // 就成了指向不存在 id 的悬空 IDREF。APG 允许省略 aria-controls；
+                      // 指向空气比不指更糟，故只在选中（面板真的存在）时给。
+                      'aria-controls': tab === 'messages' ? 'mops-tabpanel-messages' : undefined,
+                      tabIndex: tab === 'messages' ? 0 : -1,
+                      onKeyDown: onTabKey,
+                      onClick: () => switchTab('messages', false),
                     },
-                    onChange: e => {
-                      setQuery(e.target.value)
-                      clearPick()
-                      setScrollTop(0)
-                      if (listRef.current) listRef.current.scrollTop = 0
-                    },
-                  }),
-                ),
-                React.createElement(
-                  'div',
-                  { className: 'mopsChips' },
-                  ['all', 'user', 'assistant', 'tool'].map(key =>
-                    React.createElement(
-                      'button',
-                      {
-                        key,
-                        type: 'button',
-                        className: 'mopsChip' + (role === key ? ' on' : ''),
-                        onClick: () => {
-                          setRole(key)
-                          clearPick()
-                          setScrollTop(0)
-                          if (listRef.current) listRef.current.scrollTop = 0
-                        },
-                      },
-                      t('panel.' + key),
-                    ),
+                    t('panel.messages') + ' ' + totalCount,
                   ),
                   React.createElement(
-                    'label',
-                    { className: 'mopsToggle' },
+                    'button',
+                    {
+                      key: 'trash',
+                      type: 'button',
+                      id: 'mops-tab-trash',
+                      className: 'mopsTab' + (tab === 'trash' ? ' on' : ''),
+                      role: 'tab',
+                      'aria-selected': tab === 'trash',
+                      'aria-controls': tab === 'trash' ? 'mops-tabpanel-trash' : undefined,
+                      tabIndex: tab === 'trash' ? 0 : -1,
+                      onKeyDown: onTabKey,
+                      onClick: () => switchTab('trash', false),
+                    },
+                    t('panel.trash') + (trash.length ? ' ' + trash.length : ''),
+                  ),
+                ]
+              })(),
+            ),
+            targetRunning && tab === 'messages' && !confirmAction
+              ? React.createElement('div', { className: 'mopsBanner warn' }, t('panel.running'))
+              : null,
+            (actionError || error) && !confirmAction
+              ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, actionError || error)
+              : null,
+            done
+              ? React.createElement(
+                  'div',
+                  { className: 'mopsBanner ok' },
+                  done,
+                  childId
+                    ? React.createElement(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'mopsAction primary',
+                          style: { marginLeft: 10 },
+                          onClick: () => {
+                            safeOpenSession(childId, 'panel-branch')
+                          },
+                        },
+                        t('panel.openNew'),
+                      )
+                    : null,
+                )
+              : null,
+            tab === 'messages'
+              ? React.createElement(
+                  'div',
+                  {
+                    className: 'mopsTabPanel',
+                    role: 'tabpanel',
+                    id: 'mops-tabpanel-messages',
+                    'aria-labelledby': 'mops-tab-messages',
+                  },
+                  React.createElement(
+                    'div',
+                    { className: 'mopsSearchRow' },
                     React.createElement('input', {
-                      type: 'checkbox',
-                      checked: includeShadowed,
+                      ref: searchRef,
+                      className: 'mopsSearch',
+                      value: query,
+                      placeholder: t('panel.searchHint'),
+                      'aria-label': t('panel.search'),
+                      // PA-3：Enter/↓ 直接进列表并选中第一条（不必 Tab 过全部 chips）
+                      onKeyDown: e => {
+                        if (e.key !== 'Enter' && e.key !== 'ArrowDown') return
+                        e.preventDefault()
+                        if (listRef.current) listRef.current.focus()
+                        const first = rows[0]
+                        if (first) pick(first)
+                      },
                       onChange: e => {
-                        setIncludeShadowed(e.target.checked)
+                        setQuery(e.target.value)
                         clearPick()
                         setScrollTop(0)
                         if (listRef.current) listRef.current.scrollTop = 0
                       },
                     }),
-                    t('panel.includeShadowed'),
                   ),
-                ),
-                // 0.52.0：只读尾窗横幅（放在列表上方，不随行滚走）。
-                // `{size}` 用实际窗口字节，`{n}` 用尾窗行数。
-                partialInfo
-                  ? React.createElement(
-                      'div',
-                      { className: 'mopsPartial', role: 'status', 'aria-live': 'polite' },
-                      partialInfo.windowBytes
-                        ? t('panel.partialReadonly', {
-                            size: (partialInfo.windowBytes / 1048576).toFixed(1) + 'MB',
-                            n: partialInfo.rows,
-                          })
-                        : t('panel.partialUnknown'),
-                    )
-                  : null,
-                React.createElement(
+                  React.createElement(
+                    'div',
+                    { className: 'mopsChips' },
+                    ['all', 'user', 'assistant', 'tool'].map(key =>
+                      React.createElement(
+                        'button',
+                        {
+                          key,
+                          type: 'button',
+                          className: 'mopsChip' + (role === key ? ' on' : ''),
+                          onClick: () => {
+                            setRole(key)
+                            clearPick()
+                            setScrollTop(0)
+                            if (listRef.current) listRef.current.scrollTop = 0
+                          },
+                        },
+                        t('panel.' + key),
+                      ),
+                    ),
+                    React.createElement(
+                      'label',
+                      { className: 'mopsToggle' },
+                      React.createElement('input', {
+                        type: 'checkbox',
+                        checked: includeShadowed,
+                        onChange: e => {
+                          setIncludeShadowed(e.target.checked)
+                          clearPick()
+                          setScrollTop(0)
+                          if (listRef.current) listRef.current.scrollTop = 0
+                        },
+                      }),
+                      t('panel.includeShadowed'),
+                    ),
+                  ),
+                  // 0.52.0：只读尾窗横幅（放在列表上方，不随行滚走）。
+                  // `{size}` 用实际窗口字节，`{n}` 用尾窗行数。
+                  partialInfo
+                    ? React.createElement(
+                        'div',
+                        { className: 'mopsPartial', role: 'status', 'aria-live': 'polite' },
+                        partialInfo.windowBytes
+                          ? t('panel.partialReadonly', {
+                              size: (partialInfo.windowBytes / 1048576).toFixed(1) + 'MB',
+                              n: partialInfo.rows,
+                            })
+                          : t('panel.partialUnknown'),
+                      )
+                    : null,
+                  React.createElement(
+                    'div',
+                    {
+                      className: 'mopsList',
+                      ref: listRef,
+                      role: state === 'ready' && rows.length ? 'listbox' : 'region',
+                      tabIndex: state === 'ready' && rows.length ? 0 : -1,
+                      'aria-label': t('panel.messages'),
+                      'aria-busy': state === 'loading' || showSearchLoading ? 'true' : undefined,
+                      'aria-activedescendant': state === 'ready' && activeRendered ? 'mops-opt-' + picked.seq : undefined,
+                      onKeyDown: handleListKeyDown,
+                      onScroll: e => {
+                        // 0.33.4：滚动按帧合批，避免每个 scroll 事件都重渲染。
+                        const top = e.currentTarget.scrollTop
+                        if (scrollRaf.current != null) return
+                        const raf =
+                          typeof requestAnimationFrame === 'function' ? requestAnimationFrame : cb => setTimeout(cb, 16)
+                        scrollRaf.current = raf(() => {
+                          scrollRaf.current = null
+                          setScrollTop(top)
+                        })
+                      },
+                    },
+                    state === 'loading' || state === 'idle'
+                      ? React.createElement('div', { className: 'mopsEmpty', role: 'status', 'aria-live': 'polite' }, t('panel.loading'))
+                      : state === 'error'
+                        ? React.createElement(
+                            'div',
+                            { className: 'mopsEmpty mopsErrorState', role: 'alert' },
+                            React.createElement('span', null, loadError || t('panel.loadFail')),
+                            React.createElement(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'mopsAction',
+                                onClick: () => {
+                                  loadMessages(false)
+                                  setTimeout(() => {
+                                    if (searchRef.current) searchRef.current.focus()
+                                  }, 0)
+                                },
+                              },
+                              t('panel.retry'),
+                            ),
+                          )
+                        : rows.length === 0
+                          ? React.createElement(
+                              'div',
+                              { className: 'mopsEmpty', role: 'status', 'aria-live': 'polite' },
+                              showSearchLoading ? t('panel.searching') : query.trim() ? t('panel.noMatch') : t('panel.empty'),
+                            )
+                          : React.createElement(
+                              'div',
+                              { style: { height: rows.length * PANEL_ROW_H, position: 'relative' } },
+                              windowRows.map((m, i) =>
+                                React.createElement(
+                                  'div',
+                                  {
+                                    key: m.seq,
+                                    id: 'mops-opt-' + m.seq,
+                                    role: 'option',
+                                    // 显式 false：listbox 的 option 要么 true 要么 false，
+                                    // 缺省（undefined → 无属性）会让部分读屏报「未定义」。
+                                    'aria-selected': !!(pickedLive && pickedLive.seq === m.seq),
+                                    'aria-setsize': rows.length,
+                                    'aria-posinset': start + i + 1,
+                                    tabIndex: -1,
+                                    className:
+                                      'mopsRow' +
+                                      (pickedLive && pickedLive.seq === m.seq ? ' on' : '') +
+                                      (m.shadowed ? ' shadowed' : '') +
+                                      (m.replayed === true ? ' replay' : ''),
+                                    style: { top: (start + i) * PANEL_ROW_H, height: PANEL_ROW_H },
+                                    onClick: () => {
+                                      pick(m)
+                                      if (listRef.current) listRef.current.focus()
+                                    },
+                                    // 0.50.0：副本必须在鼠标/读屏两条通道上都能认出来 ——
+                                    // 可见徽标之外，title 与 aria-label 也带「原件在 seq N」。
+                                    title:
+                                      '#' +
+                                      m.seq +
+                                      ' ' +
+                                      (m.role || '') +
+                                      ' · ' +
+                                      (m.snippet || '') +
+                                      (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : ''),
+                                    'aria-label':
+                                      '#' +
+                                      m.seq +
+                                      ' ' +
+                                      roleLabel(t, m.role) +
+                                      (m.shadowed ? ' ' + t('panel.shadowed') : '') +
+                                      ' · ' +
+                                      (m.snippet || '') +
+                                      (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : '') +
+                                      (m.time ? ' · ' + fmtClock(m.time) : ''),
+                                  },
+                                  React.createElement('span', { className: 'mopsSeq' }, '#' + m.seq),
+                                  React.createElement('span', { className: 'mopsRole' }, roleCode(m.role)),
+                                  React.createElement(
+                                    'span',
+                                    { className: 'mopsSnippet' },
+                                    // 徽标内联在片段前：行高不变；不可聚焦（span、无 tabIndex），
+                                    // 装饰性 —— 读屏由行 aria-label 统一说明，避免重复播报。
+                                    m.replayed === true
+                                      ? React.createElement(
+                                          'span',
+                                          {
+                                            className: 'mopsReplayBadge',
+                                            'aria-hidden': 'true',
+                                            title: replayCopyText(t, m.replayedFrom),
+                                            style: REPLAY_BADGE_STYLE,
+                                          },
+                                          t('panel.replayed'),
+                                        )
+                                      : null,
+                                    m.snippet || '—',
+                                  ),
+                                  React.createElement('span', { className: 'mopsClock' }, fmtClock(m.time)),
+                                ),
+                              ),
+                            ),
+                  ),
+                  React.createElement(
+                    'div',
+                    { className: 'mopsDetail' },
+                    pickedLive
+                      ? React.createElement(
+                          React.Fragment,
+                          null,
+                          React.createElement(
+                            'div',
+                            { className: 'mopsDetailMeta' },
+                            React.createElement('span', null, '#' + pickedLive.seq),
+                            React.createElement('span', null, pickedLive.role || ''),
+                            pickedLive.shadowed ? React.createElement('span', null, t('panel.shadowed')) : null,
+                            // 0.50.0：详情区整句说明它是恢复重放出的副本，原件在哪个 seq。
+                            pickedLive.replayed === true
+                              ? React.createElement(
+                                  'span',
+                                  { className: 'mopsReplayInfo' },
+                                  replayCopyText(t, pickedLive.replayedFrom),
+                                )
+                              : null,
+                            pickedLive.time ? React.createElement('span', null, fmtClock(pickedLive.time)) : null,
+                          ),
+                          React.createElement(
+                            'pre',
+                            { className: 'mopsDetailText' },
+                            detailState === 'loading' ? t('panel.detailLoading') : detail || pickedLive.snippet || '—',
+                          ),
+                          detailState === 'snippet'
+                            ? React.createElement('div', { className: 'mopsDetailNote' }, t('panel.snippetOnly'))
+                            : detailState === 'timeout'
+                              ? React.createElement('div', { className: 'mopsDetailNote' }, t('panel.detailTimeout'))
+                              : null,
+                          // 0.55.0：全文来自只读尾窗时明说 —— 否则用户以为这就是完整会话原文。
+                          detailTailWindow
+                            ? React.createElement('div', { className: 'mopsDetailNote', role: 'status' }, t('panel.detailTailWindow'))
+                            : null,
+                          React.createElement(
+                            'div',
+                            { className: 'mopsActions' },
+                            React.createElement(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'mopsAction primary',
+                                disabled: !canRevert || !!confirmAction,
+                                ref: revertBtnRef,
+                                onClick: () => setConfirmAction('revert'),
+                                title: t('panel.revertHint'),
+                              },
+                              t('panel.revert') + (revertCount ? ' · ' + revertCount : ''),
+                            ),
+                            React.createElement(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'mopsAction danger',
+                                disabled: !canAct || !!confirmAction,
+                                ref: deleteOneBtnRef,
+                                onClick: () => setConfirmAction('delete'),
+                                title: t('panel.deleteHint'),
+                              },
+                              t('panel.delete'),
+                            ),
+                            // 分叉同样只对用户消息可用（AI 消息没有可回填的原文），
+                            // 语义 = opencode 的 before：新会话不含此条，原文进新会话输入框。
+                            React.createElement(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'mopsAction',
+                                disabled: !canFork || !!confirmAction,
+                                onClick: () => runAction('branch'),
+                                title: pickedIsUser ? t('panel.branchHint') : t('panel.branchUserOnly'),
+                              },
+                              t('panel.branch'),
+                            ),
+                          ),
+                          confirmAction
+                            ? React.createElement(
+                                'div',
+                                {
+                                  className: 'mopsActionConfirm',
+                                  ref: actionConfirmRef,
+                                  // 行内确认层：Tab 陷阱已把作用域切到这里、背景也被
+                                  // inert/aria-hidden 隔离，故按模态 alertdialog 暴露，
+                                  // 读屏才会把它当成一个需要回应的对话框而不是普通分组。
+                                  role: 'alertdialog',
+                                  'aria-modal': 'true',
+                                  tabIndex: -1,
+                                  'aria-labelledby': 'mops-action-confirm-title',
+                                  'aria-describedby': 'mops-action-confirm-impact',
+                                },
+                                React.createElement(
+                                  'div',
+                                  { className: 'mopsImpactTitle', id: 'mops-action-confirm-title' },
+                                  t(confirmAction === 'revert' ? 'panel.revertConfirmTitle' : 'panel.deleteConfirmTitle', {
+                                    seq: String(pickedLive.seq),
+                                  }),
+                                ),
+                                (actionError || error)
+                                  ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, actionError || error)
+                                  : null,
+                                React.createElement(
+                                  'div',
+                                  { className: 'mopsImpact', id: 'mops-action-confirm-impact' },
+                                  confirmAction === 'revert'
+                                    ? t('panel.revertConfirmBody', {
+                                        start: String(pickedLive.seq),
+                                        end: String(revertEnd),
+                                        n: String(revertCount),
+                                        v: String(revertVisibleCount),
+                                      })
+                                    : t('panel.deleteConfirmBody'),
+                                ),
+                                React.createElement(
+                                  'div',
+                                  { className: 'mopsConfirmRow' },
+                                  React.createElement(
+                                    'button',
+                                    {
+                                      type: 'button',
+                                      className: 'mopsAction',
+                                      onClick: cancelAction,
+                                      disabled: !!busy,
+                                    },
+                                    t('panel.cancel'),
+                                  ),
+                                  React.createElement(
+                                    'button',
+                                    {
+                                      type: 'button',
+                                      className: 'mopsAction danger',
+                                      onClick: () => runAction(confirmAction, true),
+                                      disabled: !!busy || !canAct,
+                                    },
+                                    busy === confirmAction
+                                      ? t('panel.busy')
+                                      : t(confirmAction === 'revert' ? 'panel.confirmRevert' : 'panel.confirmDeleteOne'),
+                                  ),
+                                ),
+                              )
+                            : null,
+                        )
+                      : React.createElement('div', { className: 'mopsDetailHint' }, t('panel.selectHint')),
+                  ),
+                  React.createElement(
+                    'footer',
+                    { className: 'mopsPanelFoot' },
+                    React.createElement(
+                      'span',
+                      { className: 'mopsCount' },
+                      t('panel.count', { n: String(totalCount), v: String(visibleCount), s: String(shadowedCount) }),
+                    ),
+                    React.createElement(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'mopsDanger',
+                        ref: deleteBtnRef,
+                        disabled: !!busy || !!deleteBlockedReason,
+                        title: deleteBlockedReason || undefined,
+                        onClick: () => {
+                          setConfirmTitle('')
+                          setDeleteError(null)
+                          setConfirmAction(null)
+                          setConfirmDelete(true)
+                        },
+                      },
+                      t('panel.deleteSession'),
+                    ),
+                  ),
+                )
+              : React.createElement(
                   'div',
                   {
                     className: 'mopsList',
-                    ref: listRef,
-                    role: state === 'ready' && rows.length ? 'listbox' : 'region',
-                    tabIndex: state === 'ready' && rows.length ? 0 : -1,
-                    'aria-label': t('panel.messages'),
-                    'aria-busy': state === 'loading' || showSearchLoading ? 'true' : undefined,
-                    'aria-activedescendant': state === 'ready' && activeRendered ? 'mops-opt-' + picked.seq : undefined,
-                    onKeyDown: handleListKeyDown,
-                    onScroll: e => {
-                      // 0.33.4：滚动按帧合批，避免每个 scroll 事件都重渲染。
-                      const top = e.currentTarget.scrollTop
-                      if (scrollRaf.current != null) return
-                      const raf =
-                        typeof requestAnimationFrame === 'function' ? requestAnimationFrame : cb => setTimeout(cb, 16)
-                      scrollRaf.current = raf(() => {
-                        scrollRaf.current = null
-                        setScrollTop(top)
-                      })
-                    },
+                    style: { borderTop: 0 },
+                    role: 'tabpanel',
+                    id: 'mops-tabpanel-trash',
+                    'aria-labelledby': 'mops-tab-trash',
+                    'aria-busy': trashState === 'loading' ? 'true' : undefined,
                   },
-                  state === 'loading' || state === 'idle'
+                  trashState === 'loading' || trashState === 'idle'
                     ? React.createElement('div', { className: 'mopsEmpty', role: 'status', 'aria-live': 'polite' }, t('panel.loading'))
-                    : state === 'error'
+                    : trashState === 'error'
                       ? React.createElement(
                           'div',
                           { className: 'mopsEmpty mopsErrorState', role: 'alert' },
-                          React.createElement('span', null, loadError || t('panel.loadFail')),
+                          React.createElement('span', null, trashError || t('panel.loadFail')),
                           React.createElement(
                             'button',
                             {
                               type: 'button',
                               className: 'mopsAction',
                               onClick: () => {
-                                loadMessages(false)
+                                loadTrash()
                                 setTimeout(() => {
-                                  if (searchRef.current) searchRef.current.focus()
+                                  if (panelRef.current) panelRef.current.focus()
                                 }, 0)
                               },
                             },
                             t('panel.retry'),
                           ),
                         )
-                      : rows.length === 0
-                        ? React.createElement(
-                            'div',
-                            { className: 'mopsEmpty', role: 'status', 'aria-live': 'polite' },
-                            showSearchLoading ? t('panel.searching') : query.trim() ? t('panel.noMatch') : t('panel.empty'),
-                          )
-                        : React.createElement(
-                            'div',
-                            { style: { height: rows.length * PANEL_ROW_H, position: 'relative' } },
-                            windowRows.map((m, i) =>
-                              React.createElement(
-                                'div',
-                                {
-                                  key: m.seq,
-                                  id: 'mops-opt-' + m.seq,
-                                  role: 'option',
-                                  // 显式 false：listbox 的 option 要么 true 要么 false，
-                                  // 缺省（undefined → 无属性）会让部分读屏报「未定义」。
-                                  'aria-selected': !!(pickedLive && pickedLive.seq === m.seq),
-                                  'aria-setsize': rows.length,
-                                  'aria-posinset': start + i + 1,
-                                  tabIndex: -1,
-                                  className:
-                                    'mopsRow' +
-                                    (pickedLive && pickedLive.seq === m.seq ? ' on' : '') +
-                                    (m.shadowed ? ' shadowed' : '') +
-                                    (m.replayed === true ? ' replay' : ''),
-                                  style: { top: (start + i) * PANEL_ROW_H, height: PANEL_ROW_H },
-                                  onClick: () => {
-                                    pick(m)
-                                    if (listRef.current) listRef.current.focus()
-                                  },
-                                  // 0.50.0：副本必须在鼠标/读屏两条通道上都能认出来 ——
-                                  // 可见徽标之外，title 与 aria-label 也带「原件在 seq N」。
-                                  title:
-                                    '#' +
-                                    m.seq +
-                                    ' ' +
-                                    (m.role || '') +
-                                    ' · ' +
-                                    (m.snippet || '') +
-                                    (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : ''),
-                                  'aria-label':
-                                    '#' +
-                                    m.seq +
-                                    ' ' +
-                                    roleLabel(t, m.role) +
-                                    (m.shadowed ? ' ' + t('panel.shadowed') : '') +
-                                    ' · ' +
-                                    (m.snippet || '') +
-                                    (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : '') +
-                                    (m.time ? ' · ' + fmtClock(m.time) : ''),
-                                },
-                                React.createElement('span', { className: 'mopsSeq' }, '#' + m.seq),
-                                React.createElement('span', { className: 'mopsRole' }, roleCode(m.role)),
-                                React.createElement(
-                                  'span',
-                                  { className: 'mopsSnippet' },
-                                  // 徽标内联在片段前：行高不变；不可聚焦（span、无 tabIndex），
-                                  // 装饰性 —— 读屏由行 aria-label 统一说明，避免重复播报。
-                                  m.replayed === true
-                                    ? React.createElement(
-                                        'span',
-                                        {
-                                          className: 'mopsReplayBadge',
-                                          'aria-hidden': 'true',
-                                          title: replayCopyText(t, m.replayedFrom),
-                                          style: REPLAY_BADGE_STYLE,
-                                        },
-                                        t('panel.replayed'),
-                                      )
-                                    : null,
-                                  m.snippet || '—',
-                                ),
-                                React.createElement('span', { className: 'mopsClock' }, fmtClock(m.time)),
-                              ),
-                            ),
-                          ),
-                ),
-                React.createElement(
-                  'div',
-                  { className: 'mopsDetail' },
-                  pickedLive
-                    ? React.createElement(
-                        React.Fragment,
-                        null,
-                        React.createElement(
-                          'div',
-                          { className: 'mopsDetailMeta' },
-                          React.createElement('span', null, '#' + pickedLive.seq),
-                          React.createElement('span', null, pickedLive.role || ''),
-                          pickedLive.shadowed ? React.createElement('span', null, t('panel.shadowed')) : null,
-                          // 0.50.0：详情区整句说明它是恢复重放出的副本，原件在哪个 seq。
-                          pickedLive.replayed === true
-                            ? React.createElement(
-                                'span',
-                                { className: 'mopsReplayInfo' },
-                                replayCopyText(t, pickedLive.replayedFrom),
-                              )
-                            : null,
-                          pickedLive.time ? React.createElement('span', null, fmtClock(pickedLive.time)) : null,
-                        ),
-                        React.createElement(
-                          'pre',
-                          { className: 'mopsDetailText' },
-                          detailState === 'loading' ? t('panel.detailLoading') : detail || pickedLive.snippet || '—',
-                        ),
-                        detailState === 'snippet'
-                          ? React.createElement('div', { className: 'mopsDetailNote' }, t('panel.snippetOnly'))
-                          : detailState === 'timeout'
-                            ? React.createElement('div', { className: 'mopsDetailNote' }, t('panel.detailTimeout'))
-                            : null,
-                        // 0.55.0：全文来自只读尾窗时明说 —— 否则用户以为这就是完整会话原文。
-                        detailTailWindow
-                          ? React.createElement('div', { className: 'mopsDetailNote', role: 'status' }, t('panel.detailTailWindow'))
-                          : null,
-                        React.createElement(
-                          'div',
-                          { className: 'mopsActions' },
-                          React.createElement(
-                            'button',
-                            {
-                              type: 'button',
-                              className: 'mopsAction primary',
-                              disabled: !canRevert || !!confirmAction,
-                              ref: revertBtnRef,
-                              onClick: () => setConfirmAction('revert'),
-                              title: t('panel.revertHint'),
-                            },
-                            t('panel.revert') + (revertCount ? ' · ' + revertCount : ''),
-                          ),
-                          React.createElement(
-                            'button',
-                            {
-                              type: 'button',
-                              className: 'mopsAction danger',
-                              disabled: !canAct || !!confirmAction,
-                              ref: deleteOneBtnRef,
-                              onClick: () => setConfirmAction('delete'),
-                              title: t('panel.deleteHint'),
-                            },
-                            t('panel.delete'),
-                          ),
-                          // 分叉同样只对用户消息可用（AI 消息没有可回填的原文），
-                          // 语义 = opencode 的 before：新会话不含此条，原文进新会话输入框。
-                          React.createElement(
-                            'button',
-                            {
-                              type: 'button',
-                              className: 'mopsAction',
-                              disabled: !canFork || !!confirmAction,
-                              onClick: () => runAction('branch'),
-                              title: pickedIsUser ? t('panel.branchHint') : t('panel.branchUserOnly'),
-                            },
-                            t('panel.branch'),
-                          ),
-                        ),
-                        confirmAction
-                          ? React.createElement(
+                      : trash.length === 0
+                        ? React.createElement('div', { className: 'mopsEmpty' }, t('panel.trashEmpty'))
+                        : trash.map(item => {
+                            // 0.56.0（a11y）：每行两个按钮的可见文案完全一样，读屏按名字列
+                            // 按钮时分不清是哪条会话 —— 名称里补标题（title 缺失用「未命名会话」，
+                            // 与可见标题同一口径）。
+                            const entryTitle = item.title || t('panel.untitled')
+                            return React.createElement(
                               'div',
-                              {
-                                className: 'mopsActionConfirm',
-                                ref: actionConfirmRef,
-                                role: 'group',
-                                tabIndex: -1,
-                                'aria-labelledby': 'mops-action-confirm-title',
-                              },
+                              { className: 'mopsTrashItem', key: item.trashId },
                               React.createElement(
                                 'div',
-                                { className: 'mopsImpactTitle', id: 'mops-action-confirm-title' },
-                                t(confirmAction === 'revert' ? 'panel.revertConfirmTitle' : 'panel.deleteConfirmTitle', {
-                                  seq: String(pickedLive.seq),
-                                }),
-                              ),
-                              (actionError || error)
-                                ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, actionError || error)
-                                : null,
-                              React.createElement(
-                                'div',
-                                { className: 'mopsImpact' },
-                                confirmAction === 'revert'
-                                  ? t('panel.revertConfirmBody', {
-                                      start: String(pickedLive.seq),
-                                      end: String(revertEnd),
-                                      n: String(revertCount),
-                                      v: String(revertVisibleCount),
-                                    })
-                                  : t('panel.deleteConfirmBody'),
-                              ),
-                              React.createElement(
-                                'div',
-                                { className: 'mopsConfirmRow' },
+                                { className: 'mopsTrashMain' },
+                                React.createElement('div', { className: 'mopsTrashTitle' }, entryTitle),
                                 React.createElement(
-                                  'button',
-                                  {
-                                    type: 'button',
-                                    className: 'mopsAction',
-                                    onClick: cancelAction,
-                                    disabled: !!busy,
-                                  },
-                                  t('panel.cancel'),
+                                  'div',
+                                  { className: 'mopsTrashMeta' },
+                                  // 0.47.3（真机 UI 复核 finding）：`moving` 是删除中断留下的孤儿，
+                                  // 服务端**永不自动清理**（只能人工 purge）→ 显示到期时间会误导。
+                                  (item.sessionId || t('panel.trashManual')) +
+                                    (item.state === 'moving'
+                                      ? ' · ' + t('panel.trashManualExpiry')
+                                      : item.expiresAt
+                                        ? ' · ' + t('panel.expires') + ' ' + new Date(item.expiresAt).toLocaleDateString()
+                                        : ''),
                                 ),
-                                React.createElement(
-                                  'button',
-                                  {
-                                    type: 'button',
-                                    className: 'mopsAction danger',
-                                    onClick: () => runAction(confirmAction, true),
-                                    disabled: !!busy || !canAct,
-                                  },
-                                  busy === confirmAction
-                                    ? t('panel.busy')
-                                    : t(confirmAction === 'revert' ? 'panel.confirmRevert' : 'panel.confirmDeleteOne'),
-                                ),
+                              ),
+                              // 0.42.0（srv-audit D9/D10）：异常态条目不提供 Restore ——
+                              // moving（删除中断、仅存副本留作人工恢复）与 corrupt（清单损坏）
+                              // 调用恢复只会拿到 409，摆一个必错按钮是坏交互。
+                              item.state === 'moving' || item.state === 'corrupt' || item.corrupt === true
+                                ? React.createElement(
+                                    'span',
+                                    { className: 'mopsTrashNote' },
+                                    item.state === 'corrupt' || item.corrupt === true ? t('panel.trashCorrupt') : t('panel.trashMoving'),
+                                  )
+                                : React.createElement(
+                                    'button',
+                                    {
+                                      type: 'button',
+                                      className: 'mopsAction',
+                                      'aria-label': t('panel.restoreEntry', { title: entryTitle }),
+                                      disabled: !!busy,
+                                      onClick: () => restoreEntry(item.trashId),
+                                    },
+                                    busy === 'restore:' + item.trashId ? t('panel.busy') : t('panel.restore'),
+                                  ),
+                              React.createElement(
+                                'button',
+                                {
+                                  type: 'button',
+                                  className: 'mopsAction danger',
+                                  'aria-label':
+                                    purgeId === item.trashId
+                                      ? t('panel.purgeConfirmEntry', { title: entryTitle })
+                                      : t('panel.purgeEntry', { title: entryTitle }),
+                                  disabled: !!busy,
+                                  onClick: () => purgeEntry(item.trashId),
+                                },
+                                busy === 'purge:' + item.trashId
+                                  ? t('panel.busy')
+                                  : purgeId === item.trashId
+                                    ? t('panel.purgeConfirm')
+                                    : t('panel.purge'),
                               ),
                             )
-                          : null,
-                      )
-                    : React.createElement('div', { className: 'mopsDetailHint' }, t('panel.selectHint')),
+                          }),
                 ),
-                React.createElement(
-                  'footer',
-                  { className: 'mopsPanelFoot' },
+          ),
+          React.createElement(
+            'div',
+            { className: 'mopsConfirmLayer' },
+            confirmDelete
+              ? React.createElement(
+                  'div',
+                  {
+                    className: 'mopsConfirm',
+                    ref: confirmRef,
+                    role: 'alertdialog',
+                    'aria-modal': 'true',
+                    'aria-labelledby': 'mops-delete-title',
+                    'aria-describedby': 'mops-delete-hint mops-delete-impact',
+                    tabIndex: -1,
+                  },
+                  React.createElement('h3', { id: 'mops-delete-title' }, t('panel.deleteSession')),
+                  React.createElement('p', { id: 'mops-delete-hint' }, t('panel.deleteSessionHint')),
                   React.createElement(
-                    'span',
-                    { className: 'mopsCount' },
-                    t('panel.count', { n: String(totalCount), v: String(visibleCount), s: String(shadowedCount) }),
+                    'p',
+                    { className: 'mopsImpact', id: 'mops-delete-impact' },
+                    t('panel.deleteSessionImpact', { n: String(totalCount) }),
                   ),
-                  React.createElement(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'mopsDanger',
-                      ref: deleteBtnRef,
-                      disabled: !!busy || !!deleteBlockedReason,
-                      title: deleteBlockedReason || undefined,
-                      onClick: () => {
-                        setConfirmTitle('')
-                        setDeleteError(null)
-                        setConfirmAction(null)
-                        setConfirmDelete(true)
-                      },
+                  deleteBlockedReason
+                    ? React.createElement('div', { className: 'mopsBanner warn', role: 'status' }, deleteBlockedReason)
+                    : null,
+                  targetRunning
+                    ? React.createElement('div', { className: 'mopsBanner warn', role: 'status' }, t('panel.running'))
+                    : null,
+                  deleteError ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, deleteError) : null,
+                  React.createElement('input', {
+                    id: 'mops-delete-title-input',
+                    value: confirmTitle,
+                    autoFocus: true,
+                    'aria-label': t('panel.deleteSessionHint'),
+                    'aria-describedby': 'mops-delete-hint',
+                    placeholder: expectedDeleteTitle || (target ? target.title || target.sessionId : ''),
+                    disabled: !!busy || targetRunning || !expectedDeleteTitle,
+                    onChange: e => setConfirmTitle(e.target.value),
+                    onKeyDown: e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        if (canConfirmDelete) deleteSession()
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        closeConfirm()
+                      }
                     },
-                    t('panel.deleteSession'),
-                  ),
-                ),
-                confirmDelete
-                  ? React.createElement(
-                      'div',
+                  }),
+                  React.createElement(
+                    'div',
+                    { className: 'mopsConfirmRow' },
+                    React.createElement(
+                      'button',
                       {
-                        className: 'mopsConfirm',
-                        ref: confirmRef,
-                        role: 'alertdialog',
-                        'aria-modal': 'true',
-                        'aria-labelledby': 'mops-delete-title',
-                        'aria-describedby': 'mops-delete-hint mops-delete-impact',
-                        tabIndex: -1,
+                        type: 'button',
+                        className: 'mopsAction',
+                        onClick: closeConfirm,
+                        disabled: busy === 'session-delete',
                       },
-                      React.createElement('h3', { id: 'mops-delete-title' }, t('panel.deleteSession')),
-                      React.createElement('p', { id: 'mops-delete-hint' }, t('panel.deleteSessionHint')),
-                      React.createElement(
-                        'p',
-                        { className: 'mopsImpact', id: 'mops-delete-impact' },
-                        t('panel.deleteSessionImpact', { n: String(totalCount) }),
-                      ),
-                      deleteBlockedReason
-                        ? React.createElement('div', { className: 'mopsBanner warn', role: 'status' }, deleteBlockedReason)
-                        : null,
-                      targetRunning
-                        ? React.createElement('div', { className: 'mopsBanner warn', role: 'status' }, t('panel.running'))
-                        : null,
-                      deleteError ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, deleteError) : null,
-                      React.createElement('input', {
-                        id: 'mops-delete-title-input',
-                        value: confirmTitle,
-                        autoFocus: true,
-                        'aria-label': t('panel.deleteSessionHint'),
-                        'aria-describedby': 'mops-delete-hint',
-                        placeholder: expectedDeleteTitle || (target ? target.title || target.sessionId : ''),
-                        disabled: !!busy || targetRunning || !expectedDeleteTitle,
-                        onChange: e => setConfirmTitle(e.target.value),
-                        onKeyDown: e => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault()
-                            if (canConfirmDelete) deleteSession()
-                          } else if (e.key === 'Escape') {
-                            e.preventDefault()
-                            e.stopPropagation()
-                            closeConfirm()
-                          }
-                        },
-                      }),
-                      React.createElement(
-                        'div',
-                        { className: 'mopsConfirmRow' },
-                        React.createElement(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'mopsAction',
-                            onClick: closeConfirm,
-                            disabled: busy === 'session-delete',
-                          },
-                          t('panel.cancel'),
-                        ),
-                        React.createElement(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'mopsAction danger',
-                            disabled: !canConfirmDelete,
-                            onClick: deleteSession,
-                          },
-                          busy === 'session-delete' ? t('panel.deleting') : t('panel.confirmDelete'),
-                        ),
-                      ),
-                    )
-                  : null,
-              )
-            : React.createElement(
-                'div',
-                {
-                  className: 'mopsList',
-                  style: { borderTop: 0 },
-                  role: 'tabpanel',
-                  id: 'mops-tabpanel-trash',
-                  'aria-labelledby': 'mops-tab-trash',
-                  'aria-busy': trashState === 'loading' ? 'true' : undefined,
-                },
-                trashState === 'loading' || trashState === 'idle'
-                  ? React.createElement('div', { className: 'mopsEmpty', role: 'status', 'aria-live': 'polite' }, t('panel.loading'))
-                  : trashState === 'error'
-                    ? React.createElement(
-                        'div',
-                        { className: 'mopsEmpty mopsErrorState', role: 'alert' },
-                        React.createElement('span', null, trashError || t('panel.loadFail')),
-                        React.createElement(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'mopsAction',
-                            onClick: () => {
-                              loadTrash()
-                              setTimeout(() => {
-                                if (panelRef.current) panelRef.current.focus()
-                              }, 0)
-                            },
-                          },
-                          t('panel.retry'),
-                        ),
-                      )
-                    : trash.length === 0
-                      ? React.createElement('div', { className: 'mopsEmpty' }, t('panel.trashEmpty'))
-                      : trash.map(item => {
-                          // 0.56.0（a11y）：每行两个按钮的可见文案完全一样，读屏按名字列
-                          // 按钮时分不清是哪条会话 —— 名称里补标题（title 缺失用「未命名会话」，
-                          // 与可见标题同一口径）。
-                          const entryTitle = item.title || t('panel.untitled')
-                          return React.createElement(
-                            'div',
-                            { className: 'mopsTrashItem', key: item.trashId },
-                            React.createElement(
-                              'div',
-                              { className: 'mopsTrashMain' },
-                              React.createElement('div', { className: 'mopsTrashTitle' }, entryTitle),
-                              React.createElement(
-                                'div',
-                                { className: 'mopsTrashMeta' },
-                                // 0.47.3（真机 UI 复核 finding）：`moving` 是删除中断留下的孤儿，
-                                // 服务端**永不自动清理**（只能人工 purge）→ 显示到期时间会误导。
-                                (item.sessionId || t('panel.trashManual')) +
-                                  (item.state === 'moving'
-                                    ? ' · ' + t('panel.trashManualExpiry')
-                                    : item.expiresAt
-                                      ? ' · ' + t('panel.expires') + ' ' + new Date(item.expiresAt).toLocaleDateString()
-                                      : ''),
-                              ),
-                            ),
-                            // 0.42.0（srv-audit D9/D10）：异常态条目不提供 Restore ——
-                            // moving（删除中断、仅存副本留作人工恢复）与 corrupt（清单损坏）
-                            // 调用恢复只会拿到 409，摆一个必错按钮是坏交互。
-                            item.state === 'moving' || item.state === 'corrupt' || item.corrupt === true
-                              ? React.createElement(
-                                  'span',
-                                  { className: 'mopsTrashNote' },
-                                  item.state === 'corrupt' || item.corrupt === true ? t('panel.trashCorrupt') : t('panel.trashMoving'),
-                                )
-                              : React.createElement(
-                                  'button',
-                                  {
-                                    type: 'button',
-                                    className: 'mopsAction',
-                                    'aria-label': t('panel.restoreEntry', { title: entryTitle }),
-                                    disabled: !!busy,
-                                    onClick: () => restoreEntry(item.trashId),
-                                  },
-                                  busy === 'restore:' + item.trashId ? t('panel.busy') : t('panel.restore'),
-                                ),
-                            React.createElement(
-                              'button',
-                              {
-                                type: 'button',
-                                className: 'mopsAction danger',
-                                'aria-label':
-                                  purgeId === item.trashId
-                                    ? t('panel.purgeConfirmEntry', { title: entryTitle })
-                                    : t('panel.purgeEntry', { title: entryTitle }),
-                                disabled: !!busy,
-                                onClick: () => purgeEntry(item.trashId),
-                              },
-                              busy === 'purge:' + item.trashId
-                                ? t('panel.busy')
-                                : purgeId === item.trashId
-                                  ? t('panel.purgeConfirm')
-                                  : t('panel.purge'),
-                            ),
-                          )
-                        }),
-              ),
+                      t('panel.cancel'),
+                    ),
+                    React.createElement(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'mopsAction danger',
+                        disabled: !canConfirmDelete,
+                        onClick: deleteSession,
+                      },
+                      busy === 'session-delete' ? t('panel.deleting') : t('panel.confirmDelete'),
+                    ),
+                  ),
+                )
+              : null,
+          ),
         ),
       )
     }
