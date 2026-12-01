@@ -48,48 +48,74 @@
       var rowsCache = { sid: null, rows: null, at: 0, running: false }
       __peekRowsCache = () => rowsCache
 
+      /**
+       * 用一份**完整行表**重建注入器缓存（`rowsCache`）并返回 node-key 索引。
+       *
+       * 0.59.0：数据来源是 00-core 的全量视图缓存（零请求复用）或
+       * `loadPanelMessages(sid,'full')`（有游标时带 `since`，服务端前缀变化才
+       * 退全量）。必须是 **full** 视图行：`buildIndex` 依赖 `type/turn/step`
+       * （回合 chrome 与 assistant/tool 行的 node-key 映射），compact 不投影它们。
+       * @param {string} sid 会话 id（两种拼写都接受）
+       * @param {{rows:Array, turnEndSeq?:object|null, running?:boolean, partial?:boolean,
+       *   partialReason?:string|null, partialFromSeq?:number|null}} entry 行表与响应元数据
+       * @returns {object} 重建后的 node-key 索引
+       */
+      var adoptSurfaceRows = (sid, entry) => {
+        const allRows = Array.isArray(entry && entry.rows) ? entry.rows : []
+        const sideSid = bareSessionId(sid)
+        const idx = buildIndex({ messages: allRows, turnEndSeq: (entry && entry.turnEndSeq) || null })
+        // `rowsCache.rows` 的读者（/undo、就地编辑、行内按钮）要的是**用户消息行表**
+        // （`revertRowsOf` 的 `{seq, sourceKind, fullText…}` 投影），不是全部消息行 ——
+        // 全量视图行表只用于重建 node-key 索引；两个口径分清楚，别拿 allRows 直接顶替。
+        const rows = revertRowsOf({ messages: allRows })
+        // 合成 turn 的宿主过程行（「Completed in 1s」）藏行规则与取数同源。
+        syncSyntheticTurnStyle(allRows, sideSid)
+        // 0.52.0/0.55.0：只有「只读尾窗」才是真 partial（写会被 413 拒绝）。
+        const partial = !!(entry && entry.partial === true && entry.partialReason === 'log-too-large')
+        rowsCache = {
+          sid: sideSid,
+          rows: rows,
+          idx: idx,
+          at: Date.now(),
+          running: !!(entry && entry.running === true),
+          partial: partial,
+          partialFromSeq: entry && Number.isSafeInteger(entry.partialFromSeq) ? entry.partialFromSeq : null,
+        }
+        if (partial) {
+          try {
+            removeUserActions(document)
+          } catch {
+            /* never crash the UI */
+          }
+        }
+        return idx
+      }
+
       var fetchRows = sidIn => {
         // 0.9.7：统一按**裸 uuid** 作缓存键。调用方有的传 `session-xxx`（scan /
         // /undo 的 rawSid）有的传裸 uuid（/redo 的 bareSessionId）—— 混用会让
         // rowsCache.sid 在两个键之间来回横跳，每次都是缓存未命中（白白多发 GET）。
         const sid = bareSessionId(sidIn)
         if (rowsCache.sid === sid && rowsCache.rows && Date.now() - rowsCache.at < 8000) return Promise.resolve(rowsCache)
-        return fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sid))
-          .then(d => {
-            // 行表判据单点在 revertRowsOf（0.28.0 起以 sourceKind 为准，正则只兜旧载荷）。
-            const rows = revertRowsOf(d)
-            // 0.9.1：同时产出 node-key 查表索引（隐藏 transcript 用）
-            const idx = buildIndex(d)
-            // 0.25.0：把服务端 isRunning 一起缓存 —— 注入器是纯 DOM 闭包，拿不到
-            // useSessions，只能靠这里带出来的 running 给按钮做状态提示。
-            // 合成 turn 的宿主过程行（「Completed in 1s」）必须隐藏。0.28.x：这条
-            // 规则原先只挂在 dock 组件里 —— dock 卸载后旧合成 turn 又露出，且没有
-            // marker 时根本不隐藏。移到取数路径 = 每个会话首次取数就生效。
-            syncSyntheticTurnStyle((d && d.messages) || [], sid)
-            // 0.52.0：超大会话的只读尾窗（partial）—— 遮蔽集只覆盖尾窗，注入按钮
-            // 会得到「点了必 413」的死操作；scan 见到 partial 直接不注入。
-            // 0.55.0：只有「只读尾窗」才是真 partial（写会被 413 拒绝）。裸 `partial`
-            // 是 >500 帧时的派生省略标记 —— 列表完整、写照常允许，不能因此不注入按钮。
-            const partial = d && d.partial === true && d.partialReason === 'log-too-large'
-            rowsCache = {
-              sid: sid,
-              rows: rows,
-              idx: idx,
-              at: Date.now(),
-              running: d && d.running === true,
-              partial: partial,
-              partialFromSeq: d && Number.isSafeInteger(d.partialFromSeq) ? d.partialFromSeq : null,
-            }
-            // 0.54.0：partial 结果一到就**立即**摘掉可能已注入的动作按钮 —— 旧实现只在
-            // 下一次 scan 里摘，首次 scan 早于响应时按钮会短暂残留（旧宿主实测 2 个）。
-            // 摘除是幂等的、纯 DOM，不触发额外请求。
-            if (partial) {
-              try {
-                removeUserActions(document)
-              } catch {
-                /* never crash the UI */
-              }
-            }
+        // 0.59.0：取数走 00-core 的**全量视图**增量缓存（贴条/注入器刷新同源）。
+        // 命中游标时只回 `seq > since` 的增量行（前缀变化才 full:true），
+        // 不再每次扫描都整表重拉；`cursor:null`（只读尾窗）自动退回全量。
+        // 行表判据单点仍由 adoptSurfaceRows → buildIndex/revertRowsOf 同口径处理。
+        const cached = peekPanelMessages(sid, 'full')
+        if (cached && cached.at >= __surfaceChangeAt) {
+          adoptSurfaceRows(sid, cached)
+          return Promise.resolve(rowsCache)
+        }
+        return loadPanelMessages(sid, 'full')
+          .then(({ data, rows }) => {
+            adoptSurfaceRows(sid, {
+              rows,
+              turnEndSeq: data && data.turnEndSeq,
+              running: data && data.running,
+              partial: data && data.partial,
+              partialReason: data && data.partialReason,
+              partialFromSeq: data && data.partialFromSeq,
+            })
             return rowsCache
           })
           .catch(() => (rowsCache.sid === sid ? rowsCache : null))
@@ -725,15 +751,31 @@
               if (epoch !== refreshEpoch) return
               // 会话已切走就别把旧会话的 idx 刷到新会话的 DOM 上
               if (bareSessionId(__currentSessionId) !== bareSessionId(id)) return
-              // 0.50.0：兜底档只要求「数据必须是写后真值」，不要求「必须打网络」。
-              // 写后 emitChanged 已经作废过 memo，dock/视口随后拉到的那发缓存
-              // （`at >= __lastWriteAt`）本身就是写后数据 —— 复用它可以把一次回滚
-              // 的重复 GET 从 2 发降到 1 发；只有缓存早于本次写盘（或没有缓存）才真打网络。
-              if (!memoIsPostWrite()) invalidateMessagesMemo()
-              if (rowsCache) rowsCache.at = 0
-              fetchRows(id)
-                .then(cache => {
-                  if (cache && cache.idx) applySurfaceVisibility(document, cache.idx)
+              // 0.59.0：**不再自建全量 GET**。
+              //  ① 优先复用 00-core 里「同一次变更之后」已经拉到的全量视图行表
+              //     （跨标签页时来自贴条的广播刷新，本地写后来自贴条的 CHANGED
+              //     刷新）→ 零请求；
+              //  ② 没有覆盖本次变更的快照才走 `loadPanelMessages(id,'full')`：
+              //     有游标时带 `since`（服务端前缀未变就是小增量），`cursor:null`
+              //     （只读尾窗）或前缀变化时才是一次全量。
+              const cached = peekPanelMessages(id, 'full')
+              if (cached && cached.at >= __surfaceChangeAt) {
+                const idx = adoptSurfaceRows(id, cached)
+                applySurfaceVisibility(document, idx)
+                return
+              }
+              loadPanelMessages(id, 'full')
+                .then(({ data, rows }) => {
+                  if (epoch !== refreshEpoch) return
+                  const idx = adoptSurfaceRows(id, {
+                    rows,
+                    turnEndSeq: data && data.turnEndSeq,
+                    running: data && data.running,
+                    partial: data && data.partial,
+                    partialReason: data && data.partialReason,
+                    partialFromSeq: data && data.partialFromSeq,
+                  })
+                  applySurfaceVisibility(document, idx)
                 })
                 .catch(() => {})
             } catch {
@@ -905,6 +947,22 @@
       }
       window.addEventListener(CHANGED_EVENT, onChanged)
       disposers.push(() => window.removeEventListener(CHANGED_EVENT, onChanged))
+      // 0.59.0：其它标签页/窗口写盘成功 → 摘掉本页已打的 seq 标并重算遮蔽
+      //（`__refreshSurface` 自带 300ms 尾随 + 读合并，与 dock 的同一发请求共享 memo，
+      // 不额外打网络）。广播带了会话维度且不是当前会话时不动 —— 否则会把旧会话的
+      // idx 刷到新会话 DOM 上（与 ensureAssign 的同款红线）。
+      var offXtab = subscribeXtabChanges(change => {
+        var want = change && change.sessionId
+        if (want && __currentSessionId && bareSessionId(want) !== bareSessionId(__currentSessionId)) return
+        onChanged()
+        // 0.59.0：记下「这次变更的触发时刻」——__refreshSurface 只复用**这之后**
+        // 拉到的全量视图行表（贴条的广播刷新会先落缓存），避免拿旧快照刷 DOM。
+        __surfaceChangeAt = Date.now()
+        if (__refreshSurface) __refreshSurface()
+      })
+      disposers.push(() => {
+        if (offXtab) offXtab()
+      })
       // 卸载时清掉在途定时器：rAF 合并的滚动、300ms 兜底刷新、200ms 扫描防抖。
       // 不清的话旧闭包会在卸载后再跑一次 scan，拿旧 sid 给新会话的 DOM 打标。
       disposers.push(() => {

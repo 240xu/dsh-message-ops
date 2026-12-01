@@ -23,6 +23,7 @@ import {
   turnBounds,
   markCommitted,
   readReplaceOp,
+  checkEventSeqDensity,
   readSessionTail,
   TAIL_WINDOW_MIN_BYTES,
   TAIL_WINDOW_BYTES,
@@ -82,6 +83,9 @@ import {
   storageError,
   ambiguousSessionError,
   retryAfterHeaders,
+  corruptSeqDensityError,
+  describeSeqViolation,
+  maskSessionId,
 } from './errors.js'
 
 export const name = 'dsh-message-ops'
@@ -879,12 +883,13 @@ function agentsServiceVisible(ctx, session, win) {
  * `invalid frame magic`），整份日志从此不可加载；正确做法是让宿主打开一次
  * 会话完成修复，用户再重试。v3 的 system/message 必须带 plugin source，
  * 而我们的 source 形状按 v4 写，写一次就会让 v3 校验器拒绝整份日志。
- * @param {{header:object,tornTail:boolean,tornRecords:number}} read 读盘结果
+ * @param {{header:object,tornTail:boolean,tornRecords:number,events:Array}} read 读盘结果
  * @param {string} logPath 会话日志路径（**只进日志**，不进响应体：0.57.0 error-surface
  *   起 409 文案不再带绝对路径 —— 同族的 `corrupt session log` 409 早就脱敏了，
- *   这两条写闸文案不能成为唯一泄露绝对路径的 409）
+ *   写闸文案不能成为唯一泄露绝对路径的 409）
+ * @param {{sessionId?: unknown}} [context] 供 console.warn 归因（响应体不含 id/路径）
  */
-function assertWritableSessionLog(read, logPath) {
+function assertWritableSessionLog(read, logPath, context = {}) {
   const raw = read && read.header ? read.header.version : undefined
   const report = message => console.warn('[message-ops] unwritable session log (' + logPath + '):', message)
   // 0.41.0（srv-audit D14）：旧实现只挡「整数且 ≠4」。header 无 version（旧单帧格式）
@@ -912,6 +917,23 @@ function assertWritableSessionLog(read, logPath) {
     const message = `this session log contains ${read.tornRecords} torn record(s) inside complete frames; open the session once in the dsh host so it repairs the log, then retry — no bytes were appended`
     report(message)
     throw new OpsError(message, 409)
+  }
+  // 0.58.0（xproc-lock）：seq 密度/唯一性闸。
+  //
+  // 撕裂尾之后两次写会各自基于同一份 max seq 合成同一段 seq：帧层全部完好
+  // （tornTail/tornRecords 都是 0），但宿主 restore 在「重复 seq / seq 缺口」处
+  // fail-closed —— 整份会话从此不可加载（探针实测 14/15）。插件自己的读侧看不
+  // 出这类损伤，所以必须在**追加之前**用同一份已读入的 events 复查一次密度；
+  // 不额外读盘（read.events 就是 runDiskWrite 已经在手的那一份）。
+  // 判定在撕裂尾/撕裂行之后：半帧已按既有语义被读侧丢弃，不得把「读少一条」
+  // 误判成缺口（test/corrupt-log-refuse-write.test.js 的 ④ 锁住这一点）。
+  const violation = checkEventSeqDensity(read && read.events)
+  if (violation.ok !== true) {
+    const who = context.sessionId === undefined ? 'unknown session' : `session ${maskSessionId(context.sessionId)}`
+    console.warn(
+      `[message-ops] refused append to a corrupt session log (${who}) at ${logPath}: ${describeSeqViolation(violation)}`,
+    )
+    throw corruptSeqDensityError(violation)
   }
 }
 
@@ -2292,6 +2314,7 @@ async function runLiveScript(targetCtx, session, sessionId, win, script, diag) {
  * seq/time 分配、错误诊断）。差异只有规划与响应字段，用三个回调表达。
  * @param {object} input 编排参数
  * @param {string} input.logPath 会话日志路径
+ * @param {string} [input.sessionId] 会话 id（只用于写闸的告警归因，不进响应体）
  * @param {object} input.diag 诊断收集器
  * @param {(events:Array)=>object} input.plannedOf 由最新事件规划（返回任意计划对象）
  * @param {(planned:object)=>object} input.scriptOf 计划 → ops-write 语义脚本
@@ -2368,18 +2391,18 @@ function adoptIncrementalCache(logPath, preEvents, batch, statBefore) {
  * 500「internal error」：用户不知道是磁盘满/没权限，也不知道「回滚成功=日志未改动」
  * 还是「回滚失败=可能留半帧」。映射只认文件系统错误码，OpsError（规划/写闸/引擎
  * 拒绝）与损坏日志原样抛出，保持各自语义。
- * @param {{op:string, logPath:string, diag:object, plannedOf:Function, scriptOf:Function,
+ * @param {{op:string, logPath:string, sessionId?:string, diag:object, plannedOf:Function, scriptOf:Function,
  *   resultOf:Function}} spec 写入计划
  * @returns {Promise<object>} resultOf 的返回值
  */
-async function runDiskWrite({ op, logPath, diag, plannedOf, scriptOf, resultOf }) {
+async function runDiskWrite({ op, logPath, sessionId, diag, plannedOf, scriptOf, resultOf }) {
   return withWriteLock(logPath, async () => {
     try {
       // 0.44.0（D6）：读盘前 stat —— 增量接管缓存时用它证明「缓存派生与本次读到的是
       // 同一文件状态」，否则绝不拿陈旧派生做增量（三铁律之一）。
       const statBefore = await statFile(logPath).catch(() => null)
       const read = await readSessionLog(logPath, op)
-      assertWritableSessionLog(read, logPath)
+      assertWritableSessionLog(read, logPath, { sessionId })
       let planned
       try {
         planned = plannedOf(read.events)
@@ -2629,6 +2652,7 @@ async function commitUnderLock(targetCtx, mode, sessionId, seq) {
   return runDiskWrite({
     op: mode,
     logPath,
+    sessionId,
     diag,
     plannedOf: events => {
       const plannedWin = planNoticeWindow(events)
@@ -2801,6 +2825,7 @@ async function restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, disca
   return runDiskWrite({
     op: 'restore',
     logPath,
+    sessionId,
     diag,
     plannedOf: events => {
       const planned = buildPlan(events)

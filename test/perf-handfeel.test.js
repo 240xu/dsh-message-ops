@@ -219,11 +219,13 @@ test('1b 形状：__refreshSurface 尾随防抖 = 300ms，且仍是「真网络 
   const coalesce = /const MSG_COALESCE_MS = (\d+)/.exec(src)
   assert.ok(coalesce, '缺读合并窗口常量 MSG_COALESCE_MS')
   assert.ok(Number(coalesce[1]) >= 300, `合并窗口 ${coalesce[1]}ms 太短，盖不住 dock + openSession 后的 scan`)
-  // 0.50.0：兜底档的约束从「必须打网络」精确化为「必须是写后真值」——
-  // 写后刚拉到的那发缓存可以复用（省一次重复 GET），早于本次写盘的缓存必须作废。
-  assert.match(rs, /if \(!memoIsPostWrite\(\)\) invalidateMessagesMemo\(\)/, '兜底必须按「是否写后真值」决定是否作废缓存')
-  assert.doesNotMatch(rs, /invalidateMessagesMemo\(\) \/\/ 兜底档必须是真网络/, '旧的无条件作废写法必须消失')
-  assert.match(rs, /applySurfaceVisibility\(document, cache\.idx\)/, '兜底必须重算隐藏（回滚后变灰的最终保障）')
+  // 0.59.0：兜底档不再自建全量 GET —— 同一次变更之后已拉到的全量视图行表
+  // （贴条的广播/CHANGED 刷新）可零请求复用；否则走带 since 的增量加载。
+  assert.match(rs, /peekPanelMessages\(id, 'full'\)/, '兜底必须先查全量视图缓存（同一次变更后可零请求）')
+  assert.match(rs, /cached\.at >= __surfaceChangeAt/, '只许复用「本次变更之后」拉到的那份快照')
+  assert.match(rs, /loadPanelMessages\(id, 'full'\)/, '缓存不覆盖本次变更时必须走增量加载（带 since）')
+  assert.doesNotMatch(rs, /fetchRows\(id\)/, '不许再自建全量 GET（fetchRows 只服务交互/扫描路径）')
+  assert.match(rs, /applySurfaceVisibility\(document, idx\)/, '兜底必须重算隐藏（回滚后变灰的最终保障）')
   assert.match(rs, /if \(rowsCache\) rowsCache\.at = 0/, '调用当下就要作废行缓存')
 })
 
@@ -254,9 +256,10 @@ test('1c 真执行：__refreshSurface 连调 3 次只留 1 个尾随任务（防
     'rowsCache',
     'bareSessionId',
     '__currentSessionId',
-    'invalidateMessagesMemo',
-    'memoIsPostWrite',
-    'fetchRows',
+    'peekPanelMessages',
+    'loadPanelMessages',
+    '__surfaceChangeAt',
+    'adoptSurfaceRows',
     'applySurfaceVisibility',
     'document',
     'setTimeout',
@@ -267,9 +270,13 @@ test('1c 真执行：__refreshSurface 连调 3 次只留 1 个尾随任务（防
     rowsCache,
     id => String(id || '').replace(/^session-/, ''),
     'session-abc',
-    () => {},
-    () => false,
-    fetchRows,
+    () => null, // 缓存未覆盖本次变更 → 走增量加载
+    () => {
+      fetches += 1
+      return Promise.resolve({ data: { turnEndSeq: null }, rows: [] })
+    },
+    0,
+    () => ({ total: 0, shadowed: new Set(), visibleTurns: new Set() }),
     () => {
       applied += 1
     },
@@ -316,9 +323,10 @@ test('1d 真执行：尾随刷新跨会话必须丢弃（不把旧会话 idx 刷
     'rowsCache',
     'bareSessionId',
     '__currentSessionId',
-    'invalidateMessagesMemo',
-    'memoIsPostWrite',
-    'fetchRows',
+    'peekPanelMessages',
+    'loadPanelMessages',
+    '__surfaceChangeAt',
+    'adoptSurfaceRows',
     'applySurfaceVisibility',
     'document',
     'setTimeout',
@@ -329,12 +337,13 @@ test('1d 真执行：尾随刷新跨会话必须丢弃（不把旧会话 idx 刷
     rowsCache,
     id => String(id || '').replace(/^session-/, ''),
     current,
-    () => {},
-    () => false,
-    sid => {
+    () => null,
+    () => {
       fetches += 1
-      return Promise.resolve({ sid, idx: {} })
+      return Promise.resolve({ data: { turnEndSeq: null }, rows: [] })
     },
+    0,
+    () => ({ total: 0, shadowed: new Set(), visibleTurns: new Set() }),
     () => {
       applied += 1
     },
@@ -498,7 +507,9 @@ test('4a 形状：pick 不再直连 /text，改走 loadPanelText；竞态仍由 
 })
 
 test('4b 形状：缓存失效点是 emitChanged（写操作后全文可能变）', () => {
-  const ec = blockAt(src, 'const emitChanged = () =>')
+  // 0.59.0 起 emitChanged 带可选 detail（跨标签页广播元数据）：只锚函数名，
+  // 不锚签名 —— 本条要锁的是「失效动作仍在 emitChanged 里」，不是参数表。
+  const ec = blockAt(src, 'const emitChanged =')
   assert.ok(ec, '找不到 emitChanged')
   assert.match(ec, /clearPanelTextCache\(\)/, 'emitChanged 必须清面板全文缓存')
 })
@@ -646,7 +657,7 @@ test('4g 真执行：同一 seq 在途请求共享一个 promise（单飞，不�
 // ═══════════════════════════════════════════════════════════════════════════
 test('1e 真执行：memoIsPostWrite 精确区分「写后真值」与「写前旧值」', () => {
   const at = src.indexOf('var __lastWriteAt = 0')
-  const end = src.indexOf('const emitChanged = () => {', at)
+  const end = src.indexOf('const emitChanged =', at)
   assert.ok(at >= 0 && end > at, '找不到写后时刻标记块')
   // 注意：块里自带 `var __lastWriteAt = 0`，不能把它当参数名注入（会被重新声明覆盖成 0），
   // 改成注入别名再赋值给同名闭包变量。

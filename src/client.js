@@ -373,9 +373,222 @@ window.__ModuleLoader__.load({
       const m = __messagesMemo
       return !!(m && m.settled && m.p && m.at >= __lastWriteAt && Date.now() - m.at < MSG_COALESCE_MS)
     }
-    const emitChanged = () => {
+    /**
+     * 最近一次「视图需要重算」的触发时刻（本地写 = `emitChanged`；跨标签页 =
+     * 广播到达）。注入器据此判断 00-core 的全量视图缓存是否已覆盖本次变更
+     * （`at >= __surfaceChangeAt` 即**同一变更之后**拉到的权威行表，可零请求复用）。
+     * 0 = 未知：本地写后缓存已被作废，不会误用旧数据。
+     */
+    var __surfaceChangeAt = 0
+    // ══ 0.59.0 · 跨标签页失效同步（BroadcastChannel）══
+    //
+    // 0.58.0 及以前：写操作成功后本页靠 `window` 自定义事件刷新面板 / 贴条 /
+    // 回收站胶囊；同源的**其它标签页/窗口完全不知情**，只能等下一次 `/messages`
+    // （关开面板 / 读缓存过期 / 自己再写一次）。`since` 协议保证不会读到错数据
+    // （前缀摘要不一致会 `full:true`），只是**不及时**。
+    //
+    // 本段是唯一的通道层，负责：
+    //  ① 发送：`postXtabChanged({sessionId, kind})` 发一条**最小**消息（不含消息
+    //     正文 / 标题等用户内容）；
+    //  ② 接收：`subscribeXtabChanges(handler)`，每个订阅一条独立 channel，取消订阅
+    //     即 `close()`（重复 mount 不泄漏）；
+    //  ③ 去重：消息带 `source`（本模块实例 id，HMR 重新求值后不同），自己这一份
+    //     发的广播直接丢弃 —— 同页的接收 channel 在浏览器里**会**收到本页发送
+    //     channel 的广播，只按 channel 对象去重挡不住；
+    //  ④ 防抖：`XTAB_DEBOUNCE_MS` 尾随合并，窗口内多条广播只触发一次刷新；
+    //  ⑤ 可见性：`document.hidden` 时只记「有待处理变更」，`visibilitychange`
+    //     变可见后补一次（后台标签页不做无谓请求）；
+    //  ⑥ 降级：`window.BroadcastChannel` 不存在（旧环境）时静默不发也不报错。
+    //
+    // 协议（可扩展）：`{ v: 1, type: 'changed', source, sessionId?, kind }`。
+    // 未知 `type` / 未知 `v` / 非对象消息一律忽略。消息走结构化克隆，本层不解析
+    // 任何用户内容。
+    const XTAB_CHANNEL = 'dsh-message-ops'
+    const XTAB_VERSION = 1
+    const XTAB_DEBOUNCE_MS = 250
+    /**
+     * 本模块实例 id：每次 bundle 求值都不同（HMR 后是新实例）。
+     * 只用于丢弃「自己这一份」发出的广播，不带任何可识别信息。
+     */
+    const XTAB_INSTANCE_ID = 'i' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36)
+    /** 会话 id 归一（`session-<uuid>` → `<uuid>`；广播两端同口径）。 */
+    const xtabSid = raw => String(raw == null ? '' : raw).replace(/^session-/, '') || null
+    /**
+     * `window` 上的 BroadcastChannel 构造器；旧环境/被禁用时返回 null。
+     * 从 `window` 取而不是裸全局：宿主客户端只保证 `window` 存在，测试也按
+     * `window.BroadcastChannel` 注入桩。
+     * @returns {Function|null}
+     */
+    const xtabCtor = () => {
+      try {
+        if (typeof window === 'undefined' || !window) return null
+        return typeof window.BroadcastChannel === 'function' ? window.BroadcastChannel : null
+      } catch {
+        return null
+      }
+    }
+    /** 发送端 channel：模块级单例（写操作可能在面板/贴条都没挂载时发生）。 */
+    var __xtabSender = null
+    /**
+     * 向同源其它标签页广播一次「数据变了」。
+     *
+     * @param {{sessionId?: string, kind?: string}} [detail] 会话 id 与动作类别
+     *   （都只用于「要不要刷新」，不含用户内容）
+     */
+    var postXtabChanged = detail => {
+      const Ctor = xtabCtor()
+      if (!Ctor) return
+      const d = detail || {}
+      try {
+        if (!__xtabSender) __xtabSender = new Ctor(XTAB_CHANNEL)
+        __xtabSender.postMessage({
+          v: XTAB_VERSION,
+          type: 'changed',
+          source: XTAB_INSTANCE_ID,
+          sessionId: xtabSid(d.sessionId),
+          kind: d.kind ? String(d.kind) : 'write',
+        })
+      } catch {
+        /* 旧环境 / 策略禁用：静默降级，绝不影响本页写操作的收尾 */
+      }
+    }
+    /**
+     * 校验并归一收到的消息。
+     * @param {*} data `MessageEvent.data`（结构化克隆结果）
+     * @returns {{source: string, sessionId: string|null, kind: string}|null} 不合法返回 null
+     */
+    const readXtabMessage = data => {
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return null
+      if (data.v !== XTAB_VERSION) return null
+      if (data.type !== 'changed') return null
+      if (typeof data.source !== 'string' || data.source === '') return null
+      return {
+        source: data.source,
+        sessionId: typeof data.sessionId === 'string' && data.sessionId ? xtabSid(data.sessionId) : null,
+        kind: typeof data.kind === 'string' && data.kind ? data.kind : 'write',
+      }
+    }
+    /** 当前标签页是否不可见（后台标签页不做无谓请求）。 */
+    const xtabHidden = () => {
+      try {
+        if (typeof document === 'undefined' || !document) return false
+        if (document.hidden === true) return true
+        return document.visibilityState === 'hidden'
+      } catch {
+        return false
+      }
+    }
+    /**
+     * 合并两条待投递变更：任一条没有会话维度 → 整体按「未知会话」处理，
+     * 接收端因此刷新自己的会话（宁可多刷一次，也不漏掉合并窗口里的另一条）。
+     * @param {{sessionId: string|null, kind: string}|null} a 先前的变更
+     * @param {{sessionId: string|null, kind: string}|null} b 后到的变更
+     * @returns {{sessionId: string|null, kind: string}}
+     */
+    const mergeXtabChange = (a, b) => ({
+      sessionId: a && b && a.sessionId && b.sessionId && a.sessionId === b.sessionId ? a.sessionId : null,
+      kind: (b && b.kind) || (a && a.kind) || 'write',
+    })
+    /**
+     * 订阅其它标签页的变更通知（每个订阅一条独立 BroadcastChannel）。
+     *
+     * 回调收到的变更已经过去重 / 尾随防抖 / 可见性门控（见上方段注释）。
+     *
+     * @param {(change: {sessionId: string|null, kind: string}) => void} handler 刷新回调
+     * @returns {undefined|(() => void)} 取消订阅（同时 close 本订阅的 channel）；
+     *   BroadcastChannel 不可用时返回 undefined（调用方无需特判）
+     */
+    var subscribeXtabChanges = handler => {
+      const Ctor = xtabCtor()
+      if (!Ctor || typeof handler !== 'function') return undefined
+      let channel = null
+      try {
+        channel = new Ctor(XTAB_CHANNEL)
+      } catch {
+        return undefined
+      }
+      let closed = false
+      let timer = null
+      let pending = null
+      let deferred = null
+      /** 投递一次合并后的变更（失败不打断通道）。 */
+      const deliver = () => {
+        timer = null
+        if (closed || !pending) return
+        const change = pending
+        pending = null
+        try {
+          handler(change)
+        } catch {
+          /* 刷新回调自身的异常不能污染通道 */
+        }
+      }
+      /** 尾随防抖：窗口内多次变更合并成一次投递。 */
+      const schedule = change => {
+        pending = pending ? mergeXtabChange(pending, change) : change
+        if (timer != null) return
+        timer = setTimeout(deliver, XTAB_DEBOUNCE_MS)
+      }
+      const onMessage = event => {
+        if (closed) return
+        const change = readXtabMessage(event && event.data)
+        if (!change) return
+        if (change.source === XTAB_INSTANCE_ID) return
+        if (xtabHidden()) {
+          deferred = deferred ? mergeXtabChange(deferred, change) : change
+          return
+        }
+        schedule(change)
+      }
+      /** 变可见后把后台期间挂起的变更补投一次（之后走正常防抖）。 */
+      const onVisibility = () => {
+        if (closed || !deferred || xtabHidden()) return
+        const change = deferred
+        deferred = null
+        schedule(change)
+      }
+      channel.onmessage = onMessage
+      try {
+        if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+          document.addEventListener('visibilitychange', onVisibility)
+        }
+      } catch {
+        /* 没有 visibilitychange 只是少了后台补刷，不影响前台同步 */
+      }
+      return () => {
+        if (closed) return
+        closed = true
+        if (timer != null) {
+          clearTimeout(timer)
+          timer = null
+        }
+        pending = null
+        deferred = null
+        try {
+          channel.onmessage = null
+          channel.close()
+        } catch {
+          /* 已关闭 */
+        }
+        try {
+          if (typeof document !== 'undefined' && document && typeof document.removeEventListener === 'function') {
+            document.removeEventListener('visibilitychange', onVisibility)
+          }
+        } catch {
+          /* noop */
+        }
+      }
+    }
+    /**
+     * 写操作成功后的唯一失效出口。
+     *
+     * @param {{sessionId?: string, kind?: string}} [detail] 跨标签页广播用的最小元数据
+     *   （`kind` 缺省 `'write'`；只影响对端「刷不刷」）
+     */
+    const emitChanged = detail => {
       // 数据变了：连同本地缓存一起作废（否则 8s TTL 会让 openSession 后的
       // scan 拿旧 payload 重算隐藏 = 「回滚了但界面没变」）。
+      __surfaceChangeAt = Date.now()
       noteWriteCompleted()
       clearPanelTextCache()
       invalidateMessagesMemo()
@@ -393,6 +606,8 @@ window.__ModuleLoader__.load({
       } catch {
         /* noop */
       }
+      // 同源其它标签页/窗口：本页的 window 事件到不了它们（0.59.0）。
+      postXtabChanged(detail)
     }
     const NS = 'dsh-message-ops'
 
@@ -448,20 +663,49 @@ window.__ModuleLoader__.load({
      *  ④ 服务端不发行游标（`cursor:null`，如超大会话的只读尾窗）时丢掉缓存，
      *     下一次照旧全量。
      */
-    /** bare sid → { cursor:number, rows:Array }（sessionId 两种拼写归一，同 fetchMessagesJson）。 */
+    /**
+     * 读缓存条目：`<view>|<bare sid>` →
+     * `{cursor, rows, at, turnEndSeq, partial, partialReason, running, partialFromSeq}`。
+     *
+     * 0.59.0：`view` 进键。面板要 `compact`（去掉 heavy 字段），贴条与注入器要
+     * **全量视图**（`buildIndex` 依赖 `type/turn/step`，compact 不投影这些字段）；
+     * 两个视图共用一个槽会互相污染整表。`cursor` 是日志水位（与视图无关），
+     * `at` 是最近一次成功取数时刻 —— 注入器据此判断「同一次变更之后是否已经有
+     * 人拉到了权威行表」，能复用就零请求。
+     */
     var __panelMessages = new Map()
     /** 作废代数：await 期间发生写操作 → 本次增量基线过期，必须改走全量。 */
     var __panelMessagesGen = 0
     const barePanelSid = raw => String(raw == null ? '' : raw).replace(/^session-/, '')
+    /** 缓存键：视图 + 会话（两种 sessionId 拼写归一，同 fetchMessagesJson）。 */
+    const panelMessagesKey = (view, rawSid) => view + '|' + barePanelSid(rawSid)
     /**
      * 作废面板行缓存。
      * @param {string} [sid] 只作废该会话；缺省 = 全部（写操作走这条）
+     * @param {'compact'|'full'} [view] 只作废该视图；缺省 = 该会话的全部视图
+     *   （单视图取数失败/失配时只丢自己那一槽 —— 否则面板的一次降级重试会把
+     *   贴条/注入器刚拉到的 full 视图快照一起清掉，让注入器退回全量请求）
      */
-    const dropPanelMessages = sid => {
+    const dropPanelMessages = (sid, view) => {
       __panelMessagesGen += 1
-      if (sid === undefined) __panelMessages.clear()
-      else __panelMessages.delete(barePanelSid(sid))
+      if (sid === undefined) {
+        __panelMessages.clear()
+        return
+      }
+      const suffix = '|' + barePanelSid(sid)
+      for (const key of Array.from(__panelMessages.keys())) {
+        if (!key.endsWith(suffix)) continue
+        if (view !== undefined && !key.startsWith(view + '|')) continue
+        __panelMessages.delete(key)
+      }
     }
+    /**
+     * 读最近一次成功取到的行表快照（**不发请求**）。
+     * @param {string} rawSid 会话 id（两种拼写都接受）
+     * @param {'compact'|'full'} [view] 视图（缺省面板的 compact）
+     * @returns {object|null} 缓存条目；无则 null
+     */
+    var peekPanelMessages = (rawSid, view = 'compact') => __panelMessages.get(panelMessagesKey(view, rawSid)) || null
     /**
      * 把一次响应合并成完整行表。
      *
@@ -484,15 +728,21 @@ window.__ModuleLoader__.load({
       return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq)
     }
     /**
-     * 面板数据加载唯一出口（0.58.0 增量）。
+     * 数据加载唯一出口（0.58.0 增量 / 0.59.0 多视图）。
      *
+     * 0.59.0：`view` 参数化 —— 面板用 `'compact'`（默认），贴条与注入器用
+     * `'full'`（需要 `type/turn/step/fullText` 等 compact 不投影的字段）。
+     * 只有 compact 带 `&view=compact`；full 保持旧 URL 形态。
      * @param {string} rawSid 会话 id（两种拼写都接受）
+     * @param {'compact'|'full'} [view] 视图（缺省 compact）
      * @returns {Promise<{data:object, rows:Array}>} 服务端响应与**完整**行表
      */
-    var loadPanelMessages = async rawSid => {
+    var loadPanelMessages = async (rawSid, view = 'compact') => {
       const sid = barePanelSid(rawSid)
-      const base = '/api/message-ops/messages?sessionId=' + encodeURIComponent(rawSid) + '&view=compact'
-      const first = __panelMessages.get(sid) || null
+      const key = panelMessagesKey(view, rawSid)
+      const base =
+        '/api/message-ops/messages?sessionId=' + encodeURIComponent(rawSid) + (view === 'compact' ? '&view=compact' : '')
+      const first = __panelMessages.get(key) || null
       const since = first && Number.isSafeInteger(first.cursor) ? first.cursor : null
       const gen = __panelMessagesGen
       let data = null
@@ -509,7 +759,7 @@ window.__ModuleLoader__.load({
         const stale = gen !== __panelMessagesGen
         const desync = merged !== null && Number.isSafeInteger(data.total) && merged.length !== data.total
         if (data === null || stale || desync) {
-          dropPanelMessages(sid)
+          dropPanelMessages(sid, view)
           data = null
           merged = null
         }
@@ -521,8 +771,18 @@ window.__ModuleLoader__.load({
       }
       // cursor 只在服务端明确给了数字时缓存；`null`（只读尾窗等不可续传的派生）
       // 会清掉条目，下一次自然退回全量。
-      if (Number.isSafeInteger(data.cursor)) __panelMessages.set(sid, { cursor: data.cursor, rows: merged })
-      else __panelMessages.delete(sid)
+      if (Number.isSafeInteger(data.cursor)) {
+        __panelMessages.set(key, {
+          cursor: data.cursor,
+          rows: merged,
+          at: Date.now(),
+          turnEndSeq: data.turnEndSeq && typeof data.turnEndSeq === 'object' ? data.turnEndSeq : null,
+          partial: data.partial === true,
+          partialReason: typeof data.partialReason === 'string' ? data.partialReason : null,
+          running: data.running === true,
+          partialFromSeq: Number.isSafeInteger(data.partialFromSeq) ? data.partialFromSeq : null,
+        })
+      } else __panelMessages.delete(key)
       return { data, rows: merged.slice() }
     }
 
@@ -1157,12 +1417,20 @@ window.__ModuleLoader__.load({
           '.mopsDanger{border:1px solid var(--dsw-alias-state-error-primary,#c63b32);background:transparent;color:var(--dsw-alias-state-error-primary,#c63b32);height:28px;padding:0 9px;cursor:pointer;font-size:11px}',
           '.mopsDanger:hover{background:rgba(198,59,50,.06)}',
           '.mopsBanner{padding:7px 18px;font-size:11px;border-bottom:1px solid var(--dsw-alias-border-l1,#efefef)}',
-          // 0.57.0：正文色**保持与宿主同口径**（宿主自己也把 state-warn-primary 当正文，
-          // 浅色 1.99:1 —— 属宿主设计系统的选择）。底色保留硬编码固定 wash，不跟令牌走：
-          // 改成 color-mix(token 8%) 会让主题间出现可见色差，收益不抵风险（用户决策）。
+          // 0.57.0：正文色保持与宿主同口径（宿主自己也把 state-warn-primary 当正文）。
+          // 0.59.0（a11y 1.4.3，隔离宿主真机复测）：同口径在浅色主题是 1.99:1
+          // （amber-500 on 6% amber wash）/ 4.13:1（浅色 red-600），11px 正文属普通
+          // 文本，低于 AA 4.5:1；深色主题 6.93:1 / 4.58:1。下方 @supports 块在
+          // **同一枚令牌**上向正文色 label-primary 混 55%：保住琥珀/红色相，真机实测
+          // 浅色 warn 5.16:1 / err 8.95:1、深色 9.51:1 / 7.59:1，两侧都过 AA，且
+          // padding 7px 18px、font-size 11px、无边框 —— 视觉只动颜色。
+          // 兜底策略：这里先给不带混色的原始声明 —— 不支持 color-mix 的引擎原样回落到
+          // 宿主旧观感；混色表达式里每个 var() 都带显式色值兜底，令牌缺失也不会变成
+          // 继承色/黑（测试锁住）。底色仍是不跟令牌走的硬编码 wash（0.57.0 决策不变）。
           '.mopsBanner.warn{color:var(--dsw-alias-state-warn-primary,#9a6500);background:rgba(154,101,0,.06)}',
           '.mopsBanner.err{color:var(--dsw-alias-state-error-primary,#c63b32);background:rgba(198,59,50,.06)}',
           '.mopsBanner.ok{color:var(--dsw-alias-state-success-primary,#2f7d4a);background:rgba(47,125,74,.06)}',
+          '@supports (color:color-mix(in srgb,red 50%,blue)){.mopsBanner.warn{color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#9a6500) 55%,var(--dsw-alias-label-primary,#0f1115))}.mopsBanner.err{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c63b32) 55%,var(--dsw-alias-label-primary,#0f1115))}}',
           '.mopsConfirm{position:absolute;inset:0;z-index:2;background:var(--dsw-alias-bg-layer-1,#fff);display:flex;flex-direction:column;justify-content:center;padding:28px 24px;gap:10px}',
           '.mopsConfirm h3{margin:0;font-size:15px}',
           '.mopsConfirm p{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary,#6b6b70)}',
@@ -1608,6 +1876,24 @@ window.__ModuleLoader__.load({
           loadTrash()
         }
       }, [open, tab, loadTrash])
+
+      // 0.59.0：跨标签页失效同步。别的标签页/窗口写盘成功后经 BroadcastChannel
+      // 广播 `{type:'changed'}`；本页**已打开**的面板据此重走一次 `/messages`
+      // （面板行缓存还在时带 since —— 客户端读缓存与写操作无关，只有服务端发现
+      // 前缀变化才回 full:true，所以这发请求天然是「能增量就增量」）。
+      // 不可见标签页由总线延后到 visibilitychange（见 00-core 的
+      // `subscribeXtabChanges`）；面板关闭即退订并 close 通道（重复开合不泄漏）。
+      useEffect(() => {
+        if (open !== true) return undefined
+        return subscribeXtabChanges(change => {
+          const want = change && change.sessionId
+          const cur = sessionRef.current
+          // 广播带了会话维度且不是本面板的会话 → 与已打开的面板无关，不白刷。
+          if (want && cur && bareSessionId(want) !== bareSessionId(cur)) return
+          if (tab === 'trash') loadTrash()
+          else if (cur) loadMessages(true).catch(() => {})
+        })
+      }, [open, tab, loadMessages, loadTrash])
 
       const close = useCallback(() => {
         if (busy) return
@@ -2081,7 +2367,8 @@ window.__ModuleLoader__.load({
               if (listRef.current) listRef.current.focus()
             }, 0)
             notifyDone(msg)
-            emitChanged()
+            // 0.59.0：带上会话与动作类别 —— 对端只用来判断要不要刷新，不含正文/标题。
+            emitChanged({ sessionId: actionSid, kind: mode })
             // 0.26.0：统一走 safeOpenSession（失败 warn，不静默吞 —— 审计 §2.3）
             safeOpenSession(target.sessionId, 'panel-action')
             setTimeout(() => {
@@ -2123,7 +2410,7 @@ window.__ModuleLoader__.load({
           const deletedMsg = r.data && r.data.deferred === true ? t('panel.deletedDeferred') : t('panel.deleted')
           setDone(deletedMsg)
           notifyDone(deletedMsg)
-          emitChanged()
+          emitChanged({ sessionId: actionSid, kind: 'session-delete' })
           // 0.33.13：archive 会经 workspace feed 让侧栏隐藏并关闭当前视图，
           // 不再需要整页 reload（用户会看到「Loading plugins…」且丢掉 SPA 状态）。
           setOpen(false)
@@ -2154,7 +2441,7 @@ window.__ModuleLoader__.load({
             // 0.56.0（a11y）：这条成功**没有** toast，横幅又不是 live region（下面统一
             // 播报区才是）—— 旧实现读屏用户听不到「已恢复」。写进常驻 polite 区。
             setAnnounce(t('panel.restored'))
-            emitChanged()
+            emitChanged({ kind: 'session-restore' })
             // 0.33.13：unarchive 后宿主 feed 会把行放回侧栏，无需整页 reload。
           } catch (reason) {
             setError(timeoutText(reason, t('errorPrefix')))
@@ -2187,6 +2474,9 @@ window.__ModuleLoader__.load({
             // 0.47.3：同上 —— 横幅已可见，去掉重复 toast。
             setDone(t('panel.purged'))
             setAnnounce(t('panel.purged'))
+            // 0.59.0：永久删除同样改变回收站 → 本页胶囊与其它标签页都要重读
+            // （旧实现漏了这一发失效，本页胶囊也要等 5 分钟兜底才更新）。
+            emitChanged({ kind: 'session-purge' })
           } catch (reason) {
             setError(timeoutText(reason, t('errorPrefix')))
             // 0.51.1：与 restoreEntry 同口径（见上面注释）。
@@ -4522,6 +4812,14 @@ window.__ModuleLoader__.load({
         setOpen(false)
         const onChange = () => load()
         window.addEventListener(CHANGED_EVENT, onChange)
+        // 0.59.0：其它标签页/窗口写盘成功也会广播 `changed`（见 00-core 的
+        // `subscribeXtabChanges`）。本贴条按同一会话过滤后重拉一次；
+        // 不可见标签页由总线延后到 visibilitychange，卸载（切会话/HMR）即退订。
+        const offXtab = subscribeXtabChanges(change => {
+          const want = change && change.sessionId
+          if (want && bareSessionId(want) !== bareSessionId(sessionId)) return
+          void load()
+        })
         const load = () => {
           if (goneRef.current === sessionId) return Promise.resolve()
           const reqSeq = ++reqSeqRef.current // 发起序号（防慢响应覆盖快响应）
@@ -4530,8 +4828,12 @@ window.__ModuleLoader__.load({
           // 本路径若不先失效 memo，会原样复用它 → committed 仍是 false → 弹窗不清。
           // emitChanged() 自己就是先 invalidate 再发事件，这里同款红线。
           invalidateMessagesMemo()
-          return fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sessionId))
-            .then(data => {
+          // 0.59.0：与注入器共用 00-core 的**全量视图**增量缓存（`view:'full'`）。
+          // 命中游标时只回 `seq > since` 的增量行（服务端发现前缀变化才回
+          // `full:true` → 整表替换）；`cursor:null`（只读尾窗）自动退回全量。
+          // 这样一次跨标签页写不再让贴条与注入器各自整表重拉一份。
+          return loadPanelMessages(sessionId, 'full')
+            .then(({ data, rows }) => {
               if (!alive || !data || !data.ok) return
               // R2：只有**最新发起且仍未被更新的请求**的结果才允许落地。
               // 注意不能只看 reqSeq 是否等于当前发起序号 —— 后发请求若失败（fetchMessagesJson
@@ -4549,7 +4851,8 @@ window.__ModuleLoader__.load({
                 setOpen(false)
                 return
               }
-              const msgs = data.messages || []
+              // `rows` 恒为**完整**行表（增量响应只有新增行，不能直接当行表用）。
+              const msgs = rows || []
               syncSyntheticTurnStyle(msgs, sessionId)
               const act = activeMarkers(msgs)
               setMarkers(act)
@@ -4604,7 +4907,8 @@ window.__ModuleLoader__.load({
         return () => {
           alive = false
           loadRef.current = () => {}
-            window.removeEventListener(CHANGED_EVENT, onChange)
+          window.removeEventListener(CHANGED_EVENT, onChange)
+          if (offXtab) offXtab()
         }
       }, [sessionId])
 
@@ -4693,7 +4997,7 @@ window.__ModuleLoader__.load({
             setMarkers([])
             setShadowCount(0)
             setOpen(false)
-            emitChanged()
+            emitChanged({ sessionId, kind: 'discard' })
             if (__refreshSurface) __refreshSurface(sessionId)
           })
           .catch(reason => {
@@ -4749,7 +5053,7 @@ window.__ModuleLoader__.load({
             safeOpenSession(sessionId, 'dock-restore')
             // 0.9.1：重放的消息带**新 seq**，被恢复的行必须解除 hidden；dock 的
             // marker 列表要按权威数据重算（restoreComplete 会变 true）后重拉。
-            emitChanged()
+            emitChanged({ sessionId, kind: 'restore' })
             // 0.25.0（手感）：三连 [150,700,1600] 改成「立即一次」（__refreshSurface
             // 自带 300ms 尾随防抖）。恢复是**重放**语义：重放出来的消息带新 seq，
             // 被恢复的行必须解除 hidden —— 这条兜底路径必须留，只是不再让用户白等。
@@ -5008,48 +5312,74 @@ window.__ModuleLoader__.load({
       var rowsCache = { sid: null, rows: null, at: 0, running: false }
       __peekRowsCache = () => rowsCache
 
+      /**
+       * 用一份**完整行表**重建注入器缓存（`rowsCache`）并返回 node-key 索引。
+       *
+       * 0.59.0：数据来源是 00-core 的全量视图缓存（零请求复用）或
+       * `loadPanelMessages(sid,'full')`（有游标时带 `since`，服务端前缀变化才
+       * 退全量）。必须是 **full** 视图行：`buildIndex` 依赖 `type/turn/step`
+       * （回合 chrome 与 assistant/tool 行的 node-key 映射），compact 不投影它们。
+       * @param {string} sid 会话 id（两种拼写都接受）
+       * @param {{rows:Array, turnEndSeq?:object|null, running?:boolean, partial?:boolean,
+       *   partialReason?:string|null, partialFromSeq?:number|null}} entry 行表与响应元数据
+       * @returns {object} 重建后的 node-key 索引
+       */
+      var adoptSurfaceRows = (sid, entry) => {
+        const allRows = Array.isArray(entry && entry.rows) ? entry.rows : []
+        const sideSid = bareSessionId(sid)
+        const idx = buildIndex({ messages: allRows, turnEndSeq: (entry && entry.turnEndSeq) || null })
+        // `rowsCache.rows` 的读者（/undo、就地编辑、行内按钮）要的是**用户消息行表**
+        // （`revertRowsOf` 的 `{seq, sourceKind, fullText…}` 投影），不是全部消息行 ——
+        // 全量视图行表只用于重建 node-key 索引；两个口径分清楚，别拿 allRows 直接顶替。
+        const rows = revertRowsOf({ messages: allRows })
+        // 合成 turn 的宿主过程行（「Completed in 1s」）藏行规则与取数同源。
+        syncSyntheticTurnStyle(allRows, sideSid)
+        // 0.52.0/0.55.0：只有「只读尾窗」才是真 partial（写会被 413 拒绝）。
+        const partial = !!(entry && entry.partial === true && entry.partialReason === 'log-too-large')
+        rowsCache = {
+          sid: sideSid,
+          rows: rows,
+          idx: idx,
+          at: Date.now(),
+          running: !!(entry && entry.running === true),
+          partial: partial,
+          partialFromSeq: entry && Number.isSafeInteger(entry.partialFromSeq) ? entry.partialFromSeq : null,
+        }
+        if (partial) {
+          try {
+            removeUserActions(document)
+          } catch {
+            /* never crash the UI */
+          }
+        }
+        return idx
+      }
+
       var fetchRows = sidIn => {
         // 0.9.7：统一按**裸 uuid** 作缓存键。调用方有的传 `session-xxx`（scan /
         // /undo 的 rawSid）有的传裸 uuid（/redo 的 bareSessionId）—— 混用会让
         // rowsCache.sid 在两个键之间来回横跳，每次都是缓存未命中（白白多发 GET）。
         const sid = bareSessionId(sidIn)
         if (rowsCache.sid === sid && rowsCache.rows && Date.now() - rowsCache.at < 8000) return Promise.resolve(rowsCache)
-        return fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sid))
-          .then(d => {
-            // 行表判据单点在 revertRowsOf（0.28.0 起以 sourceKind 为准，正则只兜旧载荷）。
-            const rows = revertRowsOf(d)
-            // 0.9.1：同时产出 node-key 查表索引（隐藏 transcript 用）
-            const idx = buildIndex(d)
-            // 0.25.0：把服务端 isRunning 一起缓存 —— 注入器是纯 DOM 闭包，拿不到
-            // useSessions，只能靠这里带出来的 running 给按钮做状态提示。
-            // 合成 turn 的宿主过程行（「Completed in 1s」）必须隐藏。0.28.x：这条
-            // 规则原先只挂在 dock 组件里 —— dock 卸载后旧合成 turn 又露出，且没有
-            // marker 时根本不隐藏。移到取数路径 = 每个会话首次取数就生效。
-            syncSyntheticTurnStyle((d && d.messages) || [], sid)
-            // 0.52.0：超大会话的只读尾窗（partial）—— 遮蔽集只覆盖尾窗，注入按钮
-            // 会得到「点了必 413」的死操作；scan 见到 partial 直接不注入。
-            // 0.55.0：只有「只读尾窗」才是真 partial（写会被 413 拒绝）。裸 `partial`
-            // 是 >500 帧时的派生省略标记 —— 列表完整、写照常允许，不能因此不注入按钮。
-            const partial = d && d.partial === true && d.partialReason === 'log-too-large'
-            rowsCache = {
-              sid: sid,
-              rows: rows,
-              idx: idx,
-              at: Date.now(),
-              running: d && d.running === true,
-              partial: partial,
-              partialFromSeq: d && Number.isSafeInteger(d.partialFromSeq) ? d.partialFromSeq : null,
-            }
-            // 0.54.0：partial 结果一到就**立即**摘掉可能已注入的动作按钮 —— 旧实现只在
-            // 下一次 scan 里摘，首次 scan 早于响应时按钮会短暂残留（旧宿主实测 2 个）。
-            // 摘除是幂等的、纯 DOM，不触发额外请求。
-            if (partial) {
-              try {
-                removeUserActions(document)
-              } catch {
-                /* never crash the UI */
-              }
-            }
+        // 0.59.0：取数走 00-core 的**全量视图**增量缓存（贴条/注入器刷新同源）。
+        // 命中游标时只回 `seq > since` 的增量行（前缀变化才 full:true），
+        // 不再每次扫描都整表重拉；`cursor:null`（只读尾窗）自动退回全量。
+        // 行表判据单点仍由 adoptSurfaceRows → buildIndex/revertRowsOf 同口径处理。
+        const cached = peekPanelMessages(sid, 'full')
+        if (cached && cached.at >= __surfaceChangeAt) {
+          adoptSurfaceRows(sid, cached)
+          return Promise.resolve(rowsCache)
+        }
+        return loadPanelMessages(sid, 'full')
+          .then(({ data, rows }) => {
+            adoptSurfaceRows(sid, {
+              rows,
+              turnEndSeq: data && data.turnEndSeq,
+              running: data && data.running,
+              partial: data && data.partial,
+              partialReason: data && data.partialReason,
+              partialFromSeq: data && data.partialFromSeq,
+            })
             return rowsCache
           })
           .catch(() => (rowsCache.sid === sid ? rowsCache : null))
@@ -5685,15 +6015,31 @@ window.__ModuleLoader__.load({
               if (epoch !== refreshEpoch) return
               // 会话已切走就别把旧会话的 idx 刷到新会话的 DOM 上
               if (bareSessionId(__currentSessionId) !== bareSessionId(id)) return
-              // 0.50.0：兜底档只要求「数据必须是写后真值」，不要求「必须打网络」。
-              // 写后 emitChanged 已经作废过 memo，dock/视口随后拉到的那发缓存
-              // （`at >= __lastWriteAt`）本身就是写后数据 —— 复用它可以把一次回滚
-              // 的重复 GET 从 2 发降到 1 发；只有缓存早于本次写盘（或没有缓存）才真打网络。
-              if (!memoIsPostWrite()) invalidateMessagesMemo()
-              if (rowsCache) rowsCache.at = 0
-              fetchRows(id)
-                .then(cache => {
-                  if (cache && cache.idx) applySurfaceVisibility(document, cache.idx)
+              // 0.59.0：**不再自建全量 GET**。
+              //  ① 优先复用 00-core 里「同一次变更之后」已经拉到的全量视图行表
+              //     （跨标签页时来自贴条的广播刷新，本地写后来自贴条的 CHANGED
+              //     刷新）→ 零请求；
+              //  ② 没有覆盖本次变更的快照才走 `loadPanelMessages(id,'full')`：
+              //     有游标时带 `since`（服务端前缀未变就是小增量），`cursor:null`
+              //     （只读尾窗）或前缀变化时才是一次全量。
+              const cached = peekPanelMessages(id, 'full')
+              if (cached && cached.at >= __surfaceChangeAt) {
+                const idx = adoptSurfaceRows(id, cached)
+                applySurfaceVisibility(document, idx)
+                return
+              }
+              loadPanelMessages(id, 'full')
+                .then(({ data, rows }) => {
+                  if (epoch !== refreshEpoch) return
+                  const idx = adoptSurfaceRows(id, {
+                    rows,
+                    turnEndSeq: data && data.turnEndSeq,
+                    running: data && data.running,
+                    partial: data && data.partial,
+                    partialReason: data && data.partialReason,
+                    partialFromSeq: data && data.partialFromSeq,
+                  })
+                  applySurfaceVisibility(document, idx)
                 })
                 .catch(() => {})
             } catch {
@@ -5865,6 +6211,22 @@ window.__ModuleLoader__.load({
       }
       window.addEventListener(CHANGED_EVENT, onChanged)
       disposers.push(() => window.removeEventListener(CHANGED_EVENT, onChanged))
+      // 0.59.0：其它标签页/窗口写盘成功 → 摘掉本页已打的 seq 标并重算遮蔽
+      //（`__refreshSurface` 自带 300ms 尾随 + 读合并，与 dock 的同一发请求共享 memo，
+      // 不额外打网络）。广播带了会话维度且不是当前会话时不动 —— 否则会把旧会话的
+      // idx 刷到新会话 DOM 上（与 ensureAssign 的同款红线）。
+      var offXtab = subscribeXtabChanges(change => {
+        var want = change && change.sessionId
+        if (want && __currentSessionId && bareSessionId(want) !== bareSessionId(__currentSessionId)) return
+        onChanged()
+        // 0.59.0：记下「这次变更的触发时刻」——__refreshSurface 只复用**这之后**
+        // 拉到的全量视图行表（贴条的广播刷新会先落缓存），避免拿旧快照刷 DOM。
+        __surfaceChangeAt = Date.now()
+        if (__refreshSurface) __refreshSurface()
+      })
+      disposers.push(() => {
+        if (offXtab) offXtab()
+      })
       // 卸载时清掉在途定时器：rAF 合并的滚动、300ms 兜底刷新、200ms 扫描防抖。
       // 不清的话旧闭包会在卸载后再跑一次 scan，拿旧 sid 给新会话的 DOM 打标。
       disposers.push(() => {
@@ -6417,10 +6779,14 @@ window.__ModuleLoader__.load({
         const onChanged = () => void load()
         window.addEventListener(CHANGED_EVENT, onChanged)
         window.addEventListener(SESSION_EVENT, onChanged)
+        // 0.59.0：其它标签页/窗口删/恢复/永久删除会话后也要重读计数。
+        // 不可见标签页由总线延后到 visibilitychange；卸载即退订并 close 通道。
+        const offXtab = subscribeXtabChanges(() => void load())
         const timer = setTimeout(() => void load(), TRASH_CHIP_POLL_MS)
         return () => {
           window.removeEventListener(CHANGED_EVENT, onChanged)
           window.removeEventListener(SESSION_EVENT, onChanged)
+          if (offXtab) offXtab()
           clearTimeout(timer)
         }
       }, [load])

@@ -309,12 +309,20 @@
           '.mopsDanger{border:1px solid var(--dsw-alias-state-error-primary,#c63b32);background:transparent;color:var(--dsw-alias-state-error-primary,#c63b32);height:28px;padding:0 9px;cursor:pointer;font-size:11px}',
           '.mopsDanger:hover{background:rgba(198,59,50,.06)}',
           '.mopsBanner{padding:7px 18px;font-size:11px;border-bottom:1px solid var(--dsw-alias-border-l1,#efefef)}',
-          // 0.57.0：正文色**保持与宿主同口径**（宿主自己也把 state-warn-primary 当正文，
-          // 浅色 1.99:1 —— 属宿主设计系统的选择）。底色保留硬编码固定 wash，不跟令牌走：
-          // 改成 color-mix(token 8%) 会让主题间出现可见色差，收益不抵风险（用户决策）。
+          // 0.57.0：正文色保持与宿主同口径（宿主自己也把 state-warn-primary 当正文）。
+          // 0.59.0（a11y 1.4.3，隔离宿主真机复测）：同口径在浅色主题是 1.99:1
+          // （amber-500 on 6% amber wash）/ 4.13:1（浅色 red-600），11px 正文属普通
+          // 文本，低于 AA 4.5:1；深色主题 6.93:1 / 4.58:1。下方 @supports 块在
+          // **同一枚令牌**上向正文色 label-primary 混 55%：保住琥珀/红色相，真机实测
+          // 浅色 warn 5.16:1 / err 8.95:1、深色 9.51:1 / 7.59:1，两侧都过 AA，且
+          // padding 7px 18px、font-size 11px、无边框 —— 视觉只动颜色。
+          // 兜底策略：这里先给不带混色的原始声明 —— 不支持 color-mix 的引擎原样回落到
+          // 宿主旧观感；混色表达式里每个 var() 都带显式色值兜底，令牌缺失也不会变成
+          // 继承色/黑（测试锁住）。底色仍是不跟令牌走的硬编码 wash（0.57.0 决策不变）。
           '.mopsBanner.warn{color:var(--dsw-alias-state-warn-primary,#9a6500);background:rgba(154,101,0,.06)}',
           '.mopsBanner.err{color:var(--dsw-alias-state-error-primary,#c63b32);background:rgba(198,59,50,.06)}',
           '.mopsBanner.ok{color:var(--dsw-alias-state-success-primary,#2f7d4a);background:rgba(47,125,74,.06)}',
+          '@supports (color:color-mix(in srgb,red 50%,blue)){.mopsBanner.warn{color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#9a6500) 55%,var(--dsw-alias-label-primary,#0f1115))}.mopsBanner.err{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c63b32) 55%,var(--dsw-alias-label-primary,#0f1115))}}',
           '.mopsConfirm{position:absolute;inset:0;z-index:2;background:var(--dsw-alias-bg-layer-1,#fff);display:flex;flex-direction:column;justify-content:center;padding:28px 24px;gap:10px}',
           '.mopsConfirm h3{margin:0;font-size:15px}',
           '.mopsConfirm p{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary,#6b6b70)}',

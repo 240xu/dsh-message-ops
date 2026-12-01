@@ -209,12 +209,15 @@ test('F1: dock 的 activity effect 必须是**单个**且以 sessRef 判「真�
 test('F1: load() 必须先失效 1000ms 共用窗（R1 —— 否则复用旧 settled 响应，弹窗不清）', () => {
   const rd = clientSrc.slice(clientSrc.indexOf('function RevertDock'))
   // 0.33.3：load 开头多了「已删除会话不再重拉」的守卫，注释窗口相应放宽。
-  const load = rd.match(/const load = \(\) => \{[\s\S]{0,900}?fetchMessagesJson\(/)
+  // 0.59.0：dock 改走 00-core 的全量视图增量缓存（`loadPanelMessages(sid,'full')`），
+  // 不再直连 fetchMessagesJson；R1 的约束不变 —— 先失效共用窗再取数。
+  const load = rd.match(/const load = \(\) => \{[\s\S]{0,1200}?loadPanelMessages\(sessionId, 'full'\)/)
   assert.ok(load, '找不到 dock 的 load 定义')
   const invalidateAt = load[0].indexOf('invalidateMessagesMemo()')
-  const fetchAt = load[0].indexOf('fetchMessagesJson(')
+  const fetchAt = load[0].indexOf('loadPanelMessages(')
   assert.ok(invalidateAt >= 0, 'load() 未调用 invalidateMessagesMemo')
-  assert.ok(invalidateAt < fetchAt, 'invalidateMessagesMemo 必须在 fetchMessagesJson **之前**')
+  assert.ok(invalidateAt < fetchAt, 'invalidateMessagesMemo 必须在取数之前')
+  assert.match(load[0], /loadPanelMessages\(sessionId, 'full'\)/, '贴条必须用 full 视图（marker/range/turn 等字段 compact 不投影）')
   assert.ok(!/USER_NODE_SEL/.test(rd), '观察器选择器残留')
   assert.ok(!/ACTIVITY_DELAYS/.test(rd), '固定延迟已随 (C) 根治删除')
   // activeMarkers 调用点（A7）

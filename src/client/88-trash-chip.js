@@ -32,10 +32,14 @@
         const onChanged = () => void load()
         window.addEventListener(CHANGED_EVENT, onChanged)
         window.addEventListener(SESSION_EVENT, onChanged)
+        // 0.59.0：其它标签页/窗口删/恢复/永久删除会话后也要重读计数。
+        // 不可见标签页由总线延后到 visibilitychange；卸载即退订并 close 通道。
+        const offXtab = subscribeXtabChanges(() => void load())
         const timer = setTimeout(() => void load(), TRASH_CHIP_POLL_MS)
         return () => {
           window.removeEventListener(CHANGED_EVENT, onChanged)
           window.removeEventListener(SESSION_EVENT, onChanged)
+          if (offXtab) offXtab()
           clearTimeout(timer)
         }
       }, [load])

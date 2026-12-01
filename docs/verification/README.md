@@ -52,6 +52,10 @@
 | 2026-12-01 | 0.56.0 | 面板 a11y 8 缺陷（已回滚行对比度 2.78→4.95:1、成功操作零播报…）、就地编辑 11 缺陷（IME/焦点/草稿竞态）、**0.2.3 真机 7/7 PASS** + 3 个真机问题修复 | [2026-12-01-0.56.0-a11y-inline-host023.md](2026-12-01-0.56.0-a11y-inline-host023.md) |
 | 2026-12-01 | 0.57.0 | 嵌套确认层模态隔离（inert/aria-hidden + aria-modal 降级）、错误面 14 修复（坏日志 500→409、MAX_SPAN 404→409、ENOSPC 500→507、工具面与 HTTP 同投影…）、**14 项性能/内存闸进 CI**、配色按「不覆盖宿主主题」收敛 | [2026-12-01-0.57.0-error-paths-perf-gates.md](2026-12-01-0.57.0-error-paths-perf-gates.md) |
 | 2026-12-01 | 0.58.0 | `?since=` 增量 `/messages`（重复打开 437B vs 全量 6.25MB）、写锁超时/取消（503+Retry-After）、**Chrome MCP 真机验收** + 两项 a11y 修复（对比度 3.7→5.8、label-in-name 改 describedby）、Chrome console 0 warn | [2026-12-01-0.58.0-messages-since.md](2026-12-01-0.58.0-messages-since.md) · [2026-12-01-0.58.0-session-lock-timeout.md](2026-12-01-0.58.0-session-lock-timeout.md) · [2026-12-01-0.58.0-chrome-acceptance-a11y.md](2026-12-01-0.58.0-chrome-acceptance-a11y.md) |
+| 2026-12-01 | 0.58.0 | **跨进程写锁调研**：同 `DSH_HOME` 双宿主被允许（仅端口冲突）；宿主有跨进程 lease，但插件 lazy-view 磁盘追加不参与 → 15 对并发写中 14 份会话被宿主判 corrupt（重复 seq），建议本轮不造锁、下轮加探测拒写 + seq 密度闸 | [2026-12-01-0.58.0-xproc-lock-probe.md](2026-12-01-0.58.0-xproc-lock-probe.md) |
+| 2026-12-01 | 0.58.0 | **并发写坏日志的拒写闸**：磁盘写路径在追加前校验事件 seq 稠密/唯一（复用同一次读盘），重复 seq/缺口 → 409 `CORRUPT_LOG_SEQ`、日志零字节变化；读侧保持 200；不做跨进程锁 | [2026-12-01-0.58.0-corrupt-log-refuse-write.md](2026-12-01-0.58.0-corrupt-log-refuse-write.md) |
+| 2026-12-01 | 0.59.0 | **跨标签页失效同步**：写操作后 BroadcastChannel 广播（最小消息 + 250ms 防抖 + 实例去重 + 后台标签页可见性门控），其它标签页的面板走 `since` 增量、贴条/回收站胶囊/行按钮同步；真机两标签页 +457ms 生效 | [2026-12-01-0.59.0-xtab-sync.md](2026-12-01-0.59.0-xtab-sync.md) · [Lead 复核](2026-12-01-0.59.0-lead-xtab-recheck.md) |
+| 2026-12-01 | 0.59.0 | **横幅正文对比度**（真机实测基线 1.99:1 → 混色变体 A：浅色 warn 5.16 / err 8.95，深色 9.51 / 7.59；@supports + 变量兜底，排版零变化） | [2026-12-01-0.59.0-banner-contrast.md](2026-12-01-0.59.0-banner-contrast.md) |
 
 ## 审计项状态（服务端审计 E1–E20 + 性能）
 

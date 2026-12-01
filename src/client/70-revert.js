@@ -263,6 +263,14 @@
         setOpen(false)
         const onChange = () => load()
         window.addEventListener(CHANGED_EVENT, onChange)
+        // 0.59.0：其它标签页/窗口写盘成功也会广播 `changed`（见 00-core 的
+        // `subscribeXtabChanges`）。本贴条按同一会话过滤后重拉一次；
+        // 不可见标签页由总线延后到 visibilitychange，卸载（切会话/HMR）即退订。
+        const offXtab = subscribeXtabChanges(change => {
+          const want = change && change.sessionId
+          if (want && bareSessionId(want) !== bareSessionId(sessionId)) return
+          void load()
+        })
         const load = () => {
           if (goneRef.current === sessionId) return Promise.resolve()
           const reqSeq = ++reqSeqRef.current // 发起序号（防慢响应覆盖快响应）
@@ -271,8 +279,12 @@
           // 本路径若不先失效 memo，会原样复用它 → committed 仍是 false → 弹窗不清。
           // emitChanged() 自己就是先 invalidate 再发事件，这里同款红线。
           invalidateMessagesMemo()
-          return fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sessionId))
-            .then(data => {
+          // 0.59.0：与注入器共用 00-core 的**全量视图**增量缓存（`view:'full'`）。
+          // 命中游标时只回 `seq > since` 的增量行（服务端发现前缀变化才回
+          // `full:true` → 整表替换）；`cursor:null`（只读尾窗）自动退回全量。
+          // 这样一次跨标签页写不再让贴条与注入器各自整表重拉一份。
+          return loadPanelMessages(sessionId, 'full')
+            .then(({ data, rows }) => {
               if (!alive || !data || !data.ok) return
               // R2：只有**最新发起且仍未被更新的请求**的结果才允许落地。
               // 注意不能只看 reqSeq 是否等于当前发起序号 —— 后发请求若失败（fetchMessagesJson
@@ -290,7 +302,8 @@
                 setOpen(false)
                 return
               }
-              const msgs = data.messages || []
+              // `rows` 恒为**完整**行表（增量响应只有新增行，不能直接当行表用）。
+              const msgs = rows || []
               syncSyntheticTurnStyle(msgs, sessionId)
               const act = activeMarkers(msgs)
               setMarkers(act)
@@ -345,7 +358,8 @@
         return () => {
           alive = false
           loadRef.current = () => {}
-            window.removeEventListener(CHANGED_EVENT, onChange)
+          window.removeEventListener(CHANGED_EVENT, onChange)
+          if (offXtab) offXtab()
         }
       }, [sessionId])
 
@@ -434,7 +448,7 @@
             setMarkers([])
             setShadowCount(0)
             setOpen(false)
-            emitChanged()
+            emitChanged({ sessionId, kind: 'discard' })
             if (__refreshSurface) __refreshSurface(sessionId)
           })
           .catch(reason => {
@@ -490,7 +504,7 @@
             safeOpenSession(sessionId, 'dock-restore')
             // 0.9.1：重放的消息带**新 seq**，被恢复的行必须解除 hidden；dock 的
             // marker 列表要按权威数据重算（restoreComplete 会变 true）后重拉。
-            emitChanged()
+            emitChanged({ sessionId, kind: 'restore' })
             // 0.25.0（手感）：三连 [150,700,1600] 改成「立即一次」（__refreshSurface
             // 自带 300ms 尾随防抖）。恢复是**重放**语义：重放出来的消息带新 seq，
             // 被恢复的行必须解除 hidden —— 这条兜底路径必须留，只是不再让用户白等。

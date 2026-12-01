@@ -419,6 +419,24 @@
         }
       }, [open, tab, loadTrash])
 
+      // 0.59.0：跨标签页失效同步。别的标签页/窗口写盘成功后经 BroadcastChannel
+      // 广播 `{type:'changed'}`；本页**已打开**的面板据此重走一次 `/messages`
+      // （面板行缓存还在时带 since —— 客户端读缓存与写操作无关，只有服务端发现
+      // 前缀变化才回 full:true，所以这发请求天然是「能增量就增量」）。
+      // 不可见标签页由总线延后到 visibilitychange（见 00-core 的
+      // `subscribeXtabChanges`）；面板关闭即退订并 close 通道（重复开合不泄漏）。
+      useEffect(() => {
+        if (open !== true) return undefined
+        return subscribeXtabChanges(change => {
+          const want = change && change.sessionId
+          const cur = sessionRef.current
+          // 广播带了会话维度且不是本面板的会话 → 与已打开的面板无关，不白刷。
+          if (want && cur && bareSessionId(want) !== bareSessionId(cur)) return
+          if (tab === 'trash') loadTrash()
+          else if (cur) loadMessages(true).catch(() => {})
+        })
+      }, [open, tab, loadMessages, loadTrash])
+
       const close = useCallback(() => {
         if (busy) return
         loadSeqRef.current += 1
@@ -891,7 +909,8 @@
               if (listRef.current) listRef.current.focus()
             }, 0)
             notifyDone(msg)
-            emitChanged()
+            // 0.59.0：带上会话与动作类别 —— 对端只用来判断要不要刷新，不含正文/标题。
+            emitChanged({ sessionId: actionSid, kind: mode })
             // 0.26.0：统一走 safeOpenSession（失败 warn，不静默吞 —— 审计 §2.3）
             safeOpenSession(target.sessionId, 'panel-action')
             setTimeout(() => {
@@ -933,7 +952,7 @@
           const deletedMsg = r.data && r.data.deferred === true ? t('panel.deletedDeferred') : t('panel.deleted')
           setDone(deletedMsg)
           notifyDone(deletedMsg)
-          emitChanged()
+          emitChanged({ sessionId: actionSid, kind: 'session-delete' })
           // 0.33.13：archive 会经 workspace feed 让侧栏隐藏并关闭当前视图，
           // 不再需要整页 reload（用户会看到「Loading plugins…」且丢掉 SPA 状态）。
           setOpen(false)
@@ -964,7 +983,7 @@
             // 0.56.0（a11y）：这条成功**没有** toast，横幅又不是 live region（下面统一
             // 播报区才是）—— 旧实现读屏用户听不到「已恢复」。写进常驻 polite 区。
             setAnnounce(t('panel.restored'))
-            emitChanged()
+            emitChanged({ kind: 'session-restore' })
             // 0.33.13：unarchive 后宿主 feed 会把行放回侧栏，无需整页 reload。
           } catch (reason) {
             setError(timeoutText(reason, t('errorPrefix')))
@@ -997,6 +1016,9 @@
             // 0.47.3：同上 —— 横幅已可见，去掉重复 toast。
             setDone(t('panel.purged'))
             setAnnounce(t('panel.purged'))
+            // 0.59.0：永久删除同样改变回收站 → 本页胶囊与其它标签页都要重读
+            // （旧实现漏了这一发失效，本页胶囊也要等 5 分钟兜底才更新）。
+            emitChanged({ kind: 'session-purge' })
           } catch (reason) {
             setError(timeoutText(reason, t('errorPrefix')))
             // 0.51.1：与 restoreEntry 同口径（见上面注释）。

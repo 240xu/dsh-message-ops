@@ -182,12 +182,16 @@ function walk(node, visit) {
 /**
  * 安装 DOM 桩并加载 client.js，返回可渲染的 harness。
  * @param {string} source client.js 源码
- * @param {{fetch?: Function, services?: object}} [opts] 注入的 fetch 与服务
+ * @param {{fetch?: Function, services?: object, broadcastChannel?: Function}} [opts]
+ *   注入的 fetch 与服务；`broadcastChannel` 是 `window.BroadcastChannel` 构造器桩
+ *   （必须在 factory/apply 之前装上：注入器在 apply 期就订阅跨标签页通道）。
  * @returns {object} harness（dispose 必须调用）
  */
 export function mountClient(source, opts = {}) {
   const dom = installDom()
   const g = dom.g
+  // 0.59.0：提前装 BroadcastChannel 桩 —— `apply()` 期间注入器就会订阅。
+  if (typeof opts.broadcastChannel === 'function') g.window.BroadcastChannel = opts.broadcastChannel
   const fetchCalls = []
   const fetchImpl = opts.fetch || (async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }))
   g.fetch = async (url, init) => {

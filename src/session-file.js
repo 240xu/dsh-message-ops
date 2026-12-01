@@ -927,3 +927,41 @@ export async function readSessionTail(file, {
     window = Math.min(maxWindow, Math.max(window * 2, Math.min(targetWindowBytes, maxWindow)))
   }
 }
+
+/**
+ * 校验事件 seq 是否从 0 开始**严格递增且稠密**（宿主加载会话的硬要求）。
+ *
+ * 跨进程双写留下的典型损伤不在帧层：两个写者各自基于同一份 `max seq` 读出
+ * `nextSeqFrom`，各自合成同一段 seq 后各追加一帧。帧本身完好
+ * （`tornTail=false` / `tornRecords=0`），损坏发生在**逻辑层**——同一段 seq
+ * 出现两遍、同一合成 turn 开了两次。宿主的 restore 在
+ * `released v2 row N has seq gap` / 重复 seq 处 fail-closed，整份会话从此
+ * 打不开（0.58.0 跨进程探针实测 14/15）。
+ *
+ * 本函数是**纯逻辑判定**：不读盘、不改变任何既有导出语义，供磁盘写闸在已经
+ * 读入的 `events` 上做一次 O(n) 复查 —— 不给请求增加第二遍日志读取。
+ * 撕裂尾不参与判定：`readSessionFile(Async)` 已按既有语义丢弃尾部半帧，
+ * 这里看到的只会是完整帧里的事件。
+ * @param {Array<unknown>} events `readSessionFile(Async)` 返回的事件数组（文件顺序）
+ * @returns {{ok:true, count:number}|{ok:false, kind:'duplicate'|'gap'|'invalid',
+ *   index:number, expected:number, seq:number|undefined}} `ok:false` 时给出**首个**
+ *   违规位置；`expected` 是该位置本应出现的 seq（重复/缺口都由它定位）
+ */
+export function checkEventSeqDensity(events) {
+  const list = Array.isArray(events) ? events : []
+  let expected = 0
+  for (let index = 0; index < list.length; index += 1) {
+    const seq = list[index] && list[index].seq
+    if (!Number.isSafeInteger(seq) || seq < 0) {
+      return { ok: false, kind: 'invalid', index, expected, seq }
+    }
+    if (seq === expected) {
+      expected += 1
+      continue
+    }
+    // 前面的每一项都已等于自己的下标：seq < expected 只能是「同一段被写了第二遍」，
+    // seq > expected 则是缺口。两者都让宿主拒绝整份会话。
+    return { ok: false, kind: seq < expected ? 'duplicate' : 'gap', index, expected, seq }
+  }
+  return { ok: true, count: list.length }
+}

@@ -10,7 +10,11 @@
  * 本模块只有两个职责，不依赖 HTTP 层：
  *  1. **映射**：抛出的任何值 → `{status, error}`（`errorStatusOf` / `publicErrorOf`）。
  *  2. **构造**：同一种失败只允许一处生产文案（`storageError` / `writeFailureError` /
- *     `ambiguousSessionError` / `corruptReplaceSpanError`）。
+ *     `ambiguousSessionError` / `corruptReplaceSpanError` / `corruptSeqDensityError`）。
+ *
+ * 0.58.0（xproc-lock）新增 `corruptSeqDensityError`：跨进程并发写坏的会话日志
+ * （重复 seq / seq 缺口）必须在追加前拒绝——宿主已无法打开这类日志，继续写只会
+ * 扩大损坏（见 docs/verification/2026-12-01-0.58.0-xproc-lock-probe.md）。
  *
  * 文案契约（每个最终报告都要满足，见 .agents/skills/dsh-error-handling）：
  *  - 说清「为什么」+「怎么办」（可操作的下一条动作），不复述控制流；
@@ -267,6 +271,54 @@ export function ambiguousSessionError(count) {
  */
 export function corruptReplaceSpanError(rawMessage) {
   return new OpsError(corruptSpanCopy(rawMessage), 409)
+}
+
+/**
+ * seq 密度违规的一句人话：`console.warn` 与响应体共用，避免两处措辞漂移。
+ *
+ * 具体值（重复的 seq / 缺口的起止 / 事件位置）是排障所需的**可归因**信息；
+ * 响应体允许出现它们，但不允许出现路径（见模块头）。
+ * @param {{kind:'duplicate'|'gap'|'invalid', index:number, expected:number, seq?:number}} violation
+ *   `session-file.checkEventSeqDensity` 的违规对象
+ * @returns {string} 例如 `duplicate seq 16 at event position 21`、
+ *   `seq gap 21→16 at event position 22`
+ */
+export function describeSeqViolation(violation) {
+  const at = `event position ${violation.index}`
+  if (violation.kind === 'duplicate') return `duplicate seq ${violation.seq} at ${at}`
+  if (violation.kind === 'gap') return `seq gap ${violation.expected}→${violation.seq} at ${at}`
+  return `event at ${at} has no integer seq (expected ${violation.expected})`
+}
+
+/**
+ * 会话日志的 seq 已重复/缺口（跨进程并发写的典型损伤）→ 拒绝写入。
+ *
+ * 为什么是 409 而不是 500/404：日志文件在、插件也读得动，但它**已经违反宿主
+ * 的 seq 稠密契约**——宿主连只读都打不开（`SessionPersistenceCorruptionError`），
+ * 而插件继续 append 只会把损坏段再翻一倍。404 会让客户端把「日志坏了」读成
+ * 「会话没了」并永久隐藏该会话；500 则让用户看不到任何修复动作。
+ *
+ * 文案必须让用户看见三件事：**为什么**（另一个 DSH 实例并发写坏）、
+ * **后果**（宿主已打不开，不要再写）、**下一步**（退出另一个实例 → 导出/修复，
+ * 或删除重建）。精确定位（重复 seq N / 缺口 M→K）来自违规对象；响应体不含路径。
+ * @param {{kind:'duplicate'|'gap'|'invalid', index:number, expected:number, seq?:number}} violation
+ *   `session-file.checkEventSeqDensity` 的违规对象
+ * @returns {OpsError} status=409，`code='CORRUPT_LOG_SEQ'`
+ */
+export function corruptSeqDensityError(violation) {
+  const detail = describeSeqViolation(violation)
+  const cause =
+    violation.kind === 'invalid'
+      ? 'this session log is corrupt'
+      : 'this session log was corrupted by a concurrent write from another DSH instance'
+  const error = new OpsError(
+    `${cause} (${detail}); the dsh host can no longer open this session — ` +
+      'quit the other DSH instance that shares this data directory, then export or repair the log, or delete and recreate the session; ' +
+      'do not keep writing or the damage will spread',
+    409,
+  )
+  error.code = 'CORRUPT_LOG_SEQ'
+  return error
 }
 
 /**
