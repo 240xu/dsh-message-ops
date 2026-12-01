@@ -379,6 +379,11 @@ window.__ModuleLoader__.load({
       noteWriteCompleted()
       clearPanelTextCache()
       invalidateMessagesMemo()
+      // 0.58.0（since 增量）：写操作会**改变已有行**（回滚/删除/恢复遮蔽旧行、
+      // marker 的 committed 变化），增量游标的前缀基线因此不可信。作废整张
+      // 面板行缓存 → 下一次加载是不带 since 的全量（服务端同样会因前缀摘要变化
+      // 回 full:true，这里只是少一次白跑的增量请求）。
+      dropPanelMessages()
       if (__peekRowsCache) {
         const c = __peekRowsCache()
         if (c) c.at = 0
@@ -421,6 +426,104 @@ window.__ModuleLoader__.load({
         })
       __messagesMemo = entry
       return entry.p
+    }
+
+    /**
+     * ── 0.58.0 · 面板增量读缓存（`GET /messages?since=`）──────────────────────
+     *
+     * 为什么只在面板这一层：其它消费方（dock / 侧栏 / 注入器 / 编辑器）各自按
+     * 「一次全量」建查表，且它们的数据量本来就小；面板是唯一**重复打开同一会话**
+     * 且载荷最大（6,000 行 compact 实测 4.28MB、解析 44.7ms）的入口。
+     *
+     * 协议（服务端 `src/incremental.js`）：第一次不带 since → `full:true` + `cursor`；
+     * 之后带 `since=<cursor>` → 只回 `seq > since` 的行 + 新 cursor。服务端发现
+     * 前缀被非追加改动（回滚/恢复/宿主重写）就回 `full:true`，客户端整表替换。
+     *
+     * 本层职责（全是读缓存，不含任何写动作）：
+     *  ① 按会话存 `{ cursor, rows }`：`rows` 是**完整**行表（面板块的状态永远完整，
+     *     虚拟滚动/统计/revert 影响面都按全表算）；
+     *  ② 打开时带 since、收到增量按 seq 合并（重复的 seq 覆盖，绝不重复追加）；
+     *  ③ 失败降级只重试**一次**且一定是不带 since 的全量（400 `invalid since` /
+     *     404 会话没了 / 传输错 / 合并后 total 对不上 / 期间发生过写操作）；
+     *  ④ 服务端不发行游标（`cursor:null`，如超大会话的只读尾窗）时丢掉缓存，
+     *     下一次照旧全量。
+     */
+    /** bare sid → { cursor:number, rows:Array }（sessionId 两种拼写归一，同 fetchMessagesJson）。 */
+    var __panelMessages = new Map()
+    /** 作废代数：await 期间发生写操作 → 本次增量基线过期，必须改走全量。 */
+    var __panelMessagesGen = 0
+    const barePanelSid = raw => String(raw == null ? '' : raw).replace(/^session-/, '')
+    /**
+     * 作废面板行缓存。
+     * @param {string} [sid] 只作废该会话；缺省 = 全部（写操作走这条）
+     */
+    const dropPanelMessages = sid => {
+      __panelMessagesGen += 1
+      if (sid === undefined) __panelMessages.clear()
+      else __panelMessages.delete(barePanelSid(sid))
+    }
+    /**
+     * 把一次响应合并成完整行表。
+     *
+     * `full:true`（或首拉）→ 整表替换；增量 → 按 seq 合并：先应用 `removedSeqs`
+     *（服务端当前不发行该字段，但契约保留：去掉被隐藏的行），再逐行按 seq 覆盖/追加。
+     * 按 seq 合并而不是盲目 `concat` 的原因：同一发响应可能被两个调用方消费
+     *（`fetchMessagesJson` 的 1s 读合并），盲目追加会重复行。
+     * @param {{rows:Array}|null} cached 上一版缓存条目
+     * @param {object} data 服务端响应
+     * @returns {Array} 完整行表（新数组；行对象按 seq 去重）
+     */
+    const mergePanelRows = (cached, data) => {
+      const incoming = Array.isArray(data && data.messages) ? data.messages : []
+      if (!cached || !Array.isArray(cached.rows) || (data && data.full === true)) return incoming.slice()
+      const bySeq = new Map()
+      for (const row of cached.rows) if (row && Number.isSafeInteger(row.seq)) bySeq.set(row.seq, row)
+      const removed = data && Array.isArray(data.removedSeqs) ? data.removedSeqs : []
+      for (const seq of removed) bySeq.delete(seq)
+      for (const row of incoming) if (row && Number.isSafeInteger(row.seq)) bySeq.set(row.seq, row)
+      return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq)
+    }
+    /**
+     * 面板数据加载唯一出口（0.58.0 增量）。
+     *
+     * @param {string} rawSid 会话 id（两种拼写都接受）
+     * @returns {Promise<{data:object, rows:Array}>} 服务端响应与**完整**行表
+     */
+    var loadPanelMessages = async rawSid => {
+      const sid = barePanelSid(rawSid)
+      const base = '/api/message-ops/messages?sessionId=' + encodeURIComponent(rawSid) + '&view=compact'
+      const first = __panelMessages.get(sid) || null
+      const since = first && Number.isSafeInteger(first.cursor) ? first.cursor : null
+      const gen = __panelMessagesGen
+      let data = null
+      let merged = null
+      if (since !== null) {
+        try {
+          data = await fetchMessagesJson(base + '&since=' + since)
+          merged = mergePanelRows(first, data)
+        } catch {
+          // 400/404/传输错都走同一条降级：丢掉游标，改拉全量（只重试一次）。
+          data = null
+          merged = null
+        }
+        const stale = gen !== __panelMessagesGen
+        const desync = merged !== null && Number.isSafeInteger(data.total) && merged.length !== data.total
+        if (data === null || stale || desync) {
+          dropPanelMessages(sid)
+          data = null
+          merged = null
+        }
+      }
+      if (data === null) {
+        // 全量（首拉 / 降级重试）。失败直接抛给调用方（面板显示 loadError），不循环。
+        data = await fetchMessagesJson(base)
+        merged = mergePanelRows(null, data)
+      }
+      // cursor 只在服务端明确给了数字时缓存；`null`（只读尾窗等不可续传的派生）
+      // 会清掉条目，下一次自然退回全量。
+      if (Number.isSafeInteger(data.cursor)) __panelMessages.set(sid, { cursor: data.cursor, rows: merged })
+      else __panelMessages.delete(sid)
+      return { data, rows: merged.slice() }
     }
 
     // ══ 10-i18n · zh / en 字典 ══
@@ -531,6 +634,10 @@ window.__ModuleLoader__.load({
         '将遮蔽 #{start}–#{end} 共 {n} 条消息（可见 {v} 条）。AI 将看不到它们，但原文仍保留在本地会话文件、可恢复。',
       'panel.deleteConfirmTitle': '仅遮蔽 #{seq}？',
       'panel.timeout': '请求超时（结果未知，请刷新确认后再操作）。',
+      // 0.58.0（并发面）：503 不是「会话正在运行」（409，要用户停会话），而是同一个
+      // 会话还有写没完成、排队等到超时。前一个写会自己结束，所以文案只说稍后重试。
+      'panel.lockBusy': '另一个操作仍在进行，请稍后重试',
+      'panel.lockBusyRetrying': '另一个操作仍在进行，正在自动重试一次…',
       'panel.deleteConfirmBody': '将遮蔽这 1 条消息，其他内容不动；日志仍保留，可恢复。',
       'panel.confirmRevert': '确认回滚',
       'panel.confirmDeleteOne': '确认遮蔽',
@@ -684,6 +791,10 @@ window.__ModuleLoader__.load({
         'Shadows {n} messages (#{start}–#{end}, {v} visible). The AI will no longer see them, but the original text stays in the local session file and can be restored.',
       'panel.deleteConfirmTitle': 'Hide only #{seq}?',
       'panel.timeout': 'Request timed out (result unknown — refresh before retrying).',
+      // 0.58.0 (concurrency): 503 means another write on this session is still running
+      // (queue wait timed out) — not the 409 "session is running" state conflict.
+      'panel.lockBusy': 'Another message operation is still running; retry in a moment.',
+      'panel.lockBusyRetrying': 'Another message operation is still running — retrying once…',
       'panel.deleteConfirmBody': 'This shadows this one message; everything else stays. The log stays append-only and can be restored.',
       'panel.confirmRevert': 'Confirm revert',
       'panel.confirmDeleteOne': 'Confirm hide',
@@ -975,9 +1086,13 @@ window.__ModuleLoader__.load({
           '.mopsTrashChip:focus-visible{outline:2px solid var(--dsw-alias-interactive-border-focus,#2f6feb);outline-offset:2px}',
           '.mopsPanel button{font:inherit;color:inherit;border-radius:0}',
           '.mopsPanelHead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 18px 12px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6e6e6)}',
-          '.mopsPanelKicker{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
+          // 0.58.0：面板内 10–12px 小字原先用 `label-tertiary`（宿主浅色下 #81858c
+          // 对白底 3.7:1，Lighthouse color-contrast 直接判红 8 个节点）。这些是**必须读懂
+          // 的标签**（行号/时间/计数/空态/详情提示），不是纯装饰，统一升到宿主
+          // `label-secondary`（#61666b，5.8:1）。仍然只用宿主语义令牌，不引入硬编码颜色。
+          '.mopsPanelKicker{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--dsw-alias-label-secondary,#61666b)}',
           '.mopsPanelTitle{font-size:15px;font-weight:500;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}',
-          '.mopsPanelSub{font-size:11px;color:var(--dsw-alias-label-tertiary,#8a8a8e);margin-top:2px}',
+          '.mopsPanelSub{font-size:11px;color:var(--dsw-alias-label-secondary,#61666b);margin-top:2px}',
           '.mopsPanelClose{width:30px;height:30px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:transparent;cursor:pointer;font-size:16px;line-height:1;flex:none}',
           '.mopsPanelClose:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(15,17,21,.06))}',
           '.mopsTabs{display:flex;border-bottom:1px solid var(--dsw-alias-border-l2,#e6e6e6)}',
@@ -1011,17 +1126,17 @@ window.__ModuleLoader__.load({
           // .6 → 4.95:1（浅色，label-primary #0f1115 on #fff）/ 6.29:1（深色，bluish-50 on bluish-875），
           // 仍然明显灰于正常行（18.90:1）。
           '.mopsRow.shadowed{opacity:.6}',
-          '.mopsSeq{font-variant-numeric:tabular-nums;font-size:10px;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
+          '.mopsSeq{font-variant-numeric:tabular-nums;font-size:10px;color:var(--dsw-alias-label-secondary,#61666b)}',
           '.mopsRole{width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--dsw-alias-border-l2,#d8d8d8);font-size:9px;font-weight:500;color:var(--dsw-alias-label-secondary,#6b6b70)}',
           '.mopsSnippet{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}',
-          '.mopsClock{font-size:10px;color:var(--dsw-alias-label-tertiary,#9a9aa0);text-align:right;font-variant-numeric:tabular-nums}',
-          '.mopsEmpty{padding:28px 18px;color:var(--dsw-alias-label-tertiary,#8a8a8e);font-size:12px}',
+          '.mopsClock{font-size:10px;color:var(--dsw-alias-label-secondary,#61666b);text-align:right;font-variant-numeric:tabular-nums}',
+          '.mopsEmpty{padding:28px 18px;color:var(--dsw-alias-label-secondary,#61666b);font-size:12px}',
           '.mopsErrorState{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;color:var(--dsw-alias-state-error-primary,#c63b32)}',
           '.mopsErrorState .mopsAction{flex:none}',
           '.mopsDetail{flex:none;max-height:37%;overflow-y:auto;border-top:1px solid var(--dsw-alias-border-l2,#e6e6e6);padding:12px 18px 10px;background:var(--dsw-alias-bg-layer-2,#f5f5f5)}',
-          '.mopsDetailMeta{display:flex;gap:8px;align-items:center;font-size:10px;color:var(--dsw-alias-label-tertiary,#8a8a8e);margin-bottom:6px}',
+          '.mopsDetailMeta{display:flex;gap:8px;align-items:center;font-size:10px;color:var(--dsw-alias-label-secondary,#61666b);margin-bottom:6px}',
           '.mopsDetailText{margin:0;white-space:pre-wrap;word-break:break-word;max-height:none;overflow:visible;font-family:inherit;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-primary,#0f1115)}',
-          '.mopsDetailHint{padding:10px 0 14px;color:var(--dsw-alias-label-tertiary,#8a8a8e);font-size:12px}',
+          '.mopsDetailHint{padding:10px 0 14px;color:var(--dsw-alias-label-secondary,#61666b);font-size:12px}',
           // 0.57.0：原来写的是 `--dsw-alias-state-warning-primary` —— 宿主没有这个令牌
           // （只有 `state-warn-primary`），于是恒走硬编码 fallback #c99a06（浅色 2.38:1）。
           // 这条是**信息性**说明（尾窗来源 / 仅摘要 / 读取超时），不是警告，改用
@@ -1038,7 +1153,7 @@ window.__ModuleLoader__.load({
           '.mopsAction.danger{border-color:var(--dsw-alias-state-error-primary,#c63b32);color:var(--dsw-alias-state-error-primary,#c63b32)}',
           '.mopsAction:disabled{opacity:.35;cursor:default}',
           '.mopsPanelFoot{flex:none;display:flex;align-items:center;gap:10px;justify-content:space-between;padding:10px 18px;border-top:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:var(--dsw-alias-bg-layer-1,#fff)}',
-          '.mopsCount{font-size:10px;color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
+          '.mopsCount{font-size:10px;color:var(--dsw-alias-label-secondary,#61666b)}',
           '.mopsDanger{border:1px solid var(--dsw-alias-state-error-primary,#c63b32);background:transparent;color:var(--dsw-alias-state-error-primary,#c63b32);height:28px;padding:0 9px;cursor:pointer;font-size:11px}',
           '.mopsDanger:hover{background:rgba(198,59,50,.06)}',
           '.mopsBanner{padding:7px 18px;font-size:11px;border-bottom:1px solid var(--dsw-alias-border-l1,#efefef)}',
@@ -1059,9 +1174,9 @@ window.__ModuleLoader__.load({
           '.mopsTrashItem{display:flex;align-items:center;gap:10px;padding:11px 18px;border-bottom:1px solid var(--dsw-alias-border-l1,#f0f0f0)}',
           '.mopsTrashMain{flex:1;min-width:0}',
           '.mopsTrashTitle{font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-          '.mopsTrashMeta{font-size:10px;color:var(--dsw-alias-label-tertiary,#8a8a8e);margin-top:2px}',
+          '.mopsTrashMeta{font-size:10px;color:var(--dsw-alias-label-secondary,#61666b);margin-top:2px}',
           // 0.42.0：异常态条目（moving / corrupt）不提供 Restore，改显一行说明
-          '.mopsTrashNote{flex:none;max-width:150px;font-size:10px;line-height:1.4;text-align:right;color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
+          '.mopsTrashNote{flex:none;max-width:150px;font-size:10px;line-height:1.4;text-align:right;color:var(--dsw-alias-label-secondary,#61666b)}',
           '@media(max-width:760px){.mopsPanelScrim{padding:0}.mopsPanel{width:100%;height:100%;max-width:100%;max-height:100%;border:0}.mopsDetail{max-height:42%}}',
           // 0.56.0（a11y）：只给读屏的常驻播报区/文案。clip 方案保留文本进入可访问树，
           // 不占布局、不改变任何可见尺寸。
@@ -1362,9 +1477,13 @@ window.__ModuleLoader__.load({
             setLoadError(null)
           }
           try {
-            const data = await fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(requestSid) + '&view=compact')
+            // 0.58.0（since 增量）：同一会话重复打开只拉新增行。`loadPanelMessages`
+            // 负责「带 since / 增量合并 / 失败或 full:true 降级为一次全量」，
+            // 这里拿到的 `rows` 永远是**完整**行表（面板的统计/虚拟滚动/影响面都
+            // 按全表算），`data` 仍是服务端响应（running/partial/session 从这里读）。
+            const { data, rows } = await loadPanelMessages(requestSid)
             if (requestId !== loadSeqRef.current) return
-            setMessages(Array.isArray(data.messages) ? data.messages : [])
+            setMessages(rows)
             // 0.55.0（漂移修复）：服务端 `partial` 有两种语义 ——
             //   ① `partialReason:'log-too-large'`：只读尾窗（写会被 413 拒绝）→ 必须禁用写；
             //   ② 裸 `partial:true`（>500 帧时 `derived.partial`，列表完整、写照常允许）
@@ -1376,7 +1495,7 @@ window.__ModuleLoader__.load({
               readOnly
                 ? {
                     reason: data.partialReason,
-                    rows: Array.isArray(data.messages) ? data.messages.length : 0,
+                    rows: rows.length,
                     windowBytes: Number.isSafeInteger(data.partialWindowBytes) ? data.partialWindowBytes : null,
                   }
                 : null,
@@ -1558,9 +1677,21 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!open) return undefined
         if (!triggerRef.current) triggerRef.current = document.activeElement
-        const timer = setTimeout(() => {
+        // 0.58.0（Chrome 真机验收）：先**同步**把焦点移进面板，再给背景设
+        // `aria-hidden`。旧实现把聚焦放在 `setTimeout(0)` 里、隐藏却同步做，
+        // 于是 focus 还留在触发按钮（属于被隐藏的祖先）上，Chrome 会拒绝该
+        // `aria-hidden` 并打 warn（实测 2 条：centerCol 与 .mopsTrashChip 的祖先）。
+        // 先移焦点后隐藏，语义与视觉都不变，且隐藏一定生效。
+        try {
           if (searchRef.current) searchRef.current.focus()
           else if (panelRef.current) panelRef.current.focus()
+        } catch (e) {
+          console.warn('[message-ops] panel initial focus failed:', e)
+        }
+        // 仍保留一次延迟聚焦：搜索框可能在本帧之后才挂载（首帧渲染/懒挂载）。
+        const timer = setTimeout(() => {
+          if (searchRef.current && document.activeElement !== searchRef.current) searchRef.current.focus()
+          else if (panelRef.current && !panelRef.current.contains(document.activeElement)) panelRef.current.focus()
         }, 0)
         const scrim = scrimRef.current
         const hidden = []
@@ -1853,6 +1984,34 @@ window.__ModuleLoader__.load({
         [busy, sid],
       )
 
+      /**
+       * 0.58.0（并发面）：写操作撞上「同一会话还有写没完成」的 503（服务端排队超时）。
+       *
+       * 这不是 409「会话正在运行」那种状态冲突 —— 前一个写会自己结束，所以**退避
+       * 600ms 重试一次**就够。不无限重试的理由：503 已带 `Retry-After`，连续重试只会
+       * 让持锁写更慢；两次都忙时必须把「另一个操作仍在进行，请稍后重试」明确报给
+       * 用户，而不是在后台无限转圈让界面看起来像卡死。
+       * @param {string} url 请求地址
+       * @param {object} payload JSON 请求体
+       * @returns {Promise<object>} readOpsJson 结果；连续两次 503 时抛本地化文案
+       */
+      const postWithLockRetry = async (url, payload) => {
+        const attempt = () =>
+          fetchWithTimeout(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          }).then(readOpsJson)
+        let r = await attempt()
+        if (!r.ok && r.status === 503) {
+          notifyDone(t('panel.lockBusyRetrying'), 'warn')
+          await new Promise(resolve => setTimeout(resolve, 600))
+          r = await attempt()
+        }
+        if (!r.ok && r.status === 503) throw opsError(503, { error: t('panel.lockBusy') })
+        return r
+      }
+
       const runAction = useCallback(
         async (mode, confirmed) => {
           if (!target || !picked || busy) return
@@ -1888,12 +2047,7 @@ window.__ModuleLoader__.load({
               notifyDone(t('panel.branchDone', { id: String(created || '') }))
               return
             }
-            const res = await fetchWithTimeout('/api/message-ops/' + mode, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ sessionId: target.sessionId, seq: picked.seq }),
-            })
-            const r = await readOpsJson(res)
+            const r = await postWithLockRetry('/api/message-ops/' + mode, { sessionId: target.sessionId, seq: picked.seq })
             if (sessionRef.current !== actionSid) return
             // 非 branch 动作不得复用上一轮 branch 留下的「打开新会话」按钮。
             setChildId(null)
@@ -1953,12 +2107,7 @@ window.__ModuleLoader__.load({
         setDeleteError(null)
         setDone('')
         try {
-          const res = await fetchWithTimeout('/api/message-ops/session/delete', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ sessionId: target.sessionId, confirmTitle: confirmTitle }),
-          })
-          const r = await readOpsJson(res)
+          const r = await postWithLockRetry('/api/message-ops/session/delete', { sessionId: target.sessionId, confirmTitle: confirmTitle })
           if (sessionRef.current !== actionSid) return
           if (!r.ok) {
             if (r.status === 409) {
@@ -1997,12 +2146,7 @@ window.__ModuleLoader__.load({
           setError(null)
           setDone('')
           try {
-            const res = await fetchWithTimeout('/api/message-ops/session/restore', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ trashId }),
-            })
-            const r = await readOpsJson(res)
+            const r = await postWithLockRetry('/api/message-ops/session/restore', { trashId })
             if (!r.ok) throw opsError(r.status, r.data)
             setTrash(prev => prev.filter(x => x.trashId !== trashId))
             // 0.47.3：面板内已有绿色横幅，不要再弹同文案 toast（真机复核 finding #1）。
@@ -2036,12 +2180,7 @@ window.__ModuleLoader__.load({
           setError(null)
           setDone('')
           try {
-            const res = await fetchWithTimeout('/api/message-ops/session/purge', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ trashId }),
-            })
-            const r = await readOpsJson(res)
+            const r = await postWithLockRetry('/api/message-ops/session/purge', { trashId })
             if (!r.ok) throw opsError(r.status, r.data)
             setTrash(prev => prev.filter(x => x.trashId !== trashId))
             setPurgeId(null)
@@ -2460,16 +2599,21 @@ window.__ModuleLoader__.load({
                                       ' · ' +
                                       (m.snippet || '') +
                                       (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : ''),
-                                    'aria-label':
+                                    // 0.58.0（Lighthouse label-content-name-mismatch）：**不要**用
+                                    // aria-label 覆盖可访问名 —— 名称必须与可见文本一致（行号 + 角色
+                                    // 字形 + 副本徽标 + 片段 + 时间），否则自动审计判红、读屏念的
+                                    // 和眼前看到的也对不上。语义补充（本地化角色词 / 已回滚 /
+                                    // 副本原件 seq）走 aria-describedby，指向行内 display:none 的
+                                    // 说明节点：accname 允许引用隐藏节点，而它不会进入可见文本。
+                                    'aria-describedby': 'mops-row-desc-' + m.seq,
+                                    title:
                                       '#' +
                                       m.seq +
                                       ' ' +
-                                      roleLabel(t, m.role) +
-                                      (m.shadowed ? ' ' + t('panel.shadowed') : '') +
+                                      (m.role || '') +
                                       ' · ' +
                                       (m.snippet || '') +
-                                      (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : '') +
-                                      (m.time ? ' · ' + fmtClock(m.time) : ''),
+                                      (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : ''),
                                   },
                                   React.createElement('span', { className: 'mopsSeq' }, '#' + m.seq),
                                   React.createElement('span', { className: 'mopsRole' }, roleCode(m.role)),
@@ -2493,6 +2637,15 @@ window.__ModuleLoader__.load({
                                     m.snippet || '—',
                                   ),
                                   React.createElement('span', { className: 'mopsClock' }, fmtClock(m.time)),
+                                  // 可访问描述：display:none 仍可被 aria-describedby 引用，
+                                  // 且不进入「可见文本」——不破坏 label-in-name。
+                                  React.createElement(
+                                    'span',
+                                    { id: 'mops-row-desc-' + m.seq, style: { display: 'none' } },
+                                    roleLabel(t, m.role) +
+                                      (m.shadowed ? ' · ' + t('panel.shadowed') : '') +
+                                      (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : ''),
+                                  ),
                                 ),
                               ),
                             ),

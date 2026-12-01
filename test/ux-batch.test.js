@@ -63,8 +63,22 @@ test('面板：键盘导航走全文（pick），不再有只塞 snippet 的路�
 
 test('面板：写请求带超时（后端挂起不能永久锁死弹窗）', () => {
   assert.match(src, /function fetchWithTimeout\(/, '必须有超时封装')
-  const calls = (src.match(/await fetchWithTimeout\('\/api\/message-ops\//g) || []).length
-  assert.ok(calls >= 4, `四个写请求都要走超时封装，实际 ${calls} 处`)
+  // 0.58.0（并发面）：四个写请求收敛进 `postWithLockRetry`（503 一次退避重试），
+  // 超时封装在出口内部调用 —— 断言改为「出口内部真用 fetchWithTimeout」+「四个写
+  // 入口逐个都经出口」，而不是数 4 处字面 `await fetchWithTimeout('/api/...')`
+  // （收敛后计数必然下降，数数会把「收敛」误判成「漏改」，也可能放过真正的绕过）。
+  const at = src.indexOf('const postWithLockRetry = async (url, payload) =>')
+  assert.ok(at > 0, '必须存在写请求统一出口 postWithLockRetry')
+  const body = src.slice(at, at + 900)
+  assert.match(body, /fetchWithTimeout\(url,/, '统一出口必须用超时封装（挂起不能永久锁死弹窗）')
+  for (const entry of [
+    "postWithLockRetry('/api/message-ops/' + mode",
+    "postWithLockRetry('/api/message-ops/session/delete'",
+    "postWithLockRetry('/api/message-ops/session/restore'",
+    "postWithLockRetry('/api/message-ops/session/purge'",
+  ]) {
+    assert.ok(src.includes(entry), '写请求必须经超时统一出口: ' + entry)
+  }
 })
 
 test('面板：回收站恢复/重新加载时撤防「再点一次删除」', () => {

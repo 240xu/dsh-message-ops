@@ -647,12 +647,16 @@ async function unarchiveByVariant(registry, sessionId) {
 /**
  * Move one session into the trash. Refuses running sessions and mismatched
  * confirmation titles; the caller must pass the title shown in the UI.
+ * @param {object} ctx 插件上下文
+ * @param {string} sessionId 会话 id（两种拼写共用同一把锁）
+ * @param {string} confirmTitle 用户在 UI 里看到的标题（确认用）
+ * @param {{signal?: AbortSignal, timeoutMs?: number}} [opts] 排队超时/断连信号（透传给会话锁）
  */
-export async function deleteSessionToTrash(ctx, sessionId, confirmTitle) {
+export async function deleteSessionToTrash(ctx, sessionId, confirmTitle, opts) {
   if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
   // 0.40.3（srv-audit D7/D8）：与 commit/restore 共用按会话锁 —— 否则并发双 delete
   // 会两次 archive，失败方回滚 unarchive 掉成功方的墓碑并留下 ghost 条目。
-  return withSessionLock(sessionId, () => deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle))
+  return withSessionLock(sessionId, () => deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle), opts)
 }
 
 async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
@@ -1043,7 +1047,14 @@ function restoreTarget(manifest, action = 'restore') {
   return { rel: path.join(...parts), target }
 }
 
-export async function restoreTrash(ctx, trashId) {
+/**
+ * Restore one trash entry.
+ * @param {object} ctx 插件上下文
+ * @param {string} trashId 回收站条目名
+ * @param {{signal?: AbortSignal, timeoutMs?: number}} [opts] 排队超时/断连信号（透传给会话锁）
+ * @returns {Promise<object>} 恢复结果
+ */
+export async function restoreTrash(ctx, trashId, opts) {
   const peek = readManifestEntry(trashId)
   // D10：清单损坏时恢复无从下手，但必须给明确出口（旧实现是 500「corrupt trash manifest」）。
   if (peek.corrupt) throw new OpsError('trash entry is corrupt (unreadable manifest); purge it by id instead of restoring', 409)
@@ -1054,7 +1065,7 @@ export async function restoreTrash(ctx, trashId) {
     const fresh = readManifestEntry(trashId)
     if (fresh.corrupt) throw new OpsError('trash entry is corrupt (unreadable manifest); purge it by id instead of restoring', 409)
     return restoreTrashUnderLock(ctx, trashId, fresh.manifest)
-  })
+  }, opts)
 }
 
 async function restoreTrashUnderLock(ctx, trashId, peek) {
@@ -1171,7 +1182,14 @@ async function restoreTrashUnderLock(ctx, trashId, peek) {
   }
 }
 
-export async function purgeTrash(ctx, trashId) {
+/**
+ * Permanently delete one trash entry.
+ * @param {object} ctx 插件上下文
+ * @param {string} trashId 回收站条目名
+ * @param {{signal?: AbortSignal, timeoutMs?: number}} [opts] 排队超时/断连信号（透传给会话锁）
+ * @returns {Promise<object>} 清理结果
+ */
+export async function purgeTrash(ctx, trashId, opts) {
   assertTrashId(trashId)
   const peek = readManifestEntry(trashId)
   // D10：清单损坏时 sessionId 不可知（也就不可能再有会话锁）；按目录名删除是唯一能让
@@ -1196,7 +1214,7 @@ export async function purgeTrash(ctx, trashId) {
       return { ok: true, trashId, corrupt: true }
     }
     return purgeTrashUnderLock(ctx, trashId, fresh.manifest)
-  })
+  }, opts)
 }
 
 async function purgeTrashUnderLock(ctx, trashId, peek) {

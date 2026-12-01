@@ -238,9 +238,13 @@
           '.mopsTrashChip:focus-visible{outline:2px solid var(--dsw-alias-interactive-border-focus,#2f6feb);outline-offset:2px}',
           '.mopsPanel button{font:inherit;color:inherit;border-radius:0}',
           '.mopsPanelHead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 18px 12px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6e6e6)}',
-          '.mopsPanelKicker{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
+          // 0.58.0：面板内 10–12px 小字原先用 `label-tertiary`（宿主浅色下 #81858c
+          // 对白底 3.7:1，Lighthouse color-contrast 直接判红 8 个节点）。这些是**必须读懂
+          // 的标签**（行号/时间/计数/空态/详情提示），不是纯装饰，统一升到宿主
+          // `label-secondary`（#61666b，5.8:1）。仍然只用宿主语义令牌，不引入硬编码颜色。
+          '.mopsPanelKicker{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--dsw-alias-label-secondary,#61666b)}',
           '.mopsPanelTitle{font-size:15px;font-weight:500;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}',
-          '.mopsPanelSub{font-size:11px;color:var(--dsw-alias-label-tertiary,#8a8a8e);margin-top:2px}',
+          '.mopsPanelSub{font-size:11px;color:var(--dsw-alias-label-secondary,#61666b);margin-top:2px}',
           '.mopsPanelClose{width:30px;height:30px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:transparent;cursor:pointer;font-size:16px;line-height:1;flex:none}',
           '.mopsPanelClose:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(15,17,21,.06))}',
           '.mopsTabs{display:flex;border-bottom:1px solid var(--dsw-alias-border-l2,#e6e6e6)}',
@@ -274,17 +278,17 @@
           // .6 → 4.95:1（浅色，label-primary #0f1115 on #fff）/ 6.29:1（深色，bluish-50 on bluish-875），
           // 仍然明显灰于正常行（18.90:1）。
           '.mopsRow.shadowed{opacity:.6}',
-          '.mopsSeq{font-variant-numeric:tabular-nums;font-size:10px;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
+          '.mopsSeq{font-variant-numeric:tabular-nums;font-size:10px;color:var(--dsw-alias-label-secondary,#61666b)}',
           '.mopsRole{width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--dsw-alias-border-l2,#d8d8d8);font-size:9px;font-weight:500;color:var(--dsw-alias-label-secondary,#6b6b70)}',
           '.mopsSnippet{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}',
-          '.mopsClock{font-size:10px;color:var(--dsw-alias-label-tertiary,#9a9aa0);text-align:right;font-variant-numeric:tabular-nums}',
-          '.mopsEmpty{padding:28px 18px;color:var(--dsw-alias-label-tertiary,#8a8a8e);font-size:12px}',
+          '.mopsClock{font-size:10px;color:var(--dsw-alias-label-secondary,#61666b);text-align:right;font-variant-numeric:tabular-nums}',
+          '.mopsEmpty{padding:28px 18px;color:var(--dsw-alias-label-secondary,#61666b);font-size:12px}',
           '.mopsErrorState{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;color:var(--dsw-alias-state-error-primary,#c63b32)}',
           '.mopsErrorState .mopsAction{flex:none}',
           '.mopsDetail{flex:none;max-height:37%;overflow-y:auto;border-top:1px solid var(--dsw-alias-border-l2,#e6e6e6);padding:12px 18px 10px;background:var(--dsw-alias-bg-layer-2,#f5f5f5)}',
-          '.mopsDetailMeta{display:flex;gap:8px;align-items:center;font-size:10px;color:var(--dsw-alias-label-tertiary,#8a8a8e);margin-bottom:6px}',
+          '.mopsDetailMeta{display:flex;gap:8px;align-items:center;font-size:10px;color:var(--dsw-alias-label-secondary,#61666b);margin-bottom:6px}',
           '.mopsDetailText{margin:0;white-space:pre-wrap;word-break:break-word;max-height:none;overflow:visible;font-family:inherit;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-primary,#0f1115)}',
-          '.mopsDetailHint{padding:10px 0 14px;color:var(--dsw-alias-label-tertiary,#8a8a8e);font-size:12px}',
+          '.mopsDetailHint{padding:10px 0 14px;color:var(--dsw-alias-label-secondary,#61666b);font-size:12px}',
           // 0.57.0：原来写的是 `--dsw-alias-state-warning-primary` —— 宿主没有这个令牌
           // （只有 `state-warn-primary`），于是恒走硬编码 fallback #c99a06（浅色 2.38:1）。
           // 这条是**信息性**说明（尾窗来源 / 仅摘要 / 读取超时），不是警告，改用
@@ -301,7 +305,7 @@
           '.mopsAction.danger{border-color:var(--dsw-alias-state-error-primary,#c63b32);color:var(--dsw-alias-state-error-primary,#c63b32)}',
           '.mopsAction:disabled{opacity:.35;cursor:default}',
           '.mopsPanelFoot{flex:none;display:flex;align-items:center;gap:10px;justify-content:space-between;padding:10px 18px;border-top:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:var(--dsw-alias-bg-layer-1,#fff)}',
-          '.mopsCount{font-size:10px;color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
+          '.mopsCount{font-size:10px;color:var(--dsw-alias-label-secondary,#61666b)}',
           '.mopsDanger{border:1px solid var(--dsw-alias-state-error-primary,#c63b32);background:transparent;color:var(--dsw-alias-state-error-primary,#c63b32);height:28px;padding:0 9px;cursor:pointer;font-size:11px}',
           '.mopsDanger:hover{background:rgba(198,59,50,.06)}',
           '.mopsBanner{padding:7px 18px;font-size:11px;border-bottom:1px solid var(--dsw-alias-border-l1,#efefef)}',
@@ -322,9 +326,9 @@
           '.mopsTrashItem{display:flex;align-items:center;gap:10px;padding:11px 18px;border-bottom:1px solid var(--dsw-alias-border-l1,#f0f0f0)}',
           '.mopsTrashMain{flex:1;min-width:0}',
           '.mopsTrashTitle{font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-          '.mopsTrashMeta{font-size:10px;color:var(--dsw-alias-label-tertiary,#8a8a8e);margin-top:2px}',
+          '.mopsTrashMeta{font-size:10px;color:var(--dsw-alias-label-secondary,#61666b);margin-top:2px}',
           // 0.42.0：异常态条目（moving / corrupt）不提供 Restore，改显一行说明
-          '.mopsTrashNote{flex:none;max-width:150px;font-size:10px;line-height:1.4;text-align:right;color:var(--dsw-alias-label-tertiary,#8a8a8e)}',
+          '.mopsTrashNote{flex:none;max-width:150px;font-size:10px;line-height:1.4;text-align:right;color:var(--dsw-alias-label-secondary,#61666b)}',
           '@media(max-width:760px){.mopsPanelScrim{padding:0}.mopsPanel{width:100%;height:100%;max-width:100%;max-height:100%;border:0}.mopsDetail{max-height:42%}}',
           // 0.56.0（a11y）：只给读屏的常驻播报区/文案。clip 方案保留文本进入可访问树，
           // 不占布局、不改变任何可见尺寸。

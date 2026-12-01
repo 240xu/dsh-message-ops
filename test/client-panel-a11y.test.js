@@ -214,15 +214,24 @@ test('行名称：#seq + 本地化角色 + 摘要；已回滚/副本行在名称
     await h.settle()
 
     const normal = rowNode(h, 2)
-    assert.match(String(normal.props['aria-label']), /^#2 用户 · 消息摘要2/, '名称必须以 #seq + 角色 + 摘要开头')
+    // 0.58.0（Lighthouse label-content-name-mismatch）：可访问名必须与可见文本一致，所以
+    // **不再用 aria-label 覆盖**；语义（本地化角色词 / 已回滚 / 副本原件 seq）走
+    // aria-describedby → 行内 display:none 的说明节点（不进入可见文本，accname 仍可引用）。
+    assert.equal(normal.props['aria-label'], undefined, '行不得用 aria-label 覆盖名称（会与可见文本不符）')
+    const descId = String(normal.props['aria-describedby'] || '')
+    assert.equal(descId, 'mops-row-desc-2', '每行必须有自己的描述节点 id')
+    assert.ok(/· 用户/.test(descId) === false)
+    const descNode = h.findAll(n => n.props && n.props.id === descId)[0]
+    assert.ok(descNode, '描述节点必须渲染出来')
+    assert.match(String(descNode.props.children), /用户/, '描述节点带本地化角色词')
+    assert.equal(String(descNode.props.style.display), 'none', '描述节点必须 display:none（不进可见文本）')
     assert.match(String(normal.props.title), /^#2 user /, 'title（鼠标悬停）保留原始角色词')
-    assert.ok(
-      String(normal.props['aria-label']).startsWith(String(normal.props.title).replace(/^#2 user/, '#2 用户')),
-      'aria-label 必须与 title 同信息量，只把角色词换成本地化词',
-    )
 
     const copy = rowNode(h, 4)
-    assert.match(String(copy.props['aria-label']), /恢复重放出的副本，原件在 seq #2/, '副本行名称必须说明原件 seq')
+    assert.equal(copy.props['aria-label'], undefined, '副本行同样不得用 aria-label')
+    const copyDesc = h.findAll(n => n.props && n.props.id === copy.props['aria-describedby'])[0]
+    assert.ok(copyDesc, '副本行必须有描述节点')
+    assert.match(String(copyDesc.props.children), /恢复重放出的副本，原件在 seq #2/, '副本行描述必须说明原件 seq')
     assert.match(String(copy.props.title), /恢复重放出的副本，原件在 seq #2/, 'title 同口径（鼠标悬停也能看到）')
     const badge = h.findAll(n => n.props && n.props.className === 'mopsReplayBadge')[0]
     assert.ok(badge, '副本行必须有可见徽标')
@@ -239,8 +248,10 @@ test('行名称：#seq + 本地化角色 + 摘要；已回滚/副本行在名称
     const shadowed = rowNode(h, 3)
     assert.ok(shadowed, '打开开关后已回滚行必须出现')
     assert.match(String(shadowed.props.className), /mopsRow shadowed/, '已回滚行有 shadowed 类（对比度规则挂在它上面）')
-    assert.match(String(shadowed.props['aria-label']), /已回滚/, '已回滚行的名称必须说出来，不能只靠变灰')
-    assert.match(String(shadowed.props['aria-label']), /^#3 助手/, '角色词必须是中文字典词（不是英文 assistant）')
+    const shadowedDesc = h.findAll(n => n.props && n.props.id === shadowed.props['aria-describedby'])[0]
+    assert.ok(shadowedDesc, '已回滚行必须有描述节点')
+    assert.match(String(shadowedDesc.props.children), /已回滚/, '已回滚行必须说出来，不能只靠变灰')
+    assert.match(String(shadowedDesc.props.children), /助手/, '角色词必须是中文字典词（不是英文 assistant）')
 
     // option 的 aria-selected 必须是显式布尔（缺省会变成「未定义」）
     for (const row of optionNodes(h)) {

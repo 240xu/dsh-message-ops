@@ -106,6 +106,10 @@
         '将遮蔽 #{start}–#{end} 共 {n} 条消息（可见 {v} 条）。AI 将看不到它们，但原文仍保留在本地会话文件、可恢复。',
       'panel.deleteConfirmTitle': '仅遮蔽 #{seq}？',
       'panel.timeout': '请求超时（结果未知，请刷新确认后再操作）。',
+      // 0.58.0（并发面）：503 不是「会话正在运行」（409，要用户停会话），而是同一个
+      // 会话还有写没完成、排队等到超时。前一个写会自己结束，所以文案只说稍后重试。
+      'panel.lockBusy': '另一个操作仍在进行，请稍后重试',
+      'panel.lockBusyRetrying': '另一个操作仍在进行，正在自动重试一次…',
       'panel.deleteConfirmBody': '将遮蔽这 1 条消息，其他内容不动；日志仍保留，可恢复。',
       'panel.confirmRevert': '确认回滚',
       'panel.confirmDeleteOne': '确认遮蔽',
@@ -259,6 +263,10 @@
         'Shadows {n} messages (#{start}–#{end}, {v} visible). The AI will no longer see them, but the original text stays in the local session file and can be restored.',
       'panel.deleteConfirmTitle': 'Hide only #{seq}?',
       'panel.timeout': 'Request timed out (result unknown — refresh before retrying).',
+      // 0.58.0 (concurrency): 503 means another write on this session is still running
+      // (queue wait timed out) — not the 409 "session is running" state conflict.
+      'panel.lockBusy': 'Another message operation is still running; retry in a moment.',
+      'panel.lockBusyRetrying': 'Another message operation is still running — retrying once…',
       'panel.deleteConfirmBody': 'This shadows this one message; everything else stays. The log stays append-only and can be restored.',
       'panel.confirmRevert': 'Confirm revert',
       'panel.confirmDeleteOne': 'Confirm hide',

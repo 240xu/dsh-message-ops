@@ -187,9 +187,14 @@ test('行标识：replayed 行有「副本」徽标，普通行没有；title / 
 
     // title / aria-label：行本身说明「这是副本 + 原件在 seq 2」
     assert.match(String(copyRow.props.title), new RegExp(zhFrom(2)), '副本行 title 必须带原件 seq 说明')
-    assert.match(String(copyRow.props['aria-label']), new RegExp(zhFrom(2)), '副本行 aria-label 必须带原件 seq 说明')
+    // 0.58.0：语义改走 aria-describedby（aria-label 会与可见文本不符，Lighthouse 判红）
+    const copyDesc = h.findAll(n => n.props && n.props.id === copyRow.props['aria-describedby'])[0]
+    assert.ok(copyDesc, '副本行必须有描述节点')
+    assert.match(String(copyDesc.props.children), new RegExp(zhFrom(2)), '副本行描述必须带原件 seq 说明')
     assert.doesNotMatch(String(normalRow.props.title), /副本|原件/, '普通行 title 不得出现副本说明')
-    assert.doesNotMatch(String(normalRow.props['aria-label']), /副本|原件/, '普通行 aria-label 不得出现副本说明')
+    const normalDesc = h.findAll(n => n.props && n.props.id === normalRow.props['aria-describedby'])[0]
+    assert.ok(normalDesc, '普通行必须有描述节点')
+    assert.doesNotMatch(String(normalDesc.props.children), /副本|原件/, '普通行描述不得出现副本说明')
 
     // 原件是 knowable 的：徽标自身 title 同样带说明（鼠标悬停可得）
     assert.equal(badge.props.title, zhFrom(2), '徽标 title 必须说明原件 seq')

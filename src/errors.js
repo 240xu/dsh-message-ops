@@ -268,3 +268,76 @@ export function ambiguousSessionError(count) {
 export function corruptReplaceSpanError(rawMessage) {
   return new OpsError(corruptSpanCopy(rawMessage), 409)
 }
+
+/**
+ * 会话 id 脱敏（响应体只允许出现片段）。
+ *
+ * 排障需要「哪个会话」，但会话 id 是内部标识，不应整串回给客户端/模型。保留前 8 位
+ * 与后 4 位，中间省略；过短的 id 只留前 2 位。不可解析时回 `(unknown)`。
+ * @param {unknown} sessionId 原始会话 id（两种拼写都接受）
+ * @returns {string} 脱敏后的 id
+ */
+export function maskSessionId(sessionId) {
+  const raw = String(sessionId == null ? '' : sessionId)
+  if (raw === '') return '(unknown)'
+  // `session-` 前缀不算「可称呼的 id」：之前按前 8 位切，整串前缀正好占满 8 位，
+  // 脱敏结果退化成一个没有信息量的 `session-…1234`。
+  const prefix = raw.startsWith('session-') ? 'session-' : ''
+  const body = raw.slice(prefix.length)
+  if (body.length <= 8) return prefix + body.slice(0, 2) + '…'
+  return prefix + body.slice(0, 8) + '…' + body.slice(-4)
+}
+
+/**
+ * 队列等待超时（0.58.0 并发面）：另一个写仍持有同一把锁，等待者**主动退出**。
+ *
+ * 语义要点（与「会话正在运行」的 409 严格区分）：
+ *  - 409 `session is running` 是**状态冲突**，要用户先停会话，重试不会自愈；
+ *  - 这里是**暂时排队**，写本身是合法的、什么都没写，等前一个写完再试就能成功 → 503
+ *    + `Retry-After`。客户端按「稍后重试」处理，不需要任何状态变更。
+ *
+ * 文案必须同时给出：为什么（另一个写仍在进行）、做了什么（本请求已停止等待且未写入
+ * 任何内容）、怎么办（几秒后重试；写本来就长时调大 config.lockWaitTimeoutMs）、
+ * 会话 id（脱敏）。
+ * @param {{sessionId?: unknown, timeoutMs: number, kind?: string}} spec 等待者信息
+ * @returns {OpsError} status=503，带 `code` 与 `retryAfterSeconds`
+ */
+export function lockWaitTimeoutError({ sessionId, timeoutMs, kind }) {
+  const what = kind === 'log' ? 'disk write' : 'write operation'
+  const who =
+    kind === 'log' ? 'on this session log' : sessionId === undefined ? 'on this session' : `on session ${maskSessionId(sessionId)}`
+  const error = new OpsError(
+    `another ${what} is still running ${who}: this request waited ${timeoutMs}ms for it and then stopped waiting — nothing was written; ` +
+      'retry in a few seconds, or raise config.lockWaitTimeoutMs if that write legitimately runs longer',
+    503,
+  )
+  error.code = 'LOCK_WAIT_TIMEOUT'
+  error.retryAfterSeconds = 2
+  return error
+}
+
+/**
+ * 等待者在排队期被请求方放弃（客户端断连）。
+ *
+ * 不产生响应（socket 已断），但必须在内部**可区分**：路由层据此跳过写响应，日志层
+ * 记一次计数。状态码 499 是 nginx 的「客户端已关闭请求」，仅作内部标记。
+ * @returns {OpsError} status=499，`code='LOCK_WAIT_ABORTED'`
+ */
+export function lockAbortedError() {
+  const error = new OpsError(
+    'request abandoned: the client disconnected while this write was queued, so it left the queue and nothing was written',
+    499,
+  )
+  error.code = 'LOCK_WAIT_ABORTED'
+  return error
+}
+
+/**
+ * 503 的 `Retry-After` 响应头（其余错误没有）。
+ * @param {unknown} error 抛出的错误
+ * @returns {Record<string, string>|undefined} 响应头；无则 undefined
+ */
+export function retryAfterHeaders(error) {
+  const seconds = error && error.retryAfterSeconds
+  return Number.isSafeInteger(seconds) && seconds > 0 ? { 'retry-after': String(seconds) } : undefined
+}

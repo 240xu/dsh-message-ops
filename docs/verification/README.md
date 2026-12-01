@@ -51,6 +51,7 @@
 | 2026-12-01 | 0.56.0 | 面板规模基线：虚拟滚动**与行数无关**（12000 行渲染同 200 行），瓶颈是载荷（715B/行）；新增 compact 载荷预算回归锁 | [2026-12-01-0.56.0-panel-scale.md](2026-12-01-0.56.0-panel-scale.md) |
 | 2026-12-01 | 0.56.0 | 面板 a11y 8 缺陷（已回滚行对比度 2.78→4.95:1、成功操作零播报…）、就地编辑 11 缺陷（IME/焦点/草稿竞态）、**0.2.3 真机 7/7 PASS** + 3 个真机问题修复 | [2026-12-01-0.56.0-a11y-inline-host023.md](2026-12-01-0.56.0-a11y-inline-host023.md) |
 | 2026-12-01 | 0.57.0 | 嵌套确认层模态隔离（inert/aria-hidden + aria-modal 降级）、错误面 14 修复（坏日志 500→409、MAX_SPAN 404→409、ENOSPC 500→507、工具面与 HTTP 同投影…）、**14 项性能/内存闸进 CI**、配色按「不覆盖宿主主题」收敛 | [2026-12-01-0.57.0-error-paths-perf-gates.md](2026-12-01-0.57.0-error-paths-perf-gates.md) |
+| 2026-12-01 | 0.58.0 | `?since=` 增量 `/messages`（重复打开 437B vs 全量 6.25MB）、写锁超时/取消（503+Retry-After）、**Chrome MCP 真机验收** + 两项 a11y 修复（对比度 3.7→5.8、label-in-name 改 describedby）、Chrome console 0 warn | [2026-12-01-0.58.0-messages-since.md](2026-12-01-0.58.0-messages-since.md) · [2026-12-01-0.58.0-session-lock-timeout.md](2026-12-01-0.58.0-session-lock-timeout.md) · [2026-12-01-0.58.0-chrome-acceptance-a11y.md](2026-12-01-0.58.0-chrome-acceptance-a11y.md) |
 
 ## 审计项状态（服务端审计 E1–E20 + 性能）
 

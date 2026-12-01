@@ -292,11 +292,21 @@ export function mountClient(source, opts = {}) {
       return out
     },
     textOf(node) {
-      let text = ''
-      walk(node, n => {
-        if (n.tagName === '#text' || n.type === '#text') text += n.text || ''
-      })
-      return text
+      // 只收集**可见**文本：`display:none` / `hidden` 子树里的文字不算
+      //（0.58.0 起每行有一个 display:none 的 aria-describedby 说明节点：
+      //  读屏可以引用它，但它不是可见文本）。
+      const collect = (n, hidden) => {
+        if (!n) return ''
+        if (Array.isArray(n)) return n.map(c => collect(c, hidden)).join('')
+        if (typeof n !== 'object') return ''
+        const style = n.props && n.props.style
+        const isHidden = hidden || (!!style && style.display === 'none') || (n.props && n.props.hidden === true)
+        if (n.tagName === '#text' || n.type === '#text') return isHidden ? '' : String(n.text || '')
+        let out = ''
+        if (n.children) for (const child of n.children) out += collect(child, isHidden)
+        return out
+      }
+      return collect(node, false)
     },
     text() {
       return h.textOf(runtime.tree)

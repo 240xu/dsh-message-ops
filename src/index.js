@@ -61,7 +61,17 @@ import {
 } from './ops-core.js'
 import { captureServices, serviceOf, resetCapturedServicesForTests } from './host-services.js'
 import { applyDerivedBatch, derivedTextsOf, NotIncrementalError } from './derived-incremental.js'
-import { withSessionLock, withWriteLock } from './write-lock.js'
+// 0.58.0（since 增量）：`GET /messages?since=` 的纯逻辑（参数解析 / 前缀摘要 /
+// 进程内游标水位表）在独立模块里，读盘与派生仍留在本文件（共用同一个派生缓存）。
+import { CursorStore, digestPrefixes, parseSinceParam } from './incremental.js'
+import {
+  withSessionLock,
+  withWriteLock,
+  setLockWaitTimeoutMs,
+  lockObservability,
+  resetLockObservability,
+  DEFAULT_LOCK_WAIT_TIMEOUT_MS,
+} from './write-lock.js'
 import { deleteSessionToTrash, listTrash, restoreTrash, purgeTrash, resolveSessionTitle } from './session-trash.js'
 // 0.57.0（error-surface）：错误映射与文案单点在 errors.js —— 这里不再自己写一套，
 // 否则同一个原因在回收站/写路径/工具面上会长出不同的状态码与措辞。
@@ -71,6 +81,7 @@ import {
   writeFailureError,
   storageError,
   ambiguousSessionError,
+  retryAfterHeaders,
 } from './errors.js'
 
 export const name = 'dsh-message-ops'
@@ -140,13 +151,14 @@ async function readSessionLog(logPath, action = 'read the session log') {
   }
 }
 
-function sendJson(res, status, body) {
+function sendJson(res, status, body, extraHeaders) {
   const payload = JSON.stringify(body)
   // 会话内容属敏感数据：禁止中间层/浏览器缓存，并阻止内容嗅探。
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
+    ...(extraHeaders || {}),
   })
   res.end(payload)
 }
@@ -329,6 +341,50 @@ async function readFencedBody(req, res) {
     sendJson(res, err instanceof OpsError ? err.status : 400, { ok: false, error: String(err && err.message ? err.message : err) })
     return undefined
   }
+}
+
+/**
+ * 把「请求方断开」转换成语义化的 AbortSignal（0.58.0 并发面）。
+ *
+ * 不能用 `req.on('close')`：Node 24 实测正常请求体读完就触发（服务端响应还没写，
+ * +7ms），拿它做取消会把每个正常写请求都误取消。可靠信号是 `res.on('close')` 且
+ * `!res.writableEnded`（真实断连实测 +107ms 触发，正常请求不触发），外加旧 Node 的
+ * `req.on('aborted')` 兜底。`release()` 必须在请求处理结束时调用，避免监听器泄漏。
+ * @param {object} req HTTP 请求
+ * @param {object} res HTTP 响应
+ * @returns {{signal: AbortSignal|undefined, release: () => void}} 断连信号与清理函数
+ */
+function disconnectSignalOf(req, res) {
+  if (typeof AbortController !== 'function') return { signal: undefined, release: () => {} }
+  const controller = new AbortController()
+  const abort = () => {
+    if (!controller.signal.aborted) controller.abort()
+  }
+  const onResClose = () => {
+    // 响应正常写完时 socket 也会 close；只有「响应没写完」才是请求方断开。
+    if (!res || res.writableEnded !== true) abort()
+  }
+  const onAborted = () => abort()
+  if (res && typeof res.on === 'function') res.on('close', onResClose)
+  if (req && typeof req.on === 'function') req.on('aborted', onAborted)
+  const release = () => {
+    if (res && typeof res.removeListener === 'function') res.removeListener('close', onResClose)
+    if (req && typeof req.removeListener === 'function') req.removeListener('aborted', onAborted)
+  }
+  return { signal: controller.signal, release }
+}
+
+/**
+ * 写路径统一失败出口：503 带 `Retry-After`；客户端已断开（499）则不写响应。
+ * @param {object} res HTTP 响应
+ * @param {unknown} err 抛出的错误
+ * @returns {void}
+ */
+function sendFailure(res, err) {
+  const pub = publicErrorOf(err, errorStatusOf(err))
+  if (err && err.code === 'LOCK_WAIT_ABORTED') return
+  if (res && (res.writableEnded === true || res.destroyed === true)) return
+  sendJson(res, pub.status, { ok: false, error: pub.error }, retryAfterHeaders(err))
 }
 
 /**
@@ -955,6 +1011,14 @@ function withResolveDiag(err, diag) {
 const DERIVED_CACHE_MAX = 48
 const DERIVED_CACHE_MAX_BYTES = 96 * 1024 * 1024
 const derivedCache = new Map() // logPath -> { mtimeMs, size, promise }
+/**
+ * 0.58.0（since 增量）：进程内游标水位表。
+ *
+ * 只存 `logPath → 最近 4 个 {since, 32 位前缀摘要}`，语义与取舍见 src/incremental.js
+ * 的模块注释（核心：光有 seq 水位无法发现「回滚隐藏了旧行」，必须校验前缀摘要）。
+ * 进程重启 / 条目被淘汰 → 带 since 的请求退回全量（安全方向，绝不输出错的前缀）。
+ */
+const cursorStore = new CursorStore()
 /** derived 对象 → 估算驻留字节（与 derived 同生共死，不进 derived 字段）。 */
 const derivedBytes = new WeakMap()
 /**
@@ -1189,6 +1253,14 @@ function tailCacheStats() {
  *    对象；条目被 LRU 淘汰/失效后 derived 与索引一起可回收，没有额外驻留。
  */
 const derivedTexts = new WeakMap() // derived -> Map<seq, string>
+/**
+ * derived 对象 → 日志内**最大事件 seq**（0.58.0 since 增量协议的 cursor 水位）。
+ *
+ * 与 derivedTexts 同一套理由：不能做成 derived 的字段（`Object.keys(derived)` 是
+ * test/derived-cache.test.js 的契约），也不该出现在任何 HTTP 响应里（它是内部水位，
+ * 响应只暴露 `cursor` 这一个投影）。WeakMap 保证与 derived 同生共死。
+ */
+const derivedMaxSeq = new WeakMap() // derived -> number
 
 /**
  * 真实计算：读日志 → 消息列表 → 遮蔽集 → marker 恢复进度 → turn 边界。
@@ -1411,6 +1483,15 @@ function deriveFromEvents(header, events) {
   }
   const derived = { header, messages, shadowed, turnEndSeq, sessionTitle }
   derivedTexts.set(derived, messageTexts)
+  // 0.58.0（since 增量）：日志内最大事件 seq。**单独一趟**而不是塞进上面任一遍：
+  // 那几遍都是「按类型/按行」的过滤循环，把水位折进去会让「漏一种事件类型」
+  // 这种错误变成静默的（cursor 停在旧的 seq 上，客户端反复取同一段）。
+  // 12k 事件实测 <0.2ms，相对同一请求的 JSON.stringify / 网络成本可忽略。
+  let maxSeq = -1
+  for (const event of events) {
+    if (event && Number.isSafeInteger(event.seq) && event.seq > maxSeq) maxSeq = event.seq
+  }
+  derivedMaxSeq.set(derived, maxSeq)
   return derived
 }
 
@@ -1780,6 +1861,40 @@ async function opsList(targetCtx, sessionId, opts = {}) {
     if (m.marker === true) markerCount++
   }
 
+  // ── 0.58.0（since 增量）：水位、前缀摘要与「能不能只发新增行」 ────────────────
+  //
+  // cursor = 本次派生看到的最大事件 seq（**含**非消息事件）。用「最后一条消息的
+  // seq」当水位会让「只追加了 turn/end」的会话每次重新请求同一段；用日志水位则
+  // 天然单调推进。协议与失效判据见 src/incremental.js 模块注释。
+  //
+  // 尾窗降级（disk-tail）**不发行游标**：窗口内的遮蔽集不完整，把增量叠到
+  // 客户端既有的（完整窗口）列表上会把「窗口外不可见」当成事实。
+  // `derived.partial`（>500 帧）只是「派生省了内存」，内容是完整的 —— 游标照发。
+  const since = Number.isSafeInteger(opts && opts.since) ? opts.since : null
+  const maxSeq = derivedMaxSeq.get(derived)
+  let cursor = !tail && Number.isSafeInteger(maxSeq) ? maxSeq : null
+  let incremental = false
+  let digests = null
+  if (cursor !== null) {
+    // 单趟算两个水位：客户端给的 since 与新 cursor（同一份行集，不扫两遍）。
+    digests =
+      since !== null && since <= cursor ? digestPrefixes(messages, header, [since, cursor]) : digestPrefixes(messages, header, [cursor])
+    // 行序不可信（宿主重写日志把事件打乱）→ 摘要无意义，不发行游标。
+    if (digests === null) cursor = null
+  }
+  if (cursor !== null) {
+    if (since !== null && since <= cursor) {
+      const prefix = digests.get(since)
+      // 前缀摘要必须与「上次发这个 cursor 时」逐位一致，才说明客户端手里那份前缀
+      // 没被 revert/delete/restore/compact 改过。查不到（进程重启、LRU 淘汰、
+      // 别的会话的游标）一律按不可验证处理 → 全量。
+      incremental = typeof prefix === 'string' && cursorStore.verify(logPath, since, prefix)
+    }
+    const next = digests.get(cursor)
+    // 全量与增量都要登记新水位：客户端下一次会拿新 cursor 来请求。
+    if (typeof next === 'string') cursorStore.remember(logPath, cursor, next)
+  }
+
   const visibleMessages = compact
     ? messages.map(m => ({
         seq: m.seq,
@@ -1840,7 +1955,12 @@ async function opsList(targetCtx, sessionId, opts = {}) {
     shadowedCount,
     markerCount,
     turnEndSeq,
-    messages: visibleMessages,
+    // 0.58.0（since 增量）：`full:true` 表示 messages 是**全量**（客户端整表替换）；
+    // 缺省表示「增量包」——只含 seq > since 的行。`cursor` 恒存在：数字 = 可作下次
+    // since 的日志水位；null = 本次派生不可增量续传（尾窗降级），客户端应丢弃旧游标。
+    messages: incremental ? visibleMessages.filter(m => m.seq > since) : visibleMessages,
+    ...(incremental ? {} : { full: true }),
+    cursor,
     // 0.40.4（srv-audit D22）：大日志读取规模（>500 帧 partial=true），供客户端提示。
     // `frames` 只在磁盘派生时可算（live 派生不读盘）；`derivedFrom` 显式说明来源。
     derivedFrom,
@@ -2213,6 +2333,14 @@ function adoptIncrementalCache(logPath, preEvents, batch, statBefore) {
     })
     const registered = derivedTextsOf(next)
     if (registered && !derivedTexts.has(next)) derivedTexts.set(next, registered)
+    // 0.58.0（since 增量）：增量接管出来的派生必须带同一口径的 cursor 水位，
+    // 否则「写后第一次 GET」的响应会没有 cursor —— 客户端只能退回全量。
+    const prevMaxSeq = derivedMaxSeq.get(prev)
+    let nextMaxSeq = Number.isSafeInteger(prevMaxSeq) ? prevMaxSeq : -1
+    for (const event of Array.isArray(batch) ? batch : []) {
+      if (event && Number.isSafeInteger(event.seq) && event.seq > nextMaxSeq) nextMaxSeq = event.seq
+    }
+    derivedMaxSeq.set(next, nextMaxSeq)
     statFile(logPath)
       .then(st => {
         // 0.49.0：增量结果也要登记字节估算并重新裁缓存 —— 写后条目与全量重建的
@@ -2295,6 +2423,12 @@ export const _internals = {
   setMaxLogBytes: n => {
     __maxLogBytes = n
   },
+  // 0.58.0（并发面）：锁排队上限与观测口（测试/诊断用，非公开 API）。
+  // 观测口只给计数与毫秒，不含会话 id / 路径 / 会话内容。
+  DEFAULT_LOCK_WAIT_TIMEOUT_MS,
+  setLockWaitTimeoutMs,
+  lockObservability,
+  resetLockObservability,
   strictIntParam,
   deriveFromEvents,
   validateConfig,
@@ -2344,6 +2478,10 @@ export const _internals = {
   loadDerived,
   derivedTexts,
   derivedCache,
+  // 0.58.0（since 增量）：游标水位表 + 参数解析 + 摘要（测试/诊断用，非公开 API）。
+  cursorStore,
+  digestPrefixes,
+  parseSinceParam,
   // 0.49.0：缓存字节预算的观测口（测试与 bench/memory.mjs 用来验证「按规模淘汰」）。
   derivedBytesOf: derived => derivedBytes.get(derived),
   derivedCorpusBytesOf: derived => derivedCorpusBytes.get(derived),
@@ -2361,12 +2499,13 @@ export const _internals = {
   searchCorpusOf,
 }
 
-async function opsCommit(targetCtx, mode, sessionId, seq) {
+async function opsCommit(targetCtx, mode, sessionId, seq, opts) {
   if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
   if (!Number.isSafeInteger(seq) || seq < 0) throw new OpsError('invalid seq', 400)
   // 0.40.3（srv-audit D7/D8）：与回收站移动/purge 共用的按会话锁 —— 否则 delete 与
   // revert 并发时宿主持有 fd，日志写入丢失；两次 delete 会互相回滚 archive 墓碑。
-  return withSessionLock(sessionId, () => commitUnderLock(targetCtx, mode, sessionId, seq))
+  // 0.58.0：参数校验在入队**之前** —— 非法 sessionId 必须立刻 400，不能先排队。
+  return withSessionLock(sessionId, () => commitUnderLock(targetCtx, mode, sessionId, seq), opts)
 }
 
 async function commitUnderLock(targetCtx, mode, sessionId, seq) {
@@ -2511,11 +2650,12 @@ async function commitUnderLock(targetCtx, mode, sessionId, seq) {
 
 // 0.8.0：upToSeq 可选 —— 给定则按轮步进恢复（只重放到该 seq，后续仍遮蔽）。
 // 0.8.1：opts.discard —— 不重放内容，仅停用标记（清贴条）。
-async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
+async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard, opts) {
   if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
   if (!Number.isSafeInteger(restoreSeq) || restoreSeq < 0) throw new OpsError('invalid seq', 400)
   if (upToSeq !== undefined && (!Number.isSafeInteger(upToSeq) || upToSeq < 0)) throw new OpsError('invalid upToSeq', 400)
-  return withSessionLock(sessionId, () => restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, discard))
+  // 0.58.0：同 opsCommit —— 参数校验先于排队。
+  return withSessionLock(sessionId, () => restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, discard), opts)
 }
 
 async function restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
@@ -2956,13 +3096,15 @@ function registerToolTolerantly(ctx, loadDefineTool) {
  * 让经 `--trusted-host` 暴露的站点仍可用 —— 与宿主判定同条件（同源 + BrowserAuth cookie）。
  *
  * @param {unknown} config cordis 传入的插件配置
- * @returns {{trustedHosts: string[]}} 规范化后的配置
+ * @returns {{trustedHosts: string[], maxLogBytes: number, lockWaitTimeoutMs: number}} 规范化后的配置
  * @throws {Error} 配置形状非法时 fail loud（不静默忽略）
  */
 export function validateConfig(config) {
-  if (config === undefined || config === null) return { trustedHosts: [], maxLogBytes: DEFAULT_MAX_LOG_BYTES }
+  if (config === undefined || config === null) {
+    return { trustedHosts: [], maxLogBytes: DEFAULT_MAX_LOG_BYTES, lockWaitTimeoutMs: DEFAULT_LOCK_WAIT_TIMEOUT_MS }
+  }
   if (typeof config !== 'object' || Array.isArray(config)) throw new Error('dsh-message-ops: config must be an object')
-  const unknown = Object.keys(config).filter(key => key !== 'trustedHosts' && key !== 'maxLogBytes')
+  const unknown = Object.keys(config).filter(key => key !== 'trustedHosts' && key !== 'maxLogBytes' && key !== 'lockWaitTimeoutMs')
   if (unknown.length > 0) throw new Error(`dsh-message-ops: unknown config key "${unknown[0]}"`)
   let maxLogBytes = DEFAULT_MAX_LOG_BYTES
   if (config.maxLogBytes !== undefined) {
@@ -2972,8 +3114,18 @@ export function validateConfig(config) {
     }
     maxLogBytes = v
   }
+  // 0.58.0（并发面）：同会话写排队上限。0 = 不限（旧行为，留给「写确实可能很慢」的
+  // 部署）；上限 5 分钟，避免把「无限等待」伪装成一个很大的默认值。
+  let lockWaitTimeoutMs = DEFAULT_LOCK_WAIT_TIMEOUT_MS
+  if (config.lockWaitTimeoutMs !== undefined) {
+    const v = config.lockWaitTimeoutMs
+    if (!Number.isSafeInteger(v) || v < 0 || v > 300000) {
+      throw new Error('dsh-message-ops: lockWaitTimeoutMs must be an integer between 0 (no limit) and 300000 (5 minutes)')
+    }
+    lockWaitTimeoutMs = v
+  }
   const raw = config.trustedHosts
-  if (raw === undefined) return { trustedHosts: [], maxLogBytes }
+  if (raw === undefined) return { trustedHosts: [], maxLogBytes, lockWaitTimeoutMs }
   if (!Array.isArray(raw)) throw new Error('dsh-message-ops: trustedHosts must be an array of host names')
   const hosts = []
   for (const item of raw) {
@@ -2981,7 +3133,7 @@ export function validateConfig(config) {
     if (/^[^:/]*:/.test(item) || item.includes('/')) throw new Error(`dsh-message-ops: trustedHosts entry "${item}" must be a bare host name (no port, no scheme)`)
     hosts.push(item.trim().toLowerCase())
   }
-  return { trustedHosts: hosts, maxLogBytes }
+  return { trustedHosts: hosts, maxLogBytes, lockWaitTimeoutMs }
 }
 
 
@@ -2993,6 +3145,7 @@ export function apply(ctx, config) {
   const __cfg = validateConfig(config)
   __trustedHosts = __cfg.trustedHosts
   __maxLogBytes = __cfg.maxLogBytes
+  setLockWaitTimeoutMs(__cfg.lockWaitTimeoutMs)
   // 诊断（0.5.4 调试）：会话状态服务解析情况
   try {
     const names = ['sessions', 'agents', 'sessionController', 'sessionList', 'session-manager']
@@ -3034,6 +3187,19 @@ export function apply(ctx, config) {
             if (!(await fence(targetCtx, req, res))) return
             try {
               const url = new URL(req.url, 'http://localhost')
+              // 0.58.0（since 增量）：`since` 是客户端上次看到的**日志 seq 水位**。
+              // 参数缺省 = 全量（旧客户端、dock、工具面行为完全不变）；参数存在但
+              // 不是「非负安全整数」→ 400 `invalid since`（负数 / 小数 / 十六进制 /
+              // 空串 / 超出 2^53-1 都算非法）。会话不存在仍是 pickSessionDir 的 404。
+              let cursorParam
+              try {
+                cursorParam = parseSinceParam(url.searchParams.get('since'))
+              } catch (parseError) {
+                if (parseError && parseError.code === 'INVALID_SINCE') {
+                  return sendJson(res, 400, { ok: false, error: 'invalid since' })
+                }
+                throw parseError
+              }
               return sendJson(
                 res,
                 200,
@@ -3045,6 +3211,7 @@ export function apply(ctx, config) {
                   // 0.52.0：GET /messages 是唯一允许在超大会话上降级为只读尾窗的
                   // 接口（磁盘路径 413 的替代）；其他读接口与写接口保持 413。
                   tailWindow: true,
+                  ...(cursorParam.present ? { since: cursorParam.since } : {}),
                 }),
               )
             } catch (err) {
@@ -3136,11 +3303,14 @@ export function apply(ctx, config) {
       const body = await readFencedBody(req, res)
       if (body === undefined) return
       if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(res, 400, { ok: false, error: INVALID_BODY_COPY })
+      // 0.58.0（并发面）：请求方断开 → 排队中的等待者立刻退出（已开始写不放弃）。
+      const disconnect = disconnectSignalOf(req, res)
       try {
-        return sendJson(res, 200, await opsCommit(targetCtx, mode, body.sessionId, body.seq))
+        return sendJson(res, 200, await opsCommit(targetCtx, mode, body.sessionId, body.seq, { signal: disconnect.signal }))
       } catch (err) {
-        const pub = publicErrorOf(err, errorStatusOf(err))
-              return sendJson(res, pub.status, { ok: false, error: pub.error })
+        return sendFailure(res, err)
+      } finally {
+        disconnect.release()
       }
     }
 
@@ -3196,20 +3366,26 @@ export function apply(ctx, config) {
                   error: 'invalid upToSeq (discard stops the whole marker; upToSeq cannot be combined with discard)',
                 })
               }
-              return sendJson(
-                res,
-                200,
-                await opsRestore(
-                  targetCtx,
-                  body.sessionId,
-                  body.seq,
-                  body.upToSeq === undefined || body.upToSeq === null ? undefined : body.upToSeq,
-                  body.discard === true,
-                ),
-              )
+              // 0.58.0（并发面）：同 revert/delete —— 断连即退出排队。
+              const disconnect = disconnectSignalOf(req, res)
+              try {
+                return sendJson(
+                  res,
+                  200,
+                  await opsRestore(
+                    targetCtx,
+                    body.sessionId,
+                    body.seq,
+                    body.upToSeq === undefined || body.upToSeq === null ? undefined : body.upToSeq,
+                    body.discard === true,
+                    { signal: disconnect.signal },
+                  ),
+                )
+              } finally {
+                disconnect.release()
+              }
             } catch (err) {
-              const pub = publicErrorOf(err, errorStatusOf(err))
-              return sendJson(res, pub.status, { ok: false, error: pub.error })
+              return sendFailure(res, err)
             }
           },
         }),
@@ -3250,19 +3426,23 @@ export function apply(ctx, config) {
               const body = await readFencedBody(req, res)
               if (body === undefined) return
               if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(res, 400, { ok: false, error: INVALID_BODY_COPY })
+              // 0.58.0（并发面）：session delete/restore/purge 与消息级写共用会话锁，
+              // 断连同样必须让等待者退出（否则一次误关标签页会占住队列位 10s）。
+              const disconnect = disconnectSignalOf(req, res)
               try {
-                return sendJson(res, 200, await action(targetCtx, body))
+                return sendJson(res, 200, await action(targetCtx, body, { signal: disconnect.signal }))
               } catch (err) {
-                const pub = publicErrorOf(err, errorStatusOf(err))
-              return sendJson(res, pub.status, { ok: false, error: pub.error })
+                return sendFailure(res, err)
+              } finally {
+                disconnect.release()
               }
             },
           }),
         'dsh-message-ops: ' + path,
       )
 
-    sessionAction('/api/message-ops/session/delete', async (c, b) => {
-      const out = await deleteSessionToTrash(c, b.sessionId, b.confirmTitle)
+    sessionAction('/api/message-ops/session/delete', async (c, b, opts) => {
+      const out = await deleteSessionToTrash(c, b.sessionId, b.confirmTitle, opts)
       // 顺带清理过期回收站条目（GET 已改为只读）。
       try {
         await listTrash(c, { purgeExpired: true })
@@ -3271,8 +3451,8 @@ export function apply(ctx, config) {
       }
       return out
     })
-    sessionAction('/api/message-ops/session/restore', (c, b) => restoreTrash(c, b.trashId))
-    sessionAction('/api/message-ops/session/purge', (c, b) => purgeTrash(c, b.trashId))
+    sessionAction('/api/message-ops/session/restore', (c, b, opts) => restoreTrash(c, b.trashId, opts))
+    sessionAction('/api/message-ops/session/purge', (c, b, opts) => purgeTrash(c, b.trashId, opts))
   }
 
   // 0.35.6：**不得**在 `workspace/session-unarchiving` 上注册 listener。

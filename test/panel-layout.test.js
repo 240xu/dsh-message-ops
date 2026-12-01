@@ -76,7 +76,8 @@ test('背景隔离三件套齐全：inert + aria-hidden + 焦点回归', () => {
   const src = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
   // 锚到"背景隔离"那个 effect 的起点（含 inert/aria/焦点回归的那段）
   const at = src.indexOf("if (!open) return undefined")
-  const seg = src.slice(at, at + 5200)
+  // 0.58.0 起这段多了「同步聚焦 + 延迟补焦」两段；窗口按内容增长放宽（仍锚定同一 effect）。
+  const seg = src.slice(at, at + 7000)
   assert.match(seg, /setAttribute\('inert', ''\)/, '背景节点必须 inert（不可聚焦/点击）')
   assert.match(seg, /setAttribute\('aria-hidden', 'true'\)/, '背景需对读屏隐藏')
   assert.match(seg, /trigger\.focus\(\)/, '关闭后焦点应回到触发元素')

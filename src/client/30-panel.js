@@ -287,9 +287,13 @@
             setLoadError(null)
           }
           try {
-            const data = await fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(requestSid) + '&view=compact')
+            // 0.58.0（since 增量）：同一会话重复打开只拉新增行。`loadPanelMessages`
+            // 负责「带 since / 增量合并 / 失败或 full:true 降级为一次全量」，
+            // 这里拿到的 `rows` 永远是**完整**行表（面板的统计/虚拟滚动/影响面都
+            // 按全表算），`data` 仍是服务端响应（running/partial/session 从这里读）。
+            const { data, rows } = await loadPanelMessages(requestSid)
             if (requestId !== loadSeqRef.current) return
-            setMessages(Array.isArray(data.messages) ? data.messages : [])
+            setMessages(rows)
             // 0.55.0（漂移修复）：服务端 `partial` 有两种语义 ——
             //   ① `partialReason:'log-too-large'`：只读尾窗（写会被 413 拒绝）→ 必须禁用写；
             //   ② 裸 `partial:true`（>500 帧时 `derived.partial`，列表完整、写照常允许）
@@ -301,7 +305,7 @@
               readOnly
                 ? {
                     reason: data.partialReason,
-                    rows: Array.isArray(data.messages) ? data.messages.length : 0,
+                    rows: rows.length,
                     windowBytes: Number.isSafeInteger(data.partialWindowBytes) ? data.partialWindowBytes : null,
                   }
                 : null,
@@ -483,9 +487,21 @@
       useEffect(() => {
         if (!open) return undefined
         if (!triggerRef.current) triggerRef.current = document.activeElement
-        const timer = setTimeout(() => {
+        // 0.58.0（Chrome 真机验收）：先**同步**把焦点移进面板，再给背景设
+        // `aria-hidden`。旧实现把聚焦放在 `setTimeout(0)` 里、隐藏却同步做，
+        // 于是 focus 还留在触发按钮（属于被隐藏的祖先）上，Chrome 会拒绝该
+        // `aria-hidden` 并打 warn（实测 2 条：centerCol 与 .mopsTrashChip 的祖先）。
+        // 先移焦点后隐藏，语义与视觉都不变，且隐藏一定生效。
+        try {
           if (searchRef.current) searchRef.current.focus()
           else if (panelRef.current) panelRef.current.focus()
+        } catch (e) {
+          console.warn('[message-ops] panel initial focus failed:', e)
+        }
+        // 仍保留一次延迟聚焦：搜索框可能在本帧之后才挂载（首帧渲染/懒挂载）。
+        const timer = setTimeout(() => {
+          if (searchRef.current && document.activeElement !== searchRef.current) searchRef.current.focus()
+          else if (panelRef.current && !panelRef.current.contains(document.activeElement)) panelRef.current.focus()
         }, 0)
         const scrim = scrimRef.current
         const hidden = []
@@ -778,6 +794,34 @@
         [busy, sid],
       )
 
+      /**
+       * 0.58.0（并发面）：写操作撞上「同一会话还有写没完成」的 503（服务端排队超时）。
+       *
+       * 这不是 409「会话正在运行」那种状态冲突 —— 前一个写会自己结束，所以**退避
+       * 600ms 重试一次**就够。不无限重试的理由：503 已带 `Retry-After`，连续重试只会
+       * 让持锁写更慢；两次都忙时必须把「另一个操作仍在进行，请稍后重试」明确报给
+       * 用户，而不是在后台无限转圈让界面看起来像卡死。
+       * @param {string} url 请求地址
+       * @param {object} payload JSON 请求体
+       * @returns {Promise<object>} readOpsJson 结果；连续两次 503 时抛本地化文案
+       */
+      const postWithLockRetry = async (url, payload) => {
+        const attempt = () =>
+          fetchWithTimeout(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          }).then(readOpsJson)
+        let r = await attempt()
+        if (!r.ok && r.status === 503) {
+          notifyDone(t('panel.lockBusyRetrying'), 'warn')
+          await new Promise(resolve => setTimeout(resolve, 600))
+          r = await attempt()
+        }
+        if (!r.ok && r.status === 503) throw opsError(503, { error: t('panel.lockBusy') })
+        return r
+      }
+
       const runAction = useCallback(
         async (mode, confirmed) => {
           if (!target || !picked || busy) return
@@ -813,12 +857,7 @@
               notifyDone(t('panel.branchDone', { id: String(created || '') }))
               return
             }
-            const res = await fetchWithTimeout('/api/message-ops/' + mode, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ sessionId: target.sessionId, seq: picked.seq }),
-            })
-            const r = await readOpsJson(res)
+            const r = await postWithLockRetry('/api/message-ops/' + mode, { sessionId: target.sessionId, seq: picked.seq })
             if (sessionRef.current !== actionSid) return
             // 非 branch 动作不得复用上一轮 branch 留下的「打开新会话」按钮。
             setChildId(null)
@@ -878,12 +917,7 @@
         setDeleteError(null)
         setDone('')
         try {
-          const res = await fetchWithTimeout('/api/message-ops/session/delete', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ sessionId: target.sessionId, confirmTitle: confirmTitle }),
-          })
-          const r = await readOpsJson(res)
+          const r = await postWithLockRetry('/api/message-ops/session/delete', { sessionId: target.sessionId, confirmTitle: confirmTitle })
           if (sessionRef.current !== actionSid) return
           if (!r.ok) {
             if (r.status === 409) {
@@ -922,12 +956,7 @@
           setError(null)
           setDone('')
           try {
-            const res = await fetchWithTimeout('/api/message-ops/session/restore', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ trashId }),
-            })
-            const r = await readOpsJson(res)
+            const r = await postWithLockRetry('/api/message-ops/session/restore', { trashId })
             if (!r.ok) throw opsError(r.status, r.data)
             setTrash(prev => prev.filter(x => x.trashId !== trashId))
             // 0.47.3：面板内已有绿色横幅，不要再弹同文案 toast（真机复核 finding #1）。
@@ -961,12 +990,7 @@
           setError(null)
           setDone('')
           try {
-            const res = await fetchWithTimeout('/api/message-ops/session/purge', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ trashId }),
-            })
-            const r = await readOpsJson(res)
+            const r = await postWithLockRetry('/api/message-ops/session/purge', { trashId })
             if (!r.ok) throw opsError(r.status, r.data)
             setTrash(prev => prev.filter(x => x.trashId !== trashId))
             setPurgeId(null)
@@ -1385,16 +1409,21 @@
                                       ' · ' +
                                       (m.snippet || '') +
                                       (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : ''),
-                                    'aria-label':
+                                    // 0.58.0（Lighthouse label-content-name-mismatch）：**不要**用
+                                    // aria-label 覆盖可访问名 —— 名称必须与可见文本一致（行号 + 角色
+                                    // 字形 + 副本徽标 + 片段 + 时间），否则自动审计判红、读屏念的
+                                    // 和眼前看到的也对不上。语义补充（本地化角色词 / 已回滚 /
+                                    // 副本原件 seq）走 aria-describedby，指向行内 display:none 的
+                                    // 说明节点：accname 允许引用隐藏节点，而它不会进入可见文本。
+                                    'aria-describedby': 'mops-row-desc-' + m.seq,
+                                    title:
                                       '#' +
                                       m.seq +
                                       ' ' +
-                                      roleLabel(t, m.role) +
-                                      (m.shadowed ? ' ' + t('panel.shadowed') : '') +
+                                      (m.role || '') +
                                       ' · ' +
                                       (m.snippet || '') +
-                                      (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : '') +
-                                      (m.time ? ' · ' + fmtClock(m.time) : ''),
+                                      (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : ''),
                                   },
                                   React.createElement('span', { className: 'mopsSeq' }, '#' + m.seq),
                                   React.createElement('span', { className: 'mopsRole' }, roleCode(m.role)),
@@ -1418,6 +1447,15 @@
                                     m.snippet || '—',
                                   ),
                                   React.createElement('span', { className: 'mopsClock' }, fmtClock(m.time)),
+                                  // 可访问描述：display:none 仍可被 aria-describedby 引用，
+                                  // 且不进入「可见文本」——不破坏 label-in-name。
+                                  React.createElement(
+                                    'span',
+                                    { id: 'mops-row-desc-' + m.seq, style: { display: 'none' } },
+                                    roleLabel(t, m.role) +
+                                      (m.shadowed ? ' · ' + t('panel.shadowed') : '') +
+                                      (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : ''),
+                                  ),
                                 ),
                               ),
                             ),

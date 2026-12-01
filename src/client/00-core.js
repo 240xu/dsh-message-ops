@@ -366,6 +366,11 @@
       noteWriteCompleted()
       clearPanelTextCache()
       invalidateMessagesMemo()
+      // 0.58.0（since 增量）：写操作会**改变已有行**（回滚/删除/恢复遮蔽旧行、
+      // marker 的 committed 变化），增量游标的前缀基线因此不可信。作废整张
+      // 面板行缓存 → 下一次加载是不带 since 的全量（服务端同样会因前缀摘要变化
+      // 回 full:true，这里只是少一次白跑的增量请求）。
+      dropPanelMessages()
       if (__peekRowsCache) {
         const c = __peekRowsCache()
         if (c) c.at = 0
@@ -408,4 +413,102 @@
         })
       __messagesMemo = entry
       return entry.p
+    }
+
+    /**
+     * ── 0.58.0 · 面板增量读缓存（`GET /messages?since=`）──────────────────────
+     *
+     * 为什么只在面板这一层：其它消费方（dock / 侧栏 / 注入器 / 编辑器）各自按
+     * 「一次全量」建查表，且它们的数据量本来就小；面板是唯一**重复打开同一会话**
+     * 且载荷最大（6,000 行 compact 实测 4.28MB、解析 44.7ms）的入口。
+     *
+     * 协议（服务端 `src/incremental.js`）：第一次不带 since → `full:true` + `cursor`；
+     * 之后带 `since=<cursor>` → 只回 `seq > since` 的行 + 新 cursor。服务端发现
+     * 前缀被非追加改动（回滚/恢复/宿主重写）就回 `full:true`，客户端整表替换。
+     *
+     * 本层职责（全是读缓存，不含任何写动作）：
+     *  ① 按会话存 `{ cursor, rows }`：`rows` 是**完整**行表（面板块的状态永远完整，
+     *     虚拟滚动/统计/revert 影响面都按全表算）；
+     *  ② 打开时带 since、收到增量按 seq 合并（重复的 seq 覆盖，绝不重复追加）；
+     *  ③ 失败降级只重试**一次**且一定是不带 since 的全量（400 `invalid since` /
+     *     404 会话没了 / 传输错 / 合并后 total 对不上 / 期间发生过写操作）；
+     *  ④ 服务端不发行游标（`cursor:null`，如超大会话的只读尾窗）时丢掉缓存，
+     *     下一次照旧全量。
+     */
+    /** bare sid → { cursor:number, rows:Array }（sessionId 两种拼写归一，同 fetchMessagesJson）。 */
+    var __panelMessages = new Map()
+    /** 作废代数：await 期间发生写操作 → 本次增量基线过期，必须改走全量。 */
+    var __panelMessagesGen = 0
+    const barePanelSid = raw => String(raw == null ? '' : raw).replace(/^session-/, '')
+    /**
+     * 作废面板行缓存。
+     * @param {string} [sid] 只作废该会话；缺省 = 全部（写操作走这条）
+     */
+    const dropPanelMessages = sid => {
+      __panelMessagesGen += 1
+      if (sid === undefined) __panelMessages.clear()
+      else __panelMessages.delete(barePanelSid(sid))
+    }
+    /**
+     * 把一次响应合并成完整行表。
+     *
+     * `full:true`（或首拉）→ 整表替换；增量 → 按 seq 合并：先应用 `removedSeqs`
+     *（服务端当前不发行该字段，但契约保留：去掉被隐藏的行），再逐行按 seq 覆盖/追加。
+     * 按 seq 合并而不是盲目 `concat` 的原因：同一发响应可能被两个调用方消费
+     *（`fetchMessagesJson` 的 1s 读合并），盲目追加会重复行。
+     * @param {{rows:Array}|null} cached 上一版缓存条目
+     * @param {object} data 服务端响应
+     * @returns {Array} 完整行表（新数组；行对象按 seq 去重）
+     */
+    const mergePanelRows = (cached, data) => {
+      const incoming = Array.isArray(data && data.messages) ? data.messages : []
+      if (!cached || !Array.isArray(cached.rows) || (data && data.full === true)) return incoming.slice()
+      const bySeq = new Map()
+      for (const row of cached.rows) if (row && Number.isSafeInteger(row.seq)) bySeq.set(row.seq, row)
+      const removed = data && Array.isArray(data.removedSeqs) ? data.removedSeqs : []
+      for (const seq of removed) bySeq.delete(seq)
+      for (const row of incoming) if (row && Number.isSafeInteger(row.seq)) bySeq.set(row.seq, row)
+      return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq)
+    }
+    /**
+     * 面板数据加载唯一出口（0.58.0 增量）。
+     *
+     * @param {string} rawSid 会话 id（两种拼写都接受）
+     * @returns {Promise<{data:object, rows:Array}>} 服务端响应与**完整**行表
+     */
+    var loadPanelMessages = async rawSid => {
+      const sid = barePanelSid(rawSid)
+      const base = '/api/message-ops/messages?sessionId=' + encodeURIComponent(rawSid) + '&view=compact'
+      const first = __panelMessages.get(sid) || null
+      const since = first && Number.isSafeInteger(first.cursor) ? first.cursor : null
+      const gen = __panelMessagesGen
+      let data = null
+      let merged = null
+      if (since !== null) {
+        try {
+          data = await fetchMessagesJson(base + '&since=' + since)
+          merged = mergePanelRows(first, data)
+        } catch {
+          // 400/404/传输错都走同一条降级：丢掉游标，改拉全量（只重试一次）。
+          data = null
+          merged = null
+        }
+        const stale = gen !== __panelMessagesGen
+        const desync = merged !== null && Number.isSafeInteger(data.total) && merged.length !== data.total
+        if (data === null || stale || desync) {
+          dropPanelMessages(sid)
+          data = null
+          merged = null
+        }
+      }
+      if (data === null) {
+        // 全量（首拉 / 降级重试）。失败直接抛给调用方（面板显示 loadError），不循环。
+        data = await fetchMessagesJson(base)
+        merged = mergePanelRows(null, data)
+      }
+      // cursor 只在服务端明确给了数字时缓存；`null`（只读尾窗等不可续传的派生）
+      // 会清掉条目，下一次自然退回全量。
+      if (Number.isSafeInteger(data.cursor)) __panelMessages.set(sid, { cursor: data.cursor, rows: merged })
+      else __panelMessages.delete(sid)
+      return { data, rows: merged.slice() }
     }

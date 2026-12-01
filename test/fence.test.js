@@ -327,9 +327,15 @@ test('validateConfig：形状非法 fail loud，合法配置规范化（含端�
   const { validateConfig } = (await import('../src/index.js'))._internals
   // 0.51.0：配置增加 maxLogBytes（全量读盘上限），归一化结果必须带上默认值。
   const DEFAULT_MAX = 64 * 1024 * 1024
-  assert.deepEqual(validateConfig(undefined), { trustedHosts: [], maxLogBytes: DEFAULT_MAX })
-  assert.deepEqual(validateConfig({ trustedHosts: ['Ops.Example.COM', 'a.example'] }), { trustedHosts: ['ops.example.com', 'a.example'], maxLogBytes: DEFAULT_MAX })
-  assert.deepEqual(validateConfig({ maxLogBytes: 2 * 1024 * 1024 }), { trustedHosts: [], maxLogBytes: 2 * 1024 * 1024 })
+  // 0.58.0：配置增加 lockWaitTimeoutMs（同会话写排队上限），归一化结果同样带默认值。
+  const DEFAULT_LOCK = 10000
+  assert.deepEqual(validateConfig(undefined), { trustedHosts: [], maxLogBytes: DEFAULT_MAX, lockWaitTimeoutMs: DEFAULT_LOCK })
+  assert.deepEqual(validateConfig({ trustedHosts: ['Ops.Example.COM', 'a.example'] }), {
+    trustedHosts: ['ops.example.com', 'a.example'],
+    maxLogBytes: DEFAULT_MAX,
+    lockWaitTimeoutMs: DEFAULT_LOCK,
+  })
+  assert.deepEqual(validateConfig({ maxLogBytes: 2 * 1024 * 1024 }), { trustedHosts: [], maxLogBytes: 2 * 1024 * 1024, lockWaitTimeoutMs: DEFAULT_LOCK })
   assert.throws(() => validateConfig({ trustedHosts: 'ops.example.com' }), /must be an array/)
   assert.throws(() => validateConfig({ trustedHosts: [''] }), /non-empty/)
   assert.throws(() => validateConfig({ trustedHosts: ['ops.example.com:443'] }), /bare host/)

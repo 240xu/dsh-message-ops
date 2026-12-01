@@ -97,9 +97,36 @@ test('§2.4 `readOpsJson` 单点存在，且写操作 500 不再只报 HTTP xxx'
   assert.match(sendRaw, /不许依赖模块级 helper|可被单独抽取执行/, '例外必须写明理由（否则下次有人照抄成习惯）')
   const rawStatusText = (c.match(/'HTTP ' \+ [a-z](\.status|\?\.status)/g) || []).length
   assert.equal(rawStatusText, 0, `还有 ${rawStatusText} 处直接拼 'HTTP ' + status（错误文案必须走 opsError 单点）`)
-  // 消费点下限：11 处同构调用点必须都在用单点（少一处就是漏改）
+  // 消费点口径（0.58.0 并发面重构后）：写请求收敛到 `postWithLockRetry`，它内部
+  // **唯一**消费一次 readOpsJson —— 单点没变，只是调用点从「每个写动作各写一遍」
+  // 变成「一个出口 + 四个动作入口」。所以不再用「≥9 处同构点」这个计数当判据
+  // （计数会随收敛下降，既可能漏改也可能误伤），改成**按写动作逐个断言**：
+  // 每个动作都必须经统一出口，出口内部必须真的走 readOpsJson + fetchWithTimeout。
   const uses = (c.match(/\breadOpsJson\(/g) || []).length
-  assert.ok(uses >= 9, `readOpsJson 消费点只有 ${uses} 处（审计口径是 11 处同构点，漏改会静默保留旧病）`)
+  assert.ok(uses >= 6, `readOpsJson 消费点只有 ${uses} 处（收敛后写请求经 postWithLockRetry，其余同构点不得漏改）`)
+  const helperAt = c.indexOf('const postWithLockRetry = async (url, payload) =>')
+  assert.ok(helperAt > 0, '写请求统一出口 postWithLockRetry 必须存在（503 退避重试 + 超时的唯一实现）')
+  const helperBody = blockAt(c.slice(helperAt), 'const postWithLockRetry = ')
+  assert.match(helperBody, /fetchWithTimeout\(/, '统一出口必须走超时封装')
+  assert.match(helperBody, /\.then\(readOpsJson\)/, '统一出口必须走读响应体单点（否则 500 页又会坍缩成 HTTP 500）')
+  // 四个写动作入口（revert/delete 共用一个入口，另加 session delete/restore/purge）
+  for (const entry of [
+    "postWithLockRetry('/api/message-ops/' + mode",
+    "postWithLockRetry('/api/message-ops/session/delete'",
+    "postWithLockRetry('/api/message-ops/session/restore'",
+    "postWithLockRetry('/api/message-ops/session/purge'",
+  ]) {
+    assert.ok(c.includes(entry), '写动作必须经统一出口: ' + entry)
+  }
+  // 反向：四个写入口不得再保留绕过出口的裸 fetch（旧病根会静默复活）
+  for (const direct of [
+    "await fetchWithTimeout('/api/message-ops/' + mode",
+    "await fetchWithTimeout('/api/message-ops/session/delete'",
+    "await fetchWithTimeout('/api/message-ops/session/restore'",
+    "await fetchWithTimeout('/api/message-ops/session/purge'",
+  ]) {
+    assert.equal(c.includes(direct), false, '写动作不得绕过统一出口: ' + direct)
+  }
 })
 
 test('§3.4 `errText` 单点存在，且被面板错误路径消费', () => {
