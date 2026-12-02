@@ -1058,6 +1058,7 @@ export async function listTrash(ctx, { purgeExpired = false, now = Date.now() } 
       sessionId: manifest.sessionId,
       title: manifest.title || null,
       state,
+      purgePending: manifest.purgePending === true,
       deletedAt: manifest.deletedAt || null,
       expiresAt: manifest.expiresAt || null,
       workspaceIds: Array.isArray(manifest.workspaceIds) ? manifest.workspaceIds : [],
@@ -1065,6 +1066,55 @@ export async function listTrash(ctx, { purgeExpired = false, now = Date.now() } 
   }
   entries.sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0))
   return entries
+}
+
+/**
+ * 宿主启动后补做「上次运行里用户点过永久删除、但文件被宿主占用」的条目。
+ *
+ * 为什么在 apply 期做：这个动作需要「宿主**本次**没有加载该会话」这个事实，而只有
+ * 启动早期成立；放到请求里做会把删除副作用塞进 GET（0.33.7 安全审查禁止）。
+ * 失败只记日志：条目留在回收站，下次启动重试，绝不能让插件 apply 崩掉。
+ *
+ * @param {object} ctx 插件上下文（清宿主元数据用）
+ * @returns {Promise<{swept: string[]}>} 本次真正删掉的条目 id
+ */
+export async function sweepDeferredPurges(ctx) {
+  const root = trashRoot()
+  let names
+  try {
+    names = fs.readdirSync(root, { withFileTypes: true })
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { swept: [] }
+    throw storageError('list trash', 'the trash directory', err)
+  }
+  const swept = []
+  for (const name of names) {
+    if (!name.isDirectory() || !TRASH_ID_RE.test(name.name)) continue
+    let peek
+    try {
+      peek = readManifestEntry(name.name)
+    } catch {
+      continue
+    }
+    if (peek.corrupt) continue
+    const manifest = peek.manifest
+    if (manifest.purgePending !== true || manifest.state !== 'pending-move') continue
+    if (liveSessionId(ctx, manifest.sessionId) !== null) continue
+    try {
+      const { target } = restoreTarget(manifest, 'purge')
+      fs.rmSync(target, { recursive: true, force: true })
+      fs.rmSync(path.join(root, name.name), { recursive: true, force: true })
+      try {
+        await purgeHostMetadata(ctx, manifest)
+      } catch {
+        /* best-effort：文件已删，元数据残留不影响正确性 */
+      }
+      swept.push(name.name)
+    } catch (error) {
+      console.warn('[message-ops] deferred purge failed:', name.name, String((error && error.message) || error))
+    }
+  }
+  return { swept }
 }
 
 /**
@@ -1370,9 +1420,23 @@ async function purgeTrashUnderLock(ctx, trashId, peek) {
   if (!fs.existsSync(root)) throw new OpsError('trash entry not found', 404)
   const manifest = peek
   if (manifest.state === 'pending-move') {
-    // 文件从未搬走：live 时绝不能删（宿主 fd 仍指向它），先让用户重启宿主。
+    // 文件从未搬走：live 时绝不能删（宿主可能按路径重开日志，删掉会让它写到一个
+    // 新文件里 → 半截日志）。0.63.0 起不再把这个状态当错误：用户已经表达了
+    // 「现在就永久删除」的意图，记到清单里，宿主下次启动（apply 期 sweep）自动完成。
     if (liveSessionId(ctx, manifest.sessionId) !== null) {
-      throw new OpsError('session is still loaded in the host; restart the host before deleting its files', 409)
+      manifest.purgePending = true
+      manifest.purgePendingAt = Date.now()
+      try {
+        writeManifest(root, manifest)
+      } catch (error) {
+        throw storageError('mark trash entry for deferred purge', 'the trash entry', error)
+      }
+      return {
+        ok: true,
+        trashId,
+        deferred: true,
+        reason: 'session is still loaded in the host; its files are removed when the host next starts',
+      }
     }
     const { target } = restoreTarget(manifest, 'purge')
     try {

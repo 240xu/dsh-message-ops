@@ -1028,6 +1028,16 @@
           try {
             const r = await postWithLockRetry('/api/message-ops/session/purge', { trashId })
             if (!r.ok) throw opsError(r.status, r.data)
+            if (r.data && r.data.deferred === true) {
+              // 0.63.0：宿主仍加载着会话 → 文件不能现在删；服务端已写进清单，
+              // 宿主下次启动时由 apply 期 sweep 完成。条目保留并标注状态。
+              setPurgeId(null)
+              setDone(t('panel.purgeDeferred'))
+              setAnnounce(t('panel.purgeDeferred'))
+              loadTrash()
+              emitChanged({ kind: 'session-purge' })
+              return
+            }
             setTrash(prev => prev.filter(x => x.trashId !== trashId))
             setPurgeId(null)
             // 0.47.3：同上 —— 横幅已可见，去掉重复 toast。
@@ -1728,7 +1738,12 @@
                                       ? ' · ' + t('panel.trashManualExpiry')
                                       : item.expiresAt
                                         ? ' · ' + t('panel.expires') + ' ' + new Date(item.expiresAt).toLocaleDateString()
-                                        : ''),
+                                        : '') +
+                                    // 0.63.0：pending-move 的文件还在宿主手里，用户点「永久删除」
+                                    // 只会得到「重启后自动删除」——提前把状态说清楚。
+                                    (item.state === 'pending-move'
+                                      ? ' · ' + t(item.purgePending ? 'panel.trashPendingPurge' : 'panel.trashPendingMove')
+                                      : ''),
                                 ),
                               ),
                               // 0.42.0（srv-audit D9/D10）：异常态条目不提供 Restore ——

@@ -128,10 +128,14 @@ test('live 会话：只 archive、不搬文件，restore 取消 archive 并恢�
   assert.equal(fs.existsSync(dir), true)
 })
 
-test('live 会话的 pending-move：purge 必须 409（不能删宿主仍在用的文件）', async (t) => {
+test('live 会话的 pending-move：purge 改为延后删除（不能现在删宿主仍在用的文件）', async (t) => {
   const { ctx } = setup(t, { live: true })
   const { trashId } = await deleteSessionToTrash(ctx, SID, '会话标题')
-  await assert.rejects(() => purgeTrash(ctx, trashId), e => e instanceof OpsError && e.status === 409)
+  const result = await purgeTrash(ctx, trashId)
+  assert.equal(result.ok, true)
+  assert.equal(result.deferred, true, '宿主仍加载时不得立即删文件，只能延后')
+  const manifest = JSON.parse(fs.readFileSync(path.join(trashRoot(), trashId, 'manifest.json'), 'utf8'))
+  assert.equal(manifest.purgePending, true)
 })
 
 test('archive 失败：不得搬文件、不得留下 trash 目录', async (t) => {

@@ -81,7 +81,15 @@ import {
   resetXprocLockObservability,
   DEFAULT_XPROC_LOCK_STALE_MS,
 } from './xproc-lock.js'
-import { deleteSessionToTrash, listTrash, restoreTrash, purgeTrash, resolveSessionTitle, resolveDeleteConfirmation } from './session-trash.js'
+import {
+  deleteSessionToTrash,
+  listTrash,
+  restoreTrash,
+  purgeTrash,
+  resolveSessionTitle,
+  resolveDeleteConfirmation,
+  sweepDeferredPurges,
+} from './session-trash.js'
 // 0.57.0（error-surface）：错误映射与文案单点在 errors.js —— 这里不再自己写一套，
 // 否则同一个原因在回收站/写路径/工具面上会长出不同的状态码与措辞。
 import {
@@ -3558,6 +3566,20 @@ export function apply(ctx, config) {
   // 0.62.0：模型侧工具默认关闭（见 validateConfig 的 exposeAgentTool 注释）。
   if (__cfg.exposeAgentTool) registerToolTolerantly(ctx)
   else console.log('[message-ops] agent tool disabled (config.exposeAgentTool=false)')
+
+  // 0.63.0：上次运行里点过「永久删除」但文件被宿主占用的回收站条目，趁本次启动
+  // 还没加载任何会话时补做删除（0.33.7 禁止把删除副作用放进 GET，所以不能放在
+  // 回收站列表请求里）。延迟一拍让宿主把启动期会话注册跑完；失败只记日志。
+  ctx.effect(() => {
+    const timer = setTimeout(() => {
+      sweepDeferredPurges(ctx)
+        .then(result => {
+          if (result.swept.length > 0) console.log('[message-ops] deferred purge swept:', result.swept.join(', '))
+        })
+        .catch(error => console.warn('[message-ops] deferred purge sweep failed:', String((error && error.message) || error)))
+    }, 0)
+    return () => clearTimeout(timer)
+  }, 'dsh-message-ops: deferred purge sweep')
 }
 
 export default { name, inject, apply }

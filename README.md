@@ -152,7 +152,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.61.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.63.0
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -2252,6 +2252,13 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 `chmod 000` 仍能 200 返回（证明只 stat 不读盘）；重启后全量重建与增量派生结果
 `JSON.stringify` 严格相等。
 
+## 0.63.0 变更摘要
+
+| 项 | 问题 | 改法 |
+| --- | --- | --- |
+| **活会话永久删除改为延后** | 会话被侧栏删除时若宿主仍加载着它，文件不能立刻删（宿主可能按路径重开日志 → 半截日志），旧实现对此直接 409：`session is still loaded in the host; restart the host before deleting its files`，用户点了「永久删除」只看到报错 | `POST /session/purge` 遇到 live 的 `pending-move` 条目改为 **200 + `deferred:true`**：把意图写进清单（`purgePending`），宿主**下次启动**时由 apply 期 `sweepDeferredPurges()` 真删文件并清宿主元数据（启动日志 `deferred purge swept: <trashId>`）。响应/横幅说明「重启宿主后自动删除」，条目行提前标注「文件仍被宿主占用」 |
+| 非 live 路径不变 | —— | 非 live 的 `pending-move` 仍立即删除；**未点过**永久删除的 `pending-move` 仍保留 7 天可恢复，不会被 sweep 误删 |
+
 ## 0.62.0 变更摘要
 
 | 项 | 问题 | 改法 |
@@ -2288,7 +2295,7 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | 0.58.0 | `GET /messages?since=<cursor>` 增量协议（重复打开 437B vs 全量 6.25MB）；写锁等待超时/断开取消（503 + `Retry-After`，`config.lockWaitTimeoutMs` 默认 10s）；Chrome 真机验收把面板 Lighthouse 从 96 拉到 **100**、console 0 warn |
 | 0.59.0 | 跨标签页失效同步（BroadcastChannel + 250ms 防抖，其它标签页面板走 `since` 增量，真机 +457ms）；横幅正文对比度 1.99→5.16:1（深色 9.51）；并发写坏日志**拒写**（seq 稠密/唯一校验，重复或缺口 → 409 且零字节变化） |
 
-当前规模：**1201 tests / 1197 pass / 4 skip / 0 todo / 0 fail**（`npm test`）；
+当前规模：**1210 tests / 1206 pass / 4 skip / 0 todo / 0 fail**（`npm test`）；
 `npm run bench:gate` 14 项性能/内存闸全绿（派生缓存 4/48 条、热读 p50 <1ms、
 尾窗命中 ~0.5ms、增量 4.6ms 且 10× 于全量、compact 504B/行）。
 

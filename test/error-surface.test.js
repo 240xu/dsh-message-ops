@@ -474,7 +474,7 @@ test('409 回收站清单损坏：可解析但形状坏 → 409 + purge 出口�
 // ═══════════════════════════════════════════════════════════════════════════
 // 12. 409 purge 活会话：必须说「重启宿主」
 // ═══════════════════════════════════════════════════════════════════════════
-test('409 purge 活会话：文案必须说明「重启宿主后才能删文件」', async () => {
+test('活会话 purge：改为 200 deferred，文案说明「重启宿主后自动删文件」（0.63.0）', async () => {
   const entry = trashEntry('1700000000003-cccccccc', {
     version: 1,
     sessionId: SID_LIVE,
@@ -482,9 +482,12 @@ test('409 purge 活会话：文案必须说明「重启宿主后才能删文件�
     dirs: [{ rel: path.join('proj-errors', SID_LIVE) }],
   })
   const res = await post('/api/message-ops/session/purge', { trashId: entry })
-  assert.equal(res.status, 409, '活会话永久删除必须 409（宿主 fd 仍指向文件）')
-  assert.match(res.error, /still loaded in the host/, '必须说明为什么（宿主仍加载）')
-  assert.match(res.error, /restart the host/, '必须说明下一步（重启宿主）')
+  // 0.63.0：用户已经表达「现在永久删除」，宿主占用文件不是错误 —— 记下意图，
+  // 下次宿主启动时补做。响应必须仍是可解析的「成功」，并说清什么时候生效。
+  assert.equal(res.status, 200, '活会话永久删除不再 409（改为延后执行）')
+  assert.equal(res.payload.deferred, true)
+  assert.match(res.payload.reason || '', /still loaded in the host/, '必须说明为什么延后（宿主仍加载）')
+  assert.match(res.payload.reason || '', /next starts|restarts/, '必须说明什么时候真正删除')
 })
 
 // ═══════════════════════════════════════════════════════════════════════════

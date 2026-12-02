@@ -942,6 +942,10 @@ window.__ModuleLoader__.load({
       'panel.trashMoving': '删除中断，仅存副本留作人工恢复',
       'panel.trashCorrupt': '清单损坏，只能永久删除',
       'panel.trashManual': '需人工处理',
+      // 0.63.0：宿主仍加载着会话时，永久删除改为「重启后自动完成」。
+      'panel.purgeDeferred': '宿主仍加载着这条会话，已标记为「重启宿主后自动删除」',
+      'panel.trashPendingMove': '文件仍被宿主占用：重启宿主后可永久删除',
+      'panel.trashPendingPurge': '已标记：重启宿主后自动删除',
       'panel.trashManualExpiry': '不会自动清理',
       'panel.purgeConfirm': '再点一次永久删除',
       'panel.restored': '会话已恢复',
@@ -1106,6 +1110,9 @@ window.__ModuleLoader__.load({
       'panel.trashMoving': 'Delete was interrupted; the only copy is kept for manual recovery',
       'panel.trashCorrupt': 'Manifest is corrupt; only deleting forever is possible',
       'panel.trashManual': 'Needs manual handling',
+      'panel.purgeDeferred': 'The host still has this session loaded — marked for deletion after the host restarts',
+      'panel.trashPendingMove': 'Files are still held by the host: restart the host to delete permanently',
+      'panel.trashPendingPurge': 'Marked: deleted automatically after the host restarts',
       'panel.trashManualExpiry': 'never auto-purged',
       'panel.purgeConfirm': 'Click again to delete forever',
       'panel.restored': 'Session restored',
@@ -2504,6 +2511,16 @@ window.__ModuleLoader__.load({
           try {
             const r = await postWithLockRetry('/api/message-ops/session/purge', { trashId })
             if (!r.ok) throw opsError(r.status, r.data)
+            if (r.data && r.data.deferred === true) {
+              // 0.63.0：宿主仍加载着会话 → 文件不能现在删；服务端已写进清单，
+              // 宿主下次启动时由 apply 期 sweep 完成。条目保留并标注状态。
+              setPurgeId(null)
+              setDone(t('panel.purgeDeferred'))
+              setAnnounce(t('panel.purgeDeferred'))
+              loadTrash()
+              emitChanged({ kind: 'session-purge' })
+              return
+            }
             setTrash(prev => prev.filter(x => x.trashId !== trashId))
             setPurgeId(null)
             // 0.47.3：同上 —— 横幅已可见，去掉重复 toast。
@@ -3204,7 +3221,12 @@ window.__ModuleLoader__.load({
                                       ? ' · ' + t('panel.trashManualExpiry')
                                       : item.expiresAt
                                         ? ' · ' + t('panel.expires') + ' ' + new Date(item.expiresAt).toLocaleDateString()
-                                        : ''),
+                                        : '') +
+                                    // 0.63.0：pending-move 的文件还在宿主手里，用户点「永久删除」
+                                    // 只会得到「重启后自动删除」——提前把状态说清楚。
+                                    (item.state === 'pending-move'
+                                      ? ' · ' + t(item.purgePending ? 'panel.trashPendingPurge' : 'panel.trashPendingMove')
+                                      : ''),
                                 ),
                               ),
                               // 0.42.0（srv-audit D9/D10）：异常态条目不提供 Restore ——

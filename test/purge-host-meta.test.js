@@ -286,13 +286,15 @@ test('两种 id 拼写：清单是裸 uuid、workspace 记录是 session- 前缀
   assert.ok(host.calls.detach.includes(SID), '应尝试宿主记录里的拼写: ' + JSON.stringify(host.calls.detach))
 })
 
-test('语义不变：pending-move 仍 live 时 purge 409，且元数据/文件零改动', async (t) => {
+test('pending-move 仍 live 时 purge 改为延后：零删除，清单记下 purgePending（0.63.0）', async (t) => {
   const { host, ctx } = makeHost(t, { live: true })
   const del = await deleteSessionToTrash(ctx, SID, TITLE)
-  await assert.rejects(
-    () => purgeTrash(ctx, del.trashId),
-    error => error instanceof OpsError && error.status === 409,
-  )
+  const result = await purgeTrash(ctx, del.trashId)
+  assert.equal(result.ok, true)
+  assert.equal(result.deferred, true)
+  const manifest = JSON.parse(fs.readFileSync(path.join(trashRoot(), del.trashId, 'manifest.json'), 'utf8'))
+  assert.equal(manifest.purgePending, true, '必须在清单里记下「重启后删除」的意图')
+  assert.equal(manifest.state, 'pending-move')
   assert.equal(fs.existsSync(sessionDir(SID)), true, '409 时日志目录不得被删')
   assert.equal(fs.existsSync(projcacheFile(SID)), true, '409 时投影行不得被清')
   assert.deepEqual(host.unit.global.archivedSessionIds, [SID], '409 时 archive 集合不得被清')
