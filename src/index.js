@@ -56,7 +56,6 @@ import {
   restoreProgressFromIndex,
   pendingRestoreTurnsFromIndex,
   supersededMarkers,
-  isTrustedApiRequest,
   isJsonContentType,
   webAuthGate,
 } from './ops-core.js'
@@ -209,12 +208,10 @@ async function readJsonBody(req) {
 /**
  * 判定请求是否来自**显式配置**的可信 Host（0.47.1，srv-audit E19）。
  *
- * 宿主 0.2.3 下 `connection.admit` 不可调用时，非回环站点只能靠部署方在插件
- * `config.trustedHosts` 里显式声明。判定与宿主同条件：
- *  - Host（去端口）必须精确命中列表；
- *  - `sec-fetch-site` 存在时必须是 same-origin（拒 cross-site）；
- *  - `Origin` 存在时必须与本请求 Host 同源。
- * 之后仍要过 `webAuthGate`（BrowserAuth cookie）—— 配置只放宽「来源」，不放宽认证。
+ * 0.61.0 起来源校验已不再拦截请求（见围栏注释），本函数仅保留为
+ * `_internals` 观测口与兼容测试的纯函数；`config.trustedHosts` 仍解析并校验
+ * （部署自述 + 允许的配置面），但不再决定 403。判定条件与原实现一致：
+ * Host 命中列表、`sec-fetch-site` 非 cross-site、`Origin` 与 Host 同源。
  *
  * @param {object} req Node HTTP 请求（需 headers）
  * @returns {boolean} 是否命中配置的可信 Host
@@ -300,15 +297,13 @@ async function fence(targetCtx, req, res) {
     }
     return true
   }
-  if (!isTrustedApiRequest(req) && !isConfiguredTrustedHost(req)) {
-    sendJson(res, 403, {
-      ok: false,
-      error: __trustedHosts.length > 0
-        ? 'untrusted request origin (host not in config.trustedHosts + same-origin only)'
-        : 'untrusted request origin (loopback Host + same-origin only)',
-    })
-    return false
-  }
+  // 0.61.0 · 来源（Host/Origin）校验**已移除**——用户明确要求（经 `--trusted-host`
+  // 暴露的站点如 dsh.sepic.space 一直被 403 打死，而来源信任本就是宿主自己的职责）。
+  // 剩下的防线是下面的 BrowserAuth cookie：宿主铸的是 HttpOnly + SameSite=Strict 的
+  // 签名 cookie，跨站请求带不出它 → 写操作无法被 CSRF 触发；无 cookie 一律 401。
+  // 代价：**老宿主没有 credentials 服务**时没有 cookie 校验，此时任何能连到端口的
+  // 客户端都可读写 —— 部署方可自行用反向代理/防火墙限制来源。
+  // `config.trustedHosts` 保留为兼容配置项（不再参与拦截，仅用于部署自述）。
   // 0.10.8：宿主同条件 GET 被读全量（审计缺口）。宿主 /api admit = 三层围栏
   // 之外还要 BrowserAuth cookie（无 cookie → 401）；前端同源 fetch 自动带
   // cookie，取数不受影响。无 credentials 服务 = 老宿主旧围栏；有服务但

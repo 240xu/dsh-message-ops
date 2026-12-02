@@ -80,16 +80,21 @@ function mockRes() {
   return out
 }
 
-test('路由级：非回环 Host → 403；cross-site POST → 403（先于业务校验）', async () => {
+test('路由级：来源校验已移除（0.61.0）——任意 Host / Origin 都走到业务层，鉴权交给 BrowserAuth cookie', async () => {
+  // 0.61.0 起不再有「非回环 Host / cross-site / 异源 Origin → 403」这道闸：用户经
+  // `--trusted-host` 暴露的站点（dsh.sepic.space）被它长期 403 打死，而来源信任本就
+  // 是宿主 `connection.admit` 的职责。跨站写操作的防线改为宿主铸的 HttpOnly +
+  // SameSite=Strict 签名 cookie（跨站请求带不出 → 401），见 web-auth-gate 的用例。
   const routes = makeCtx()
   const res1 = mockRes()
   await routes.get('/api/message-ops/messages')(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: 'evil.com' } }), res1)
-  assert.equal(res1.status, 403)
+  assert.notEqual(res1.status, 403, '不再按 Host 拒绝（实际: ' + res1.status + '）')
+  assert.equal(res1.status, 400, '走到业务层（空 sessionId → 400）')
   const res2 = mockRes()
   await routes.get('/api/message-ops/revert')(mockReq({
     method: 'POST', url: '/api/message-ops/revert', headers: { host: '127.0.0.1', 'sec-fetch-site': 'cross-site', origin: 'http://evil.com' },
   }), res2)
-  assert.equal(res2.status, 403)
+  assert.notEqual(res2.status, 403, '不再按 Origin/Sec-Fetch-Site 拒绝')
 })
 
 test('路由级：写操作 text/plain 绕预检 → 415；超大 body → 413', async () => {
@@ -267,10 +272,12 @@ test('宿主服务隔离下 admit 抛错 → 降级静态围栏，绝不全站 4
     assert.notEqual(res.status, 401, 'admit 抛隔离错误时不得回 401（实际: ' + res.status + ' ' + res.body + '）')
     assert.equal(res.status, 400, '回环 Host + 空 sessionId → 走到业务层 400')
     assert.ok(warns.some(l => l.includes('connection.admit unavailable')), '必须告警一次降级原因')
-    // 非回环 Host 仍然被静态围栏挡住（降级不等于放行任意源）
+    // 0.61.0：降级后非回环 Host 同样放行到业务层（来源信任交还宿主；跨站写由
+    // SameSite=Strict cookie 挡住）。这里断言的是「不再 403」，不是「任意源可读数据」。
     const res2 = mockRes()
-    await handler(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: 'evil.com' } }), res2)
-    assert.equal(res2.status, 403)
+    await handler(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: 'ops.example.com' } }), res2)
+    assert.notEqual(res2.status, 403, '降级后不得再按 Host 拒绝（实际: ' + res2.status + '）')
+    assert.equal(res2.status, 400, '走到业务层（空 sessionId → 400）')
   } finally {
     console.warn = origWarn
   }
@@ -282,7 +289,7 @@ test('宿主服务隔离下 admit 抛错 → 降级静态围栏，绝不全站 4
   assert.match(res3.body, /host connection rejected/)
 })
 
-test('config.trustedHosts：非回环站点可按配置放行（同源 + cookie 条件不放宽，E19）', async () => {
+test('config.trustedHosts：保留为配置面，但 0.61.0 起不再参与拦截（含 cross-site）', async () => {
   // 宿主 0.2.3 + inject=[] 时 connection.admit 不可调用；部署方可显式配置可信 Host。
   const build = () => {
     const localRoutes = new Map()
@@ -308,19 +315,70 @@ test('config.trustedHosts：非回环站点可按配置放行（同源 + cookie 
   await handler(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: 'ops.example.com', 'sec-fetch-site': 'same-origin', origin: 'https://ops.example.com' } }), res)
   assert.equal(res.status, 400, '配置的可信 Host 必须放行到业务层（实际: ' + res.status + ' ' + res.body + '）')
 
-  // ② 同 Host 但 cross-site / 异源 → 仍 403
+  // ② 同 Host 但 cross-site / 异源：0.61.0 起也不再 403（来源校验整体移除），
+  //    改由 BrowserAuth cookie 挡（此处 mock 无 credentials 服务 = 旧围栏语义，故放行到业务层）
   const resX = mockRes()
   await handler(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: 'ops.example.com', 'sec-fetch-site': 'cross-site' } }), resX)
-  assert.equal(resX.status, 403, 'cross-site 不得因配置放行')
+  assert.notEqual(resX.status, 403, 'cross-site 不再被来源闸拒绝（实际: ' + resX.status + '）')
   const resO = mockRes()
   await handler(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: 'ops.example.com', origin: 'https://evil.example.com' } }), resO)
-  assert.equal(resO.status, 403, '异源 Origin 不得放行')
+  assert.notEqual(resO.status, 403, '异源 Origin 不再被来源闸拒绝')
 
-  // ③ 未配置任何可信 Host → 非回环仍 403
+  // ③ 未配置任何可信 Host → 非回环同样放行到业务层
   const handlerEmpty = boot({})
   const resE = mockRes()
   await handlerEmpty(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: 'ops.example.com' } }), resE)
-  assert.equal(resE.status, 403)
+  assert.equal(resE.status, 400, '无 trustedHosts 配置也不再拦非回环 Host（实际: ' + resE.status + '）')
+})
+
+test('0.61.0 真实场景：admit 抛隔离错误 + 非回环 Host + 有效 BrowserAuth cookie → 放行（不再 403）', async () => {
+  // 用户实际部署：`dsh web --trusted-host dsh.sepic.space`，浏览器经该域名访问。
+  // 0.2.3 的 `connection.admit` 因插件未声明 inject 抛隔离错误 → 降级；旧实现要求
+  // 回环 Host，于是整站 403（用户看到的 “untrusted request origin (loopback Host …)”）。
+  const { _setWebAuthSecret, _resetWebAuth } = await import('../src/ops-core.js')
+  const { createHash, createHmac } = await import('node:crypto')
+  const secret = Buffer.alloc(32, 3)
+  _resetWebAuth()
+  _setWebAuthSecret(secret)
+  const authority = 'dsh.sepic.space'
+  const b64 = v => Buffer.from(v).toString('base64').replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '')
+  const now = Date.now()
+  const body = b64(JSON.stringify({ version: 1, authority, issuedAt: now, expiresAt: now + 60_000 }))
+  const sig = b64(createHmac('sha256', secret).update(body).digest())
+  const cookie = `dsh-auth-${b64(createHash('sha256').update(authority).digest())}=v1.${body}.${sig}`
+
+  const localRoutes = new Map()
+  const ctx = {
+    get(k) {
+      if (k === 'webServer') return { register: r => localRoutes.set(r.path, r.handler) }
+      if (k === 'connection') return { admit: () => { throw new Error('without inject') } }
+      if (k === 'credentials') return { modifyRecord: async () => undefined }
+      return undefined
+    },
+    inject() {},
+    effect(fn) { return fn() },
+  }
+  apply(ctx)
+  const handler = localRoutes.get('/api/message-ops/messages')
+  const res = mockRes()
+  await handler(
+    mockReq({
+      url: '/api/message-ops/messages?sessionId=x',
+      headers: {
+        host: authority,
+        origin: `https://${authority}`,
+        'sec-fetch-site': 'same-origin',
+        cookie,
+      },
+    }),
+    res,
+  )
+  assert.equal(res.status, 400, '非回环 Host + 有效 cookie 必须放行到业务层（实际: ' + res.status + ' ' + res.body + '）')
+  // 同一 Host 但没有 cookie → 401（鉴权仍在，跨站写无法借 SameSite=Strict cookie 通过）
+  const resNoCookie = mockRes()
+  await handler(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: authority } }), resNoCookie)
+  assert.equal(resNoCookie.status, 401, '无 cookie 必须 401')
+  _resetWebAuth()
 })
 
 test('validateConfig：形状非法 fail loud，合法配置规范化（含端口写法拒绝）', async () => {

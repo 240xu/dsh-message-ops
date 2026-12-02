@@ -18,7 +18,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 
 ```sh
 # 安装：必须用 dsh plugin（不要用 npm）；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.60.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.61.0
 # 重启 dsh web 后，会话头部点 Message ops
 ```
 
@@ -152,7 +152,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.60.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.61.0
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -224,7 +224,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.60.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.61.0
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -246,22 +246,30 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.60.0
 - 插件 GET 与宿主 `/api` 同条件校验 BrowserAuth cookie；有 `credentials` 服务但
   `client-connection/browser-session` 记录不可读时 401 fail-closed，无该服务的老宿主
   保留旧围栏。
-- **反代 / 非回环入口**：围栏优先复用宿主判定（`connection.admit`）。当宿主没有把该
-  判定暴露给插件 fiber 时（0.2.3 服务隔离），部署方用插件配置显式声明可信 Host ——
-  只放宽**来源**，不放宽认证（仍需 BrowserAuth cookie；`sec-fetch-site: cross-site`
-  或异源 `Origin` 一律拒绝）：
+- **反代 / 非回环入口（0.61.0 起不再拦截）**：围栏仍优先复用宿主判定
+  （`connection.admit`）；当宿主没把该判定暴露给插件 fiber 时（0.2.3 服务隔离），
+  **来源校验整体移除** —— 任何 Host / `Origin` 都不再 403，来源信任交还宿主
+  （`--trusted-host` 与反代由部署方负责）。剩下的防线是宿主铸的 BrowserAuth cookie
+  （HttpOnly + **SameSite=Strict** 签名 cookie）：跨站请求带不出它 → 写操作无法被 CSRF
+  触发；无有效 cookie → 401。
+
+  代价（如实说明）：**老宿主没有 `credentials` 服务**时没有 cookie 校验，此时任何能连到
+  该端口的客户端都可读写 —— 这类部署请自行用反代鉴权/防火墙限制来源。
+
+  `config.trustedHosts` 保留为兼容配置项（继续做形状校验），但**不再参与拦截**：
 
   ```yaml
   # <profile>/cordis.patch.yml（bundle 之后应用的补丁层）
   - id: dsh-message-ops
     config:
-      trustedHosts: ['your.domain.example']   # 裸主机名，不含端口/scheme
+      trustedHosts: ['your.domain.example']   # 裸主机名；仅为部署自述，不决定 403
       # maxLogBytes: 134217728                # 可选：全量读盘上限（默认 64MB 压缩，1MB–1GB）
   ```
 
   配置形状 fail-loud：`trustedHosts` 必须是数组、元素非空、裸主机名；`maxLogBytes`
   必须是 1MB–1GB 的整数；未知键直接报错。
-  真机判定矩阵见 [E19 报告](docs/verification/2026-11-29-0.47.1-e19-trusted-hosts.md)。
+  历史判定矩阵见 [E19 报告](docs/verification/2026-11-29-0.47.1-e19-trusted-hosts.md)，
+  移除原因见 [0.61.0 报告](docs/verification/2026-12-02-0.61.0-remove-origin-fence.md)。
 
 - **超大会话：只读尾窗（0.52.0–0.54.0）**：会话日志压缩后超过 `config.maxLogBytes`
   （默认 64MB）时，**读**接口不再全量读盘，而是只解压尾部有界窗口（4→64MB，按 zstd
@@ -394,6 +402,8 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.60.0
   （回环 Host 挡 DNS rebinding + `sec-fetch-site: cross-site` 拒绝 + Origin
   同源校验），非回环/跨站请求一律 403。写操作（revert/delete/branch/restore）
   另要求 `Content-Type: application/json`（text/plain 绕预检的洞 → 415）。
+  **（0.61.0 移除）** 该三道来源闸已整体下线：它们把经 `--trusted-host` 的正常部署
+  整站 403，而来源信任本就是宿主的职责；跨站写改由宿主 SameSite=Strict 签名 cookie 挡。
   **为何不引入一次性 CSRF token**：浏览器对所有 POST（含 text/plain）都附带
   Origin 头，Origin 同源校验已覆盖跨站 POST；自定义头天然触发预检、与 Origin
   校验等价——token 只增加握手复杂度而不增加安全性，围栏已足够（论证见
@@ -2223,6 +2233,12 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 `chmod 000` 仍能 200 返回（证明只 stat 不读盘）；重启后全量重建与增量派生结果
 `JSON.stringify` 严格相等。
 
+## 0.61.0 变更摘要
+
+| 项 | 问题 | 改法 |
+| --- | --- | --- |
+| **移除 HTTP 来源校验** | 经 `--trusted-host` 暴露的站点（如 `dsh.sepic.space`）被插件自建围栏 403：`读取失败：untrusted request origin (loopback Host + same-origin only)`。成因是 0.2.3 的 `connection.admit` 因插件未声明 inject 抛隔离错误 → 降级到「只认回环 Host」的静态围栏，而宿主自己的 `/api` 对同一请求是放行的 | 来源（Host / `Origin` / `sec-fetch-site`）校验**整体移除**：来源信任交还宿主；剩下的防线是宿主铸的 HttpOnly + **SameSite=Strict** 签名 cookie（跨站请求带不出 → 401；DNS rebinding 的伪造 cookie 签名必失败）。`config.trustedHosts` 保留解析但不再决定 403 |
+
 ## 0.60.0 变更摘要
 
 | 项 | 问题 | 改法 |
@@ -2230,7 +2246,7 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | **跨进程写互斥** | 同 `DSH_HOME` 双宿主并发写同一会话：0.59.0 探针实测 **93.3%（14/15）** 日志被宿主判 corrupt（重复 seq），插件读侧看不出 | 插件级锁文件（`<日志>.mops-write.lock`，30s 租约 + `rename` 原子抢占 + token 比对释放），磁盘写路径固定「进程内锁 → 跨进程锁 → seq 密度闸 → 追加」；锁忙 → **409** + `Retry-After`。两轮探针 **18/18 对并发写宿主校验全过、损坏 0** |
 | **只读尾窗说明条** | 超大会话只读时 `.mopsPartial` 没有 CSS 规则，继承正文色、无警示形态（「写操作全部禁用」看起来像普通文字） | 复用横幅级排版 + 3px warn 边框 + warn 底色/文字：浅色 **5.16:1**、深色 **9.51:1**（基线靠继承色「碰巧」18.9:1 但看不出严重性）；写按钮仍 disabled，DOM/i18n 零变化 |
 | **成功横幅对比度** | `.mopsBanner.ok` 浅色正文 **2.11:1**（AA 不达标） | 同 0.59.0 的 `@supports` + `color-mix(ok 55% + label-primary)`：浅色 **5.38:1**、深色 9.09:1；每个 `var()` 带兜底 |
-| **安装方式合规** | 宿主侧通知明确：DSH 插件只能用 `dsh plugin add`，npm 装会双 Cordis、丢 pnpm patch、不进 bundles | README 新增「安装（必须用 dsh plugin，不要用 npm）」章节（正确命令/精确版本/三条验收/误装迁移/卸载/重启），新增自动闸 `npm run verify:install` 进 `npm test`；并从 registry 真机验证 `dsh plugin add @240xu/dsh-message-ops@0.60.0` 可用 |
+| **安装方式合规** | 宿主侧通知明确：DSH 插件只能用 `dsh plugin add`，npm 装会双 Cordis、丢 pnpm patch、不进 bundles | README 新增「安装（必须用 dsh plugin，不要用 npm）」章节（正确命令/精确版本/三条验收/误装迁移/卸载/重启），新增自动闸 `npm run verify:install` 进 `npm test`；并从 registry 真机验证 `dsh plugin add @240xu/dsh-message-ops@0.61.0` 可用 |
 
 ## 0.55.0 – 0.59.0 变更摘要
 
@@ -2244,7 +2260,7 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | 0.58.0 | `GET /messages?since=<cursor>` 增量协议（重复打开 437B vs 全量 6.25MB）；写锁等待超时/断开取消（503 + `Retry-After`，`config.lockWaitTimeoutMs` 默认 10s）；Chrome 真机验收把面板 Lighthouse 从 96 拉到 **100**、console 0 warn |
 | 0.59.0 | 跨标签页失效同步（BroadcastChannel + 250ms 防抖，其它标签页面板走 `since` 增量，真机 +457ms）；横幅正文对比度 1.99→5.16:1（深色 9.51）；并发写坏日志**拒写**（seq 稠密/唯一校验，重复或缺口 → 409 且零字节变化） |
 
-当前规模：**1141 tests / 1137 pass / 4 skip / 0 todo / 0 fail**（`npm test`）；
+当前规模：**1142 tests / 1138 pass / 4 skip / 0 todo / 0 fail**（`npm test`）；
 `npm run bench:gate` 14 项性能/内存闸全绿（派生缓存 4/48 条、热读 p50 <1ms、
 尾窗命中 ~0.5ms、增量 4.6ms 且 10× 于全量、compact 504B/行）。
 
