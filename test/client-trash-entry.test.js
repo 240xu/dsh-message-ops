@@ -27,11 +27,19 @@ const entry = n => ({
   state: 'pending-move',
 })
 
-function backend({ entries = [], restoreStatus = 200 } = {}) {
+function backend({ entries = [], restoreStatus = 200, trashLocation = 'floating' } = {}) {
   const res = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body })
   return (url, init) => {
     const u = String(url)
     const method = (init && init.method) || 'GET'
+    // 0.64.0：胶囊只在偏好为 floating 时渲染；这些老用例默认切到 floating 保持原断言。
+    if (u.includes('/api/message-ops/prefs')) {
+      if (method === 'POST') {
+        const body = JSON.parse(init.body || '{}')
+        return res(200, { ok: true, prefs: { v: 1, trashLocation: body.trashLocation || trashLocation } })
+      }
+      return res(200, { ok: true, prefs: { v: 1, trashLocation } })
+    }
     if (u.includes('/api/message-ops/session/trash') && method === 'GET') return res(200, { ok: true, entries })
     if (u.includes('/api/message-ops/session/restore')) return res(restoreStatus, { ok: true, sessionId: 'session-trash1', title: '回收站会话 1' })
     if (u.includes('/api/message-ops/messages')) return res(200, { ok: true, running: false, session: { id: 'x' }, messages: [] })
@@ -123,4 +131,72 @@ test('源码契约：入口注册在 shell.overlay（不是 per-session 槽）',
   assert.match(src, /id: 'message-ops-trash-chip'/, '胶囊必须注册为独立 overlay 项')
   assert.match(src, /mopsTrashChip/, '胶囊必须有样式类')
   assert.match(src, /d\.trashOnly === true/, '面板必须处理 trashOnly 打开方式')
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 0.64.0 · 位置偏好：默认设置页不渲染胶囊；侧栏底部入口按位置出现
+// ═══════════════════════════════════════════════════════════════════════════
+const SIDEBAR_ID = 'message-ops-trash'
+
+test('默认位置 = 设置页：有回收站条目也不渲染右下角胶囊', async () => {
+  const timers = quarantineTimers()
+  const h = mountClient(src, { fetch: backend({ entries: [entry(1)], trashLocation: 'settings' }) })
+  try {
+    h.mount(h.component(CHIP_ID), {})
+    await h.settle()
+    assert.equal(h.findAll(n => n.type === 'button' && n.props.className === 'mopsTrashChip').length, 0, '设置页位置不得再出胶囊')
+  } finally {
+    h.dispose()
+    timers.restore()
+  }
+})
+
+test('侧栏底部位置：渲染带计数的侧栏入口；窄栏只留图标（可访问名称仍带计数）', async () => {
+  const timers = quarantineTimers()
+  const be = backend({ entries: [entry(1), entry(2)], trashLocation: 'sidebar' })
+  const h = mountClient(src, { fetch: be })
+  try {
+    const opened = []
+    h.g.window.addEventListener(OPEN_EVENT, e => opened.push(e.detail))
+    h.mount(h.component(SIDEBAR_ID), { wide: true })
+    await h.settle()
+    const btn = h.findAll(n => n.type === 'button' && n.props.className === 'mopsTrashShortcut')[0]
+    assert.ok(btn, '侧栏位置必须渲染快捷入口')
+    assert.match(String(btn.props['aria-label']), /2/, '可访问名称必须带计数')
+    assert.equal(h.findAll(n => n.type === 'button' && n.props.className === 'mopsTrashChip').length, 0, '侧栏位置不得再出浮层胶囊')
+    h.click(btn)
+    assert.deepEqual(opened, [{ trashOnly: true }], '点击必须派发回收站视图事件')
+  } finally {
+    h.dispose()
+    timers.restore()
+  }
+})
+
+test('侧栏窄栏（wide=false）：不渲染可见计数文本，但 aria 仍带计数', async () => {
+  const timers = quarantineTimers()
+  const h = mountClient(src, { fetch: backend({ entries: [entry(1)], trashLocation: 'sidebar' }) })
+  try {
+    h.mount(h.component(SIDEBAR_ID), { wide: false })
+    await h.settle()
+    const btn = h.findAll(n => n.type === 'button' && n.props.className === 'mopsTrashShortcut')[0]
+    assert.ok(btn)
+    assert.match(String(btn.props['aria-label']), /1/)
+    assert.equal(h.findAll(n => n.props && n.props.className === 'mopsTrashShortcutLabel').length, 0, '窄栏不渲染计数文本')
+  } finally {
+    h.dispose()
+    timers.restore()
+  }
+})
+
+test('设置页位置也不渲染侧栏入口（位置互斥）', async () => {
+  const timers = quarantineTimers()
+  const h = mountClient(src, { fetch: backend({ entries: [entry(1)], trashLocation: 'settings' }) })
+  try {
+    h.mount(h.component(SIDEBAR_ID), { wide: true })
+    await h.settle()
+    assert.equal(h.findAll(n => n.type === 'button' && n.props.className === 'mopsTrashShortcut').length, 0)
+  } finally {
+    h.dispose()
+    timers.restore()
+  }
 })

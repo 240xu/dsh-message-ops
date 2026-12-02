@@ -87,6 +87,35 @@
           TrashChip,
         ),
       )
+      // 0.64.0：回收站搬进设置页 —— 注册「消息操作」分区（列表 + 显示位置切换）。
+      // 分区在设置导航里常驻（它是配置处，位置选到别处也能从这里切回来）。
+      ctx.slots.inject('settings.section', () =>
+        ctx.slots.register(
+          {
+            name: 'settings.section',
+            // ⚠️ id 不能与 `conversation.session.header.actions` 的 `message-ops` 重名：
+            // 宿主按插槽分命名空间注册没问题，但测试 harness 与排障时常按 id 直取组件。
+            id: 'message-ops-settings',
+            order: 40,
+            label: () => __t('settings.nav'),
+            ...(__locale ? { locale: NS } : {}),
+          },
+          SettingsSection,
+        ),
+      )
+      // 0.64.0：可选快捷入口 —— 侧栏 footer（与宿主 Settings 行同排）。
+      // 组件自身按偏好为空时返回 null，因此这里无条件注册。
+      ctx.slots.inject('sidebar.footer.action', () =>
+        ctx.slots.register(
+          {
+            name: 'sidebar.footer.action',
+            id: 'message-ops-trash',
+            order: 90,
+            ...(__locale ? { locale: NS } : {}),
+          },
+          TrashSidebarShortcut,
+        ),
+      )
       installSidebarOps()
       installUserRevertInjector()
     }

@@ -1384,8 +1384,10 @@ async function restoreTrashUnderLock(ctx, trashId, peek) {
  * Permanently delete one trash entry.
  * @param {object} ctx 插件上下文
  * @param {string} trashId 回收站条目名
- * @param {{signal?: AbortSignal, timeoutMs?: number}} [opts] 排队超时/断连信号（透传给会话锁）
- * @returns {Promise<object>} 清理结果
+ * @param {{signal?: AbortSignal, timeoutMs?: number, force?: boolean}} [opts] 排队超时/断连信号
+ *   （透传给会话锁）+ `force`：宿主仍加载着会话时是否立即删整个会话目录
+ * @returns {Promise<object>} 清理结果（`deferred:true` = 只标记、等宿主重启；
+ *   `forced:true` = 本次越过宿主占用直接删掉）
  */
 export async function purgeTrash(ctx, trashId, opts) {
   assertTrashId(trashId)
@@ -1411,19 +1413,24 @@ export async function purgeTrash(ctx, trashId, opts) {
       }
       return { ok: true, trashId, corrupt: true }
     }
-    return purgeTrashUnderLock(ctx, trashId, fresh.manifest)
+    return purgeTrashUnderLock(ctx, trashId, fresh.manifest, {
+      force: Boolean(opts && opts.force === true),
+    })
   }, opts)
 }
 
-async function purgeTrashUnderLock(ctx, trashId, peek) {
+async function purgeTrashUnderLock(ctx, trashId, peek, opts = {}) {
   const root = path.join(trashRoot(), trashId)
   if (!fs.existsSync(root)) throw new OpsError('trash entry not found', 404)
   const manifest = peek
   if (manifest.state === 'pending-move') {
-    // 文件从未搬走：live 时绝不能删（宿主可能按路径重开日志，删掉会让它写到一个
-    // 新文件里 → 半截日志）。0.63.0 起不再把这个状态当错误：用户已经表达了
-    // 「现在就永久删除」的意图，记到清单里，宿主下次启动（apply 期 sweep）自动完成。
-    if (liveSessionId(ctx, manifest.sessionId) !== null) {
+    // 文件从未搬走：live 时默认不删（宿主每批追加都按路径 `open(path,'a')`，删文件
+    // 会在旧路径重新长出一个无 header 的半截日志）。两条出口：
+    //   · 默认 → 记 purgePending，宿主下次启动（apply 期 sweep）自动完成；
+    //   · force（0.64.0）→ 用户显式要求「现在就删」：删**整个会话目录**（父目录
+    //     消失后，宿主下一次 open 得到 ENOENT 而不是新建文件），并清宿主元数据。
+    //     代价：仍开着该会话的标签页再发送会写入失败（UI 已二次确认告知）。
+    if (liveSessionId(ctx, manifest.sessionId) !== null && opts.force !== true) {
       manifest.purgePending = true
       manifest.purgePendingAt = Date.now()
       try {
@@ -1437,6 +1444,11 @@ async function purgeTrashUnderLock(ctx, trashId, peek) {
         deferred: true,
         reason: 'session is still loaded in the host; its files are removed when the host next starts',
       }
+    }
+    if (opts.force === true && liveSessionId(ctx, manifest.sessionId) !== null && agentRunning(ctx, manifest.sessionId)) {
+      // 强制删除不能与正在跑的回合抢文件：运行中的写会让宿主每批 append 命中一个
+      // 正在被我们删的目录。先停下来，再强制。
+      throw new OpsError('session is running; stop it before forcing deletion', 409)
     }
     const { target } = restoreTarget(manifest, 'purge')
     try {
@@ -1454,5 +1466,6 @@ async function purgeTrashUnderLock(ctx, trashId, peek) {
   // archive·pin 集合）。best-effort：失败只回报 warnings，不阻断 purge
   // —— 文件是权威，元数据清不掉最多是宿主侧残留，UI 已不可见。
   const warnings = await purgeHostMetadata(ctx, manifest)
-  return { ok: true, trashId, ...(warnings.length ? { warnings } : {}) }
+  const forced = opts.force === true && manifest.state === 'pending-move'
+  return { ok: true, trashId, ...(forced ? { forced: true } : {}), ...(warnings.length ? { warnings } : {}) }
 }

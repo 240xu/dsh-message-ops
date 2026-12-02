@@ -149,6 +149,9 @@
       const [deleteError, setDeleteError] = useState(null)
       const [confirmAction, setConfirmAction] = useState(null)
       const [purgeId, setPurgeId] = useState(null)
+      // 0.64.0：回收站「延后删除」后的强制出口 —— 记住是哪一条 + 是否已进入确认态。
+      const [deferredPurge, setDeferredPurge] = useState(null)
+      const [forceArm, setForceArm] = useState(null)
       const [childId, setChildId] = useState(null)
       const [busy, setBusy] = useState('')
       const [error, setError] = useState(null)
@@ -1031,8 +1034,11 @@
             if (r.data && r.data.deferred === true) {
               // 0.63.0：宿主仍加载着会话 → 文件不能现在删；服务端已写进清单，
               // 宿主下次启动时由 apply 期 sweep 完成。条目保留并标注状态。
+              // 0.64.0：横幅改由 deferredPurge 渲染 —— 它带上「仍然立即删除」的强制出口。
               setPurgeId(null)
-              setDone(t('panel.purgeDeferred'))
+              setDone('')
+              setDeferredPurge({ trashId, title: (r.data && r.data.title) || null })
+              setForceArm(null)
               setAnnounce(t('panel.purgeDeferred'))
               loadTrash()
               emitChanged({ kind: 'session-purge' })
@@ -1056,6 +1062,44 @@
         },
         [busy, loadTrash, purgeId, t],
       )
+
+      /**
+       * 0.64.0：延后删除之后的**强制**出口。
+       *
+       * 第一次点击只进入确认态（按钮文案切换），第二次才 POST `force:true`；
+       * 服务端会删掉整个会话目录（父目录消失 → 宿主下一次 append 得到 ENOENT，
+       * 不会在旧路径新建半截日志），并清投影/工作区/归档元数据。
+       */
+      const forcePurge = useCallback(async () => {
+        if (!deferredPurge || busy) return
+        const trashId = deferredPurge.trashId
+        if (forceArm !== trashId) {
+          setForceArm(trashId)
+          return
+        }
+        setBusy('force:' + trashId)
+        setError(null)
+        try {
+          const r = await postPurgeEntry(trashId, { force: true })
+          if (!r.ok) throw opsError(r.status, r.data)
+          setTrash(prev => prev.filter(x => x.trashId !== trashId))
+          setPurgeId(null)
+          setDeferredPurge(null)
+          setForceArm(null)
+          setDone(t('panel.purgedForced'))
+          setAnnounce(t('panel.purgedForced'))
+          emitChanged({ kind: 'session-purge' })
+        } catch (reason) {
+          setError(timeoutText(reason, t('errorPrefix')))
+          if (isTrashEntryStale(reason)) {
+            loadTrash()
+            setDeferredPurge(null)
+            setForceArm(null)
+          }
+        } finally {
+          setBusy('')
+        }
+      }, [busy, deferredPurge, forceArm, loadTrash, t])
 
       // 0.33.9（React #310）：hook 必须在**任何条件 return 之前**。
       // 单趟计数（原先 3 次 filter + 每帧重算）。
@@ -1265,6 +1309,33 @@
               : null,
             (actionError || error) && !confirmAction
               ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, actionError || error)
+              : null,
+            deferredPurge && !confirmAction
+              ? React.createElement(
+                  'div',
+                  { className: 'mopsBanner warn', role: 'status' },
+                  React.createElement('span', null, t('panel.purgeDeferred')),
+                  React.createElement('span', { className: 'mopsBannerHint' }, t('panel.forcePurgeHint')),
+                  React.createElement(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'mopsAction danger',
+                      style: { marginLeft: 10 },
+                      disabled: !!busy,
+                      'aria-label':
+                        forceArm === deferredPurge.trashId
+                          ? t('panel.forcePurgeConfirm')
+                          : t('panel.forcePurge'),
+                      onClick: () => void forcePurge(),
+                    },
+                    busy === 'force:' + deferredPurge.trashId
+                      ? t('panel.busy')
+                      : forceArm === deferredPurge.trashId
+                        ? t('panel.forcePurgeConfirm')
+                        : t('panel.forcePurge'),
+                  ),
+                )
               : null,
             done
               ? React.createElement(
@@ -1714,78 +1785,14 @@
                             t('panel.retry'),
                           ),
                         )
-                      : trash.length === 0
-                        ? React.createElement('div', { className: 'mopsEmpty' }, t('panel.trashEmpty'))
-                        : trash.map(item => {
-                            // 0.56.0（a11y）：每行两个按钮的可见文案完全一样，读屏按名字列
-                            // 按钮时分不清是哪条会话 —— 名称里补标题（title 缺失用「未命名会话」，
-                            // 与可见标题同一口径）。
-                            const entryTitle = item.title || t('panel.untitled')
-                            return React.createElement(
-                              'div',
-                              { className: 'mopsTrashItem', key: item.trashId },
-                              React.createElement(
-                                'div',
-                                { className: 'mopsTrashMain' },
-                                React.createElement('div', { className: 'mopsTrashTitle' }, entryTitle),
-                                React.createElement(
-                                  'div',
-                                  { className: 'mopsTrashMeta' },
-                                  // 0.47.3（真机 UI 复核 finding）：`moving` 是删除中断留下的孤儿，
-                                  // 服务端**永不自动清理**（只能人工 purge）→ 显示到期时间会误导。
-                                  (item.sessionId || t('panel.trashManual')) +
-                                    (item.state === 'moving'
-                                      ? ' · ' + t('panel.trashManualExpiry')
-                                      : item.expiresAt
-                                        ? ' · ' + t('panel.expires') + ' ' + new Date(item.expiresAt).toLocaleDateString()
-                                        : '') +
-                                    // 0.63.0：pending-move 的文件还在宿主手里，用户点「永久删除」
-                                    // 只会得到「重启后自动删除」——提前把状态说清楚。
-                                    (item.state === 'pending-move'
-                                      ? ' · ' + t(item.purgePending ? 'panel.trashPendingPurge' : 'panel.trashPendingMove')
-                                      : ''),
-                                ),
-                              ),
-                              // 0.42.0（srv-audit D9/D10）：异常态条目不提供 Restore ——
-                              // moving（删除中断、仅存副本留作人工恢复）与 corrupt（清单损坏）
-                              // 调用恢复只会拿到 409，摆一个必错按钮是坏交互。
-                              item.state === 'moving' || item.state === 'corrupt' || item.corrupt === true
-                                ? React.createElement(
-                                    'span',
-                                    { className: 'mopsTrashNote' },
-                                    item.state === 'corrupt' || item.corrupt === true ? t('panel.trashCorrupt') : t('panel.trashMoving'),
-                                  )
-                                : React.createElement(
-                                    'button',
-                                    {
-                                      type: 'button',
-                                      className: 'mopsAction',
-                                      'aria-label': t('panel.restoreEntry', { title: entryTitle }),
-                                      disabled: !!busy,
-                                      onClick: () => restoreEntry(item.trashId),
-                                    },
-                                    busy === 'restore:' + item.trashId ? t('panel.busy') : t('panel.restore'),
-                                  ),
-                              React.createElement(
-                                'button',
-                                {
-                                  type: 'button',
-                                  className: 'mopsAction danger',
-                                  'aria-label':
-                                    purgeId === item.trashId
-                                      ? t('panel.purgeConfirmEntry', { title: entryTitle })
-                                      : t('panel.purgeEntry', { title: entryTitle }),
-                                  disabled: !!busy,
-                                  onClick: () => purgeEntry(item.trashId),
-                                },
-                                busy === 'purge:' + item.trashId
-                                  ? t('panel.busy')
-                                  : purgeId === item.trashId
-                                    ? t('panel.purgeConfirm')
-                                    : t('panel.purge'),
-                              ),
-                            )
-                          }),
+                      : React.createElement(TrashRows, {
+                          entries: trash,
+                          busy,
+                          purgeId,
+                          t,
+                          onRestore: restoreEntry,
+                          onPurge: purgeEntry,
+                        }),
                 ),
           ),
           React.createElement(

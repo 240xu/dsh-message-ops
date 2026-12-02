@@ -58,8 +58,9 @@ test('面板写入口：503 → 一次 600ms 退避重试，最终用本地化�
     assert.ok(flatPanel.includes('postWithLockRetry(' + endpoint), endpoint + ' 必须走 postWithLockRetry')
     assert.equal(flatPanel.includes('fetchWithTimeout(' + endpoint), false, endpoint + ' 不得再直接 fetch（会绕过重试策略）')
   }
-  // 0.62.0：新增侧栏删除对话框这一个入口（面板 4 + 对话框 1 = 5）。
-  assert.equal((flatBundleFor503.match(/postWithLockRetry\('/g) || []).length, 5, '恰好面板 4 个 + 对话框 1 个写入口使用该 helper')
+  // 0.64.0：写入口都收敛到这个共享出口 —— 面板 4、侧栏删除对话框 1、偏好保存 1、
+  // 回收站恢复/永久删除（共享动作层）2 = 8。数字变化本身就是“又接了一个写入口”的证据。
+  assert.equal((flatBundleFor503.match(/postWithLockRetry\('/g) || []).length, 8, '写入口必须全部走 postWithLockRetry（面板 4 + 对话框 1 + 偏好 1 + 回收站 2）')
 })
 
 // ═══════════════════════════════════════════════════════════════════════════

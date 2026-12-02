@@ -950,6 +950,26 @@ window.__ModuleLoader__.load({
       'panel.purgeConfirm': '再点一次永久删除',
       'panel.restored': '会话已恢复',
       'panel.purged': '回收站条目已永久删除',
+      // 0.64.0：宿主仍加载着会话时的强制删除（危险动作，二次确认）+ 设置页分区。
+      'panel.forcePurge': '仍然立即删除',
+      'panel.forcePurgeConfirm': '再次点击确认强制删除',
+      'panel.forcePurgeHint': '文件仍被宿主占用；强制删除会立即移除整个会话目录，不可撤销。',
+      'panel.purgedForced': '已强制删除（无需重启宿主）',
+      'settings.nav': '消息操作',
+      'settings.title': '消息操作',
+      'settings.subtitle': '回收站与入口设置。',
+      'settings.trash': '回收站',
+      'settings.openTrash': '打开回收站',
+      'settings.openTrashHint': '在面板里管理回收站（恢复或永久删除）。',
+      'settings.location': '回收站入口显示位置',
+      'settings.locationSettings': '设置页（默认）',
+      'settings.locationSettingsHint': '只在设置页显示回收站，不占用其它界面。',
+      'settings.locationSidebar': '侧栏底部',
+      'settings.locationSidebarHint': '在侧栏底部（Settings 旁边）显示回收站入口与计数。',
+      'settings.locationFloating': '浮层胶囊',
+      'settings.locationFloatingHint': '在右下角显示「回收站 · N」胶囊（旧版位置）。',
+      'settings.saved': '设置已保存',
+      'settings.saveFailed': '保存设置失败：',
       'panel.expires': '到期',
       'panel.busy': '处理中…',
       // 0.62.0：侧栏菜单项由「消息操作」换成「删除会话」（两级确认，见 86-session-delete）。
@@ -1117,6 +1137,25 @@ window.__ModuleLoader__.load({
       'panel.purgeConfirm': 'Click again to delete forever',
       'panel.restored': 'Session restored',
       'panel.purged': 'Trash entry permanently deleted',
+      'panel.forcePurge': 'Delete now anyway',
+      'panel.forcePurgeConfirm': 'Click again to force deletion',
+      'panel.forcePurgeHint': 'The files are still held by the host; forcing removes the whole session directory now and cannot be undone.',
+      'panel.purgedForced': 'Force-deleted (no host restart needed)',
+      'settings.nav': 'Message ops',
+      'settings.title': 'Message ops',
+      'settings.subtitle': 'Trash and entry preferences.',
+      'settings.trash': 'Trash',
+      'settings.openTrash': 'Open trash',
+      'settings.openTrashHint': 'Manage the trash from the panel (restore or delete permanently).',
+      'settings.location': 'Trash entry location',
+      'settings.locationSettings': 'Settings page (default)',
+      'settings.locationSettingsHint': 'Show the trash only in Settings; nothing else is taken over.',
+      'settings.locationSidebar': 'Sidebar footer',
+      'settings.locationSidebarHint': 'Show a trash entry with its count in the sidebar footer, next to Settings.',
+      'settings.locationFloating': 'Floating chip',
+      'settings.locationFloatingHint': 'Show the "Trash · N" chip at the bottom right (previous location).',
+      'settings.saved': 'Preference saved',
+      'settings.saveFailed': 'Could not save the preference: ',
       'panel.expires': 'expires',
       'panel.busy': 'Working…',
       'menu.deleteSession': 'Delete session',
@@ -1464,6 +1503,30 @@ window.__ModuleLoader__.load({
           '.mopsConfirm input{height:34px;border:1px solid var(--dsw-alias-border-l2,#d8d8d8);background:transparent;color:inherit;padding:0 9px;font:inherit;font-size:13px}',
           '.mopsConfirm input:disabled{opacity:.5}',
           '.mopsConfirmRow{display:flex;gap:8px;margin-top:4px}',
+          // 0.64.0：共享回收站列表容器用 display:contents —— rows 直接成为父 flex 的
+          // 子项，面板里与设置页里都不改变既有布局。
+          '.mopsTrashList{display:contents}',
+          // 0.64.0：侧栏 footer 快捷入口（与宿主 Settings 行同排，窄栏只显示图标）。
+          '.mopsTrashShortcut{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border:none;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font:inherit;font-size:12px;line-height:1.3;cursor:pointer}',
+          '.mopsTrashShortcut:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14));color:var(--dsw-alias-label-primary,#0f1115)}',
+          '.mopsTrashShortcut:focus-visible{outline:2px solid var(--dsw-alias-interactive-border-focus,#2f6feb);outline-offset:2px}',
+          '.mopsTrashShortcutLabel{font-variant-numeric:tabular-nums}',
+          // 0.64.0：设置页「消息操作」分区（设置面板的内容列里，不套面板自己的框）。
+          '.mopsSettingsSection{display:flex;flex-direction:column;gap:18px;padding:4px 2px 18px}',
+          '.mopsSettingsTitle{margin:0;font-size:16px;font-weight:600;line-height:22px}',
+          '.mopsSettingsSub{margin:-10px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b)}',
+          '.mopsSettingsBlock{display:flex;flex-direction:column;gap:8px}',
+          '.mopsSettingsBlockTitle{margin:0;font-size:13px;font-weight:600;line-height:20px}',
+          '.mopsSettingsBlockHint{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b)}',
+          '.mopsSettingsBlockHead{display:flex;align-items:center;justify-content:space-between;gap:12px}',
+          '.mopsSettingsOption{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);border-radius:8px;cursor:pointer}',
+          '.mopsSettingsOption:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.08))}',
+          '.mopsSettingsOption:focus-within{outline:2px solid var(--dsw-alias-interactive-border-focus,#2f6feb);outline-offset:1px}',
+          '.mopsSettingsOption input{margin:3px 0 0;flex:none}',
+          '.mopsSettingsOptionText{display:flex;flex-direction:column;gap:2px}',
+          '.mopsSettingsOptionTitle{font-size:13px;line-height:19px}',
+          '.mopsSettingsOptionHint{font-size:12px;line-height:17px;color:var(--dsw-alias-label-secondary,#61666b)}',
+          '.mopsBannerHint{margin-left:6px;font-size:11px;opacity:.85}',
           '.mopsTrashItem{display:flex;align-items:center;gap:10px;padding:11px 18px;border-bottom:1px solid var(--dsw-alias-border-l1,#f0f0f0)}',
           '.mopsTrashMain{flex:1;min-width:0}',
           '.mopsTrashTitle{font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
@@ -1632,6 +1695,9 @@ window.__ModuleLoader__.load({
       const [deleteError, setDeleteError] = useState(null)
       const [confirmAction, setConfirmAction] = useState(null)
       const [purgeId, setPurgeId] = useState(null)
+      // 0.64.0：回收站「延后删除」后的强制出口 —— 记住是哪一条 + 是否已进入确认态。
+      const [deferredPurge, setDeferredPurge] = useState(null)
+      const [forceArm, setForceArm] = useState(null)
       const [childId, setChildId] = useState(null)
       const [busy, setBusy] = useState('')
       const [error, setError] = useState(null)
@@ -2514,8 +2580,11 @@ window.__ModuleLoader__.load({
             if (r.data && r.data.deferred === true) {
               // 0.63.0：宿主仍加载着会话 → 文件不能现在删；服务端已写进清单，
               // 宿主下次启动时由 apply 期 sweep 完成。条目保留并标注状态。
+              // 0.64.0：横幅改由 deferredPurge 渲染 —— 它带上「仍然立即删除」的强制出口。
               setPurgeId(null)
-              setDone(t('panel.purgeDeferred'))
+              setDone('')
+              setDeferredPurge({ trashId, title: (r.data && r.data.title) || null })
+              setForceArm(null)
               setAnnounce(t('panel.purgeDeferred'))
               loadTrash()
               emitChanged({ kind: 'session-purge' })
@@ -2539,6 +2608,44 @@ window.__ModuleLoader__.load({
         },
         [busy, loadTrash, purgeId, t],
       )
+
+      /**
+       * 0.64.0：延后删除之后的**强制**出口。
+       *
+       * 第一次点击只进入确认态（按钮文案切换），第二次才 POST `force:true`；
+       * 服务端会删掉整个会话目录（父目录消失 → 宿主下一次 append 得到 ENOENT，
+       * 不会在旧路径新建半截日志），并清投影/工作区/归档元数据。
+       */
+      const forcePurge = useCallback(async () => {
+        if (!deferredPurge || busy) return
+        const trashId = deferredPurge.trashId
+        if (forceArm !== trashId) {
+          setForceArm(trashId)
+          return
+        }
+        setBusy('force:' + trashId)
+        setError(null)
+        try {
+          const r = await postPurgeEntry(trashId, { force: true })
+          if (!r.ok) throw opsError(r.status, r.data)
+          setTrash(prev => prev.filter(x => x.trashId !== trashId))
+          setPurgeId(null)
+          setDeferredPurge(null)
+          setForceArm(null)
+          setDone(t('panel.purgedForced'))
+          setAnnounce(t('panel.purgedForced'))
+          emitChanged({ kind: 'session-purge' })
+        } catch (reason) {
+          setError(timeoutText(reason, t('errorPrefix')))
+          if (isTrashEntryStale(reason)) {
+            loadTrash()
+            setDeferredPurge(null)
+            setForceArm(null)
+          }
+        } finally {
+          setBusy('')
+        }
+      }, [busy, deferredPurge, forceArm, loadTrash, t])
 
       // 0.33.9（React #310）：hook 必须在**任何条件 return 之前**。
       // 单趟计数（原先 3 次 filter + 每帧重算）。
@@ -2748,6 +2855,33 @@ window.__ModuleLoader__.load({
               : null,
             (actionError || error) && !confirmAction
               ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, actionError || error)
+              : null,
+            deferredPurge && !confirmAction
+              ? React.createElement(
+                  'div',
+                  { className: 'mopsBanner warn', role: 'status' },
+                  React.createElement('span', null, t('panel.purgeDeferred')),
+                  React.createElement('span', { className: 'mopsBannerHint' }, t('panel.forcePurgeHint')),
+                  React.createElement(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'mopsAction danger',
+                      style: { marginLeft: 10 },
+                      disabled: !!busy,
+                      'aria-label':
+                        forceArm === deferredPurge.trashId
+                          ? t('panel.forcePurgeConfirm')
+                          : t('panel.forcePurge'),
+                      onClick: () => void forcePurge(),
+                    },
+                    busy === 'force:' + deferredPurge.trashId
+                      ? t('panel.busy')
+                      : forceArm === deferredPurge.trashId
+                        ? t('panel.forcePurgeConfirm')
+                        : t('panel.forcePurge'),
+                  ),
+                )
               : null,
             done
               ? React.createElement(
@@ -3197,78 +3331,14 @@ window.__ModuleLoader__.load({
                             t('panel.retry'),
                           ),
                         )
-                      : trash.length === 0
-                        ? React.createElement('div', { className: 'mopsEmpty' }, t('panel.trashEmpty'))
-                        : trash.map(item => {
-                            // 0.56.0（a11y）：每行两个按钮的可见文案完全一样，读屏按名字列
-                            // 按钮时分不清是哪条会话 —— 名称里补标题（title 缺失用「未命名会话」，
-                            // 与可见标题同一口径）。
-                            const entryTitle = item.title || t('panel.untitled')
-                            return React.createElement(
-                              'div',
-                              { className: 'mopsTrashItem', key: item.trashId },
-                              React.createElement(
-                                'div',
-                                { className: 'mopsTrashMain' },
-                                React.createElement('div', { className: 'mopsTrashTitle' }, entryTitle),
-                                React.createElement(
-                                  'div',
-                                  { className: 'mopsTrashMeta' },
-                                  // 0.47.3（真机 UI 复核 finding）：`moving` 是删除中断留下的孤儿，
-                                  // 服务端**永不自动清理**（只能人工 purge）→ 显示到期时间会误导。
-                                  (item.sessionId || t('panel.trashManual')) +
-                                    (item.state === 'moving'
-                                      ? ' · ' + t('panel.trashManualExpiry')
-                                      : item.expiresAt
-                                        ? ' · ' + t('panel.expires') + ' ' + new Date(item.expiresAt).toLocaleDateString()
-                                        : '') +
-                                    // 0.63.0：pending-move 的文件还在宿主手里，用户点「永久删除」
-                                    // 只会得到「重启后自动删除」——提前把状态说清楚。
-                                    (item.state === 'pending-move'
-                                      ? ' · ' + t(item.purgePending ? 'panel.trashPendingPurge' : 'panel.trashPendingMove')
-                                      : ''),
-                                ),
-                              ),
-                              // 0.42.0（srv-audit D9/D10）：异常态条目不提供 Restore ——
-                              // moving（删除中断、仅存副本留作人工恢复）与 corrupt（清单损坏）
-                              // 调用恢复只会拿到 409，摆一个必错按钮是坏交互。
-                              item.state === 'moving' || item.state === 'corrupt' || item.corrupt === true
-                                ? React.createElement(
-                                    'span',
-                                    { className: 'mopsTrashNote' },
-                                    item.state === 'corrupt' || item.corrupt === true ? t('panel.trashCorrupt') : t('panel.trashMoving'),
-                                  )
-                                : React.createElement(
-                                    'button',
-                                    {
-                                      type: 'button',
-                                      className: 'mopsAction',
-                                      'aria-label': t('panel.restoreEntry', { title: entryTitle }),
-                                      disabled: !!busy,
-                                      onClick: () => restoreEntry(item.trashId),
-                                    },
-                                    busy === 'restore:' + item.trashId ? t('panel.busy') : t('panel.restore'),
-                                  ),
-                              React.createElement(
-                                'button',
-                                {
-                                  type: 'button',
-                                  className: 'mopsAction danger',
-                                  'aria-label':
-                                    purgeId === item.trashId
-                                      ? t('panel.purgeConfirmEntry', { title: entryTitle })
-                                      : t('panel.purgeEntry', { title: entryTitle }),
-                                  disabled: !!busy,
-                                  onClick: () => purgeEntry(item.trashId),
-                                },
-                                busy === 'purge:' + item.trashId
-                                  ? t('panel.busy')
-                                  : purgeId === item.trashId
-                                    ? t('panel.purgeConfirm')
-                                    : t('panel.purge'),
-                              ),
-                            )
-                          }),
+                      : React.createElement(TrashRows, {
+                          entries: trash,
+                          busy,
+                          purgeId,
+                          t,
+                          onRestore: restoreEntry,
+                          onPurge: purgeEntry,
+                        }),
                 ),
           ),
           React.createElement(
@@ -7173,33 +7243,116 @@ window.__ModuleLoader__.load({
         })
     }
 
-    // ══ 88-trash-chip · 空工作区/无会话时的回收站入口（0.54.0） ══
+    // ══ 87-trash-shared · 回收站共享层（0.64.0）════
     //
-    // 缺陷（旧宿主实测）：面板唯一入口在「会话头部动作」槽，属于 per-session。
-    // 用户把工作区里**最后一个**会话删进回收站后，侧栏空、主区回「选择工作区」，
-    // 手里没有任何 UI 入口能进回收站恢复 —— 回收站里的会话在 UI 上等于永久丢失。
-    //
-    // 修法：在 `shell.overlay`（shell 级、任何页面状态都在）渲染一个只在回收站
-    // **非空**时才出现的小胶囊；点击打开面板的回收站 tab（不需要 sessionId）。
-    // 不轮询：mount 时拉一次，之后靠 `dsh-message-ops:changed`（写操作后广播）与
-    // 会话切换事件刷新，外加 5 分钟兜底重拉（回收站条目会自行过期）。
-    const TRASH_CHIP_POLL_MS = 300000
+    // 设置页的「消息操作」分区与面板的回收站 Tab 都管理同一批回收站条目。这里只放
+    // **共用的事实与动作**，状态机各自持有：
+    //   · 界面偏好（目前只有“回收站入口显示位置”）的读写与缓存；
+    //   · 回收站条目的读 / 恢复 / 永久删除（含 force）三个网络出口；
+    //   · `TrashRows` 纯渲染：行标题、到期/状态注记、恢复与永久删除按钮（两击确认）。
+    // 面板把它当渲染器；设置分区把它当列表本体 —— 文案与 a11y 名称不会漂成两套。
 
-    function TrashChip(props) {
-      const t = (props && props.t) || __t
+    /** 三个显示位置（与服务端 `src/prefs.js` 的枚举同源）。 */
+    var TRASH_LOCATIONS = ['settings', 'sidebar', 'floating']
+    /** 偏好缓存：先读文件，读不到/失败都按默认（入口在设置页）。 */
+    var __uiPrefs = { v: 1, trashLocation: 'settings' }
+
+    /** 当前偏好（同步读缓存；组件用 `useUiPrefs()` 订阅变化）。 */
+    function uiPrefs() {
+      return __uiPrefs
+    }
+
+    /** 读偏好（GET /prefs）；失败保留缓存，不抛给 UI。 */
+    async function loadUiPrefs() {
+      try {
+        const r = await readOpsJson(await fetchWithTimeout('/api/message-ops/prefs', undefined, __readTimeoutMs))
+        if (!r.ok) return __uiPrefs
+        const next = r.data && r.data.prefs
+        if (next && TRASH_LOCATIONS.indexOf(next.trashLocation) >= 0) {
+          __uiPrefs = { v: 1, trashLocation: next.trashLocation }
+        }
+        return __uiPrefs
+      } catch {
+        return __uiPrefs
+      }
+    }
+
+    /** 写偏好（POST /prefs）；成功后更新缓存并广播失效（其它标签页/胶囊跟着换位置）。 */
+    async function saveUiPrefs(patch) {
+      const r = await postWithLockRetry('/api/message-ops/prefs', patch)
+      if (!r.ok) throw opsError(r.status, r.data)
+      const next = r.data && r.data.prefs
+      if (next && TRASH_LOCATIONS.indexOf(next.trashLocation) >= 0) {
+        __uiPrefs = { v: 1, trashLocation: next.trashLocation }
+      }
+      emitChanged({ kind: 'prefs' })
+      return __uiPrefs
+    }
+
+    /** 订阅偏好变化（本页事件 + 其它标签页广播），返回当前偏好。 */
+    function useUiPrefs() {
       useLocaleRevision()
-      const [count, setCount] = useState(0)
-      const reqSeq = useRef(0)
+      const [prefs, setPrefs] = useState(__uiPrefs)
+      useEffect(() => {
+        let alive = true
+        const refresh = () => {
+          loadUiPrefs().then(next => {
+            if (alive && next) setPrefs({ ...next })
+          })
+        }
+        void refresh()
+        const onChanged = () => refresh()
+        window.addEventListener(CHANGED_EVENT, onChanged)
+        // 只在「偏好变化」的广播上重读：回收站的增删由 `useTrashEntries` 订阅并重读，
+        // 两处都订阅会让一次广播变成两次防抖投递（胶囊测试实测 2 ≠ 1）。
+        const offXtab = subscribeXtabChanges(change => {
+          if (change && change.kind === 'prefs') refresh()
+        })
+        return () => {
+          alive = false
+          window.removeEventListener(CHANGED_EVENT, onChanged)
+          if (offXtab) offXtab()
+        }
+      }, [])
+      return prefs
+    }
+
+    /** GET /session/trash → 条目数组（失败抛 opsError）。 */
+    async function fetchTrashEntries() {
+      const r = await readOpsJson(await fetchWithTimeout('/api/message-ops/session/trash', undefined, __readTimeoutMs))
+      if (!r.ok) throw opsError(r.status, r.data)
+      return Array.isArray(r.data.entries) ? r.data.entries : []
+    }
+
+    /** POST restore；返回 readOpsJson 结果（调用方判 `ok`）。 */
+    function postRestoreEntry(trashId) {
+      return postWithLockRetry('/api/message-ops/session/restore', { trashId })
+    }
+
+    /** POST purge；`force` 只在宿主仍加载着会话时使用（删整个会话目录，不可撤销）。 */
+    function postPurgeEntry(trashId, options) {
+      const body = options && options.force === true ? { trashId, force: true } : { trashId }
+      return postWithLockRetry('/api/message-ops/session/purge', body)
+    }
+
+    /** 回收站计数与条目：面板/设置分区/胶囊共用同一套读取与失效订阅。 */
+    function useTrashEntries() {
+      const [entries, setEntries] = useState([])
+      const [state, setState] = useState('idle')
+      const [error, setError] = useState(null)
+      const seq = useRef(0)
       const load = useCallback(async () => {
-        const requestId = ++reqSeq.current
+        const requestId = ++seq.current
         try {
-          const r = await readOpsJson(await fetchWithTimeout('/api/message-ops/session/trash', undefined, __readTimeoutMs))
-          if (requestId !== reqSeq.current) return
-          if (!r.ok) return
-          const entries = Array.isArray(r.data.entries) ? r.data.entries : []
-          setCount(entries.length)
-        } catch {
-          /* 入口探测失败不打扰用户：保持上一次读数 */
+          const next = await fetchTrashEntries()
+          if (requestId !== seq.current) return
+          setEntries(next)
+          setState('ready')
+          setError(null)
+        } catch (reason) {
+          if (requestId !== seq.current) return
+          setState('error')
+          setError(errText(reason, __t('errorPrefix')))
         }
       }, [])
       useEffect(() => {
@@ -7207,10 +7360,9 @@ window.__ModuleLoader__.load({
         const onChanged = () => void load()
         window.addEventListener(CHANGED_EVENT, onChanged)
         window.addEventListener(SESSION_EVENT, onChanged)
-        // 0.59.0：其它标签页/窗口删/恢复/永久删除会话后也要重读计数。
-        // 不可见标签页由总线延后到 visibilitychange；卸载即退订并 close 通道。
-        const offXtab = subscribeXtabChanges(() => void load())
-        const timer = setTimeout(() => void load(), TRASH_CHIP_POLL_MS)
+        const offXtab = subscribeXtabChanges(onChanged)
+        // 回收站条目会自行过期；5 分钟兜底重拉（与胶囊一致）。
+        const timer = setTimeout(() => void load(), 300000)
         return () => {
           window.removeEventListener(CHANGED_EVENT, onChanged)
           window.removeEventListener(SESSION_EVENT, onChanged)
@@ -7218,6 +7370,139 @@ window.__ModuleLoader__.load({
           clearTimeout(timer)
         }
       }, [load])
+      return { entries, state, error, reload: load }
+    }
+
+    /**
+     * 回收站行渲染（纯展示 + 回调，自身不请求）。
+     *
+     * @param {object} props entries/busy/purgeId/t 来自调用方状态机；
+     *   onRestore/onPurge 由调用方实现（两击确认的状态也在调用方）
+     * @returns {object} React 节点
+     */
+    function TrashRows(props) {
+      const t = (props && props.t) || __t
+      const entries = Array.isArray(props && props.entries) ? props.entries : []
+      if (entries.length === 0) return React.createElement('div', { className: 'mopsEmpty' }, t('panel.trashEmpty'))
+      return React.createElement(
+        'div',
+        { className: 'mopsTrashList' },
+        entries.map(item => {
+          // 0.56.0（a11y）：每行两个按钮的可见文案完全一样，读屏按名字列按钮时
+          // 分不清是哪条会话 —— 名称里补标题（title 缺失用「未命名会话」）。
+          const entryTitle = item.title || t('panel.untitled')
+          return React.createElement(
+            'div',
+            { className: 'mopsTrashItem', key: item.trashId },
+            React.createElement(
+              'div',
+              { className: 'mopsTrashMain' },
+              React.createElement('div', { className: 'mopsTrashTitle' }, entryTitle),
+              React.createElement(
+                'div',
+                { className: 'mopsTrashMeta' },
+                (item.sessionId || t('panel.trashManual')) +
+                  (item.state === 'moving'
+                    ? ' · ' + t('panel.trashManualExpiry')
+                    : item.expiresAt
+                      ? ' · ' + t('panel.expires') + ' ' + new Date(item.expiresAt).toLocaleDateString()
+                      : '') +
+                  (item.state === 'pending-move'
+                    ? ' · ' + t(item.purgePending ? 'panel.trashPendingPurge' : 'panel.trashPendingMove')
+                    : ''),
+              ),
+            ),
+            item.state === 'moving' || item.state === 'corrupt' || item.corrupt === true
+              ? React.createElement(
+                  'span',
+                  { className: 'mopsTrashNote' },
+                  item.state === 'corrupt' || item.corrupt === true ? t('panel.trashCorrupt') : t('panel.trashMoving'),
+                )
+              : React.createElement(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'mopsAction',
+                    'aria-label': t('panel.restoreEntry', { title: entryTitle }),
+                    disabled: !!props.busy,
+                    onClick: () => props.onRestore(item.trashId),
+                  },
+                  props.busy === 'restore:' + item.trashId ? t('panel.busy') : t('panel.restore'),
+                ),
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                className: 'mopsAction danger',
+                'aria-label':
+                  props.purgeId === item.trashId
+                    ? t('panel.purgeConfirmEntry', { title: entryTitle })
+                    : t('panel.purgeEntry', { title: entryTitle }),
+                disabled: !!props.busy,
+                onClick: () => props.onPurge(item.trashId),
+              },
+              props.busy === 'purge:' + item.trashId
+                ? t('panel.busy')
+                : props.purgeId === item.trashId
+                  ? t('panel.purgeConfirm')
+                  : t('panel.purge'),
+            ),
+          )
+        }),
+      )
+    }
+
+    // ══ 88-trash-chip · 回收站快捷入口（0.54.0 引入，0.64.0 改为「按偏好选位置」）════
+    //
+    // 缺陷（旧宿主实测）：面板唯一入口在「会话头部动作」槽，属于 per-session。
+    // 用户把工作区里**最后一个**会话删进回收站后，侧栏空、主区回「选择工作区」，
+    // 手里没有任何 UI 入口能进回收站恢复 —— 回收站里的会话在 UI 上等于永久丢失。
+    //
+    // 0.64.0：回收站本体搬进设置页的「消息操作」分区，这里只剩**快捷入口**：
+    //   · `settings`（默认）→ 不渲染（设置页本身就是入口）；
+    //   · `floating` → 右下角常驻胶囊（0.54.0 的形态）；
+    //   · `sidebar` → 侧栏 footer 的小入口（与宿主 Settings 行同排）。
+    // 三处都只在回收站非空时出现；点击都派发同一个 open 事件（回收站视图，不需要
+    // sessionId）。展开/收起与计数都走 `useTrashEntries`（与设置分区同源）。
+    function TrashIcon(props) {
+      return React.createElement(
+        'svg',
+        Object.assign(
+          {
+            width: 16,
+            height: 16,
+            viewBox: '0 0 16 16',
+            fill: 'none',
+            'aria-hidden': 'true',
+            focusable: 'false',
+            style: { flex: 'none' },
+          },
+          props || {},
+        ),
+        React.createElement('path', {
+          d: TRASH_PATH,
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.2,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    function openTrashView() {
+      window.dispatchEvent(new CustomEvent(EVENT, { detail: { trashOnly: true } }))
+    }
+
+    /** 右下角浮层胶囊（0.54.0 形态；只在偏好为 floating 时渲染）。 */
+    function TrashChip(props) {
+      const t = (props && props.t) || __t
+      ensurePanelStyle()
+      useLocaleRevision()
+      const prefs = useUiPrefs()
+      const { entries } = useTrashEntries()
+      if (prefs.trashLocation !== 'floating') return null
+      const count = entries.length
       if (count <= 0) return null
       return React.createElement(
         'button',
@@ -7227,12 +7512,277 @@ window.__ModuleLoader__.load({
           'data-dsh-message-ops': 'trash-chip',
           title: t('chip.trashHint'),
           'aria-label': t('chip.trash', { n: count }),
-          onClick: () => {
-            window.dispatchEvent(new CustomEvent(EVENT, { detail: { trashOnly: true } }))
-          },
+          onClick: openTrashView,
         },
+        React.createElement(TrashIcon, null),
         t('chip.trash', { n: count }),
       )
+    }
+
+    /**
+     * 侧栏 footer 快捷入口（`sidebar.footer.action`，只在偏好为 sidebar 时渲染）。
+     * 窄栏（`wide=false`）只显示图标，可访问名称仍带计数。
+     */
+    function TrashSidebarShortcut(props) {
+      const t = (props && props.t) || __t
+      ensurePanelStyle()
+      useLocaleRevision()
+      const prefs = useUiPrefs()
+      const { entries } = useTrashEntries()
+      if (prefs.trashLocation !== 'sidebar') return null
+      const count = entries.length
+      if (count <= 0) return null
+      const wide = !(props && props.wide === false)
+      return React.createElement(
+        'button',
+        {
+          type: 'button',
+          className: 'mopsTrashShortcut',
+          'data-dsh-message-ops': 'trash-shortcut',
+          'aria-label': t('chip.trash', { n: count }),
+          title: t('chip.trashHint'),
+          onClick: openTrashView,
+        },
+        React.createElement(TrashIcon, null),
+        wide ? React.createElement('span', { className: 'mopsTrashShortcutLabel' }, String(count)) : null,
+      )
+    }
+
+    // ══ 89-settings-section · 设置页「消息操作」分区（0.64.0） ══
+    //
+    // 用户要求：回收站从右下角浮层搬进设置，并提供一个“显示位置”切换。这个分区
+    // 既是回收站本体（列表 / 恢复 / 永久删除 / 强制删除），也是位置的配置处。
+    //
+    // 为什么这里也有一份“两击确认”状态机：面板与设置页是两个渲染面，但动作语义
+    // 与网络出口共用 87-trash-shared（`postRestoreEntry` / `postPurgeEntry`）；
+    // 状态机各自持有只是为了各自的焦点/横幅位置，不是第二套后端逻辑。
+    //
+    // 宿主契约（`dsh-client-ui-settings/lib/types/client/contract/slots.d.ts`）：
+    // `settings.section` 的注册项带 `id`（导航键）、`order`、`label`（locale thunk），
+    // 组件收到 `{id, close}`；`close()` 是“离开设置面板”的唯一下一步。
+    function SettingsSection(props) {
+      const t = (props && props.t) || __t
+      ensurePanelStyle()
+      useLocaleRevision()
+      const prefs = useUiPrefs()
+      const { entries, state: trashState, error: trashError, reload } = useTrashEntries()
+      const [busy, setBusy] = useState('')
+      const [purgeId, setPurgeId] = useState(null)
+      const [deferred, setDeferred] = useState(null)
+      const [forceArm, setForceArm] = useState(null)
+      const [notice, setNotice] = useState(null)
+      const close = (props && props.close) || null
+
+      const setLocation = async location => {
+        if (busy) return
+        setBusy('prefs')
+        setNotice(null)
+        try {
+          await saveUiPrefs({ trashLocation: location })
+          notifyDone(t('settings.saved'))
+          setNotice({ kind: 'ok', text: t('settings.saved') })
+        } catch (reason) {
+          setNotice({ kind: 'err', text: errText(reason, t('settings.saveFailed')) })
+        } finally {
+          setBusy('')
+        }
+      }
+
+      const restoreEntry = async trashId => {
+        if (busy) return
+        setBusy('restore:' + trashId)
+        setNotice(null)
+        try {
+          const r = await postRestoreEntry(trashId)
+          if (!r.ok) throw opsError(r.status, r.data)
+          notifyDone(t('panel.restored'))
+          setNotice({ kind: 'ok', text: t('panel.restored') })
+          emitChanged({ kind: 'session-restore' })
+          await reload()
+        } catch (reason) {
+          setNotice({ kind: 'err', text: timeoutText(reason, t('errorPrefix')) })
+        } finally {
+          setBusy('')
+        }
+      }
+
+      const purgeEntry = async trashId => {
+        if (busy) return
+        if (purgeId !== trashId) {
+          setPurgeId(trashId)
+          return
+        }
+        setBusy('purge:' + trashId)
+        setNotice(null)
+        try {
+          const r = await postPurgeEntry(trashId)
+          if (!r.ok) throw opsError(r.status, r.data)
+          if (r.data && r.data.deferred === true) {
+            // 文件仍被宿主占用：条目保留并标记，走「重启后自动删除」；同时给强制出口。
+            setPurgeId(null)
+            setDeferred({ trashId, title: (r.data && r.data.title) || null })
+            setForceArm(null)
+            setNotice({ kind: 'ok', text: t('panel.purgeDeferred') })
+            emitChanged({ kind: 'session-purge' })
+            await reload()
+            return
+          }
+          setPurgeId(null)
+          notifyDone(t('panel.purged'))
+          setNotice({ kind: 'ok', text: t('panel.purged') })
+          emitChanged({ kind: 'session-purge' })
+          await reload()
+        } catch (reason) {
+          const text = timeoutText(reason, t('errorPrefix'))
+          if (isTrashEntryStaleForSettings(reason)) {
+            setPurgeId(null)
+            setDeferred(null)
+            await reload()
+          }
+          setNotice({ kind: 'err', text })
+        } finally {
+          setBusy('')
+        }
+      }
+
+      const forcePurge = async () => {
+        if (!deferred || busy) return
+        if (forceArm !== deferred.trashId) {
+          setForceArm(deferred.trashId)
+          return
+        }
+        const trashId = deferred.trashId
+        setBusy('force:' + trashId)
+        setNotice(null)
+        try {
+          const r = await postPurgeEntry(trashId, { force: true })
+          if (!r.ok) throw opsError(r.status, r.data)
+          setDeferred(null)
+          setForceArm(null)
+          setPurgeId(null)
+          notifyDone(t('panel.purgedForced'))
+          setNotice({ kind: 'ok', text: t('panel.purgedForced') })
+          emitChanged({ kind: 'session-purge' })
+          await reload()
+        } catch (reason) {
+          setNotice({ kind: 'err', text: timeoutText(reason, t('errorPrefix')) })
+        } finally {
+          setBusy('')
+        }
+      }
+
+      const LOCATIONS = [
+        { value: 'settings', title: t('settings.locationSettings'), hint: t('settings.locationSettingsHint') },
+        { value: 'sidebar', title: t('settings.locationSidebar'), hint: t('settings.locationSidebarHint') },
+        { value: 'floating', title: t('settings.locationFloating'), hint: t('settings.locationFloatingHint') },
+      ]
+      return React.createElement(
+        'div',
+        { className: 'mopsSettingsSection', 'data-dsh-message-ops': 'settings-section' },
+        React.createElement('h2', { className: 'mopsSettingsTitle' }, t('settings.title')),
+        React.createElement('p', { className: 'mopsSettingsSub' }, t('settings.subtitle')),
+        React.createElement(
+          'div',
+          { className: 'mopsSettingsBlock', role: 'group', 'aria-labelledby': 'mops-settings-location' },
+          React.createElement('h3', { id: 'mops-settings-location', className: 'mopsSettingsBlockTitle' }, t('settings.location')),
+          LOCATIONS.map(option => {
+            const checked = prefs.trashLocation === option.value
+            return React.createElement(
+              'label',
+              { className: 'mopsSettingsOption', key: option.value },
+              React.createElement('input', {
+                type: 'radio',
+                name: 'mops-trash-location',
+                value: option.value,
+                checked,
+                disabled: busy === 'prefs',
+                onChange: () => void setLocation(option.value),
+              }),
+              React.createElement(
+                'span',
+                { className: 'mopsSettingsOptionText' },
+                React.createElement('span', { className: 'mopsSettingsOptionTitle' }, option.title),
+                React.createElement('span', { className: 'mopsSettingsOptionHint' }, option.hint),
+              ),
+            )
+          }),
+        ),
+        React.createElement(
+          'div',
+          { className: 'mopsSettingsBlock', 'aria-labelledby': 'mops-settings-trash' },
+          React.createElement(
+            'div',
+            { className: 'mopsSettingsBlockHead' },
+            React.createElement('h3', { id: 'mops-settings-trash', className: 'mopsSettingsBlockTitle' }, t('settings.trash')),
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                className: 'mopsAction primary',
+                disabled: !!busy,
+                onClick: () => {
+                  // 先离开设置面板再开回收站视图：两个 overlay 叠在一起时，宿主的设置
+                  // 模态会盖住我们的面板。
+                  if (typeof close === 'function') close()
+                  setTimeout(openTrashView, 0)
+                },
+              },
+              t('settings.openTrash'),
+            ),
+          ),
+          React.createElement('p', { className: 'mopsSettingsBlockHint' }, t('settings.openTrashHint')),
+          trashState === 'loading' || trashState === 'idle'
+            ? React.createElement('div', { className: 'mopsEmpty' }, t('panel.loading'))
+            : trashState === 'error'
+              ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, trashError || t('panel.loadFail'))
+              : React.createElement(TrashRows, {
+                  entries,
+                  busy,
+                  purgeId,
+                  t,
+                  onRestore: restoreEntry,
+                  onPurge: purgeEntry,
+                }),
+          deferred
+            ? React.createElement(
+                'div',
+                { className: 'mopsBanner warn', role: 'status' },
+                React.createElement('span', null, t('panel.forcePurgeHint')),
+                React.createElement(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'mopsAction danger',
+                    style: { marginLeft: 10 },
+                    disabled: !!busy,
+                    onClick: () => void forcePurge(),
+                  },
+                  busy === 'force:' + deferred.trashId
+                    ? t('panel.busy')
+                    : forceArm === deferred.trashId
+                      ? t('panel.forcePurgeConfirm')
+                      : t('panel.forcePurge'),
+                ),
+              )
+            : null,
+        ),
+        notice
+          ? React.createElement(
+              'p',
+              {
+                className: notice.kind === 'err' ? 'mopsBanner err' : 'mopsBanner ok',
+                role: notice.kind === 'err' ? 'alert' : 'status',
+              },
+              notice.text,
+            )
+          : null,
+      )
+    }
+
+    /** 与面板 `isTrashEntryStale` 同口径（回收站条目已被别处处理掉）。 */
+    function isTrashEntryStaleForSettings(reason) {
+      const status = reason && reason.status
+      return status === 404 || status === 409 || status === 410
     }
 
     // ══ 90-apply · 插件装配（apply / 槽注册 / __test） ══
@@ -7322,6 +7872,35 @@ window.__ModuleLoader__.load({
             ...(__locale ? { locale: NS } : {}),
           },
           TrashChip,
+        ),
+      )
+      // 0.64.0：回收站搬进设置页 —— 注册「消息操作」分区（列表 + 显示位置切换）。
+      // 分区在设置导航里常驻（它是配置处，位置选到别处也能从这里切回来）。
+      ctx.slots.inject('settings.section', () =>
+        ctx.slots.register(
+          {
+            name: 'settings.section',
+            // ⚠️ id 不能与 `conversation.session.header.actions` 的 `message-ops` 重名：
+            // 宿主按插槽分命名空间注册没问题，但测试 harness 与排障时常按 id 直取组件。
+            id: 'message-ops-settings',
+            order: 40,
+            label: () => __t('settings.nav'),
+            ...(__locale ? { locale: NS } : {}),
+          },
+          SettingsSection,
+        ),
+      )
+      // 0.64.0：可选快捷入口 —— 侧栏 footer（与宿主 Settings 行同排）。
+      // 组件自身按偏好为空时返回 null，因此这里无条件注册。
+      ctx.slots.inject('sidebar.footer.action', () =>
+        ctx.slots.register(
+          {
+            name: 'sidebar.footer.action',
+            id: 'message-ops-trash',
+            order: 90,
+            ...(__locale ? { locale: NS } : {}),
+          },
+          TrashSidebarShortcut,
         ),
       )
       installSidebarOps()

@@ -125,6 +125,10 @@ function makeServer(init) {
   const handle = async (url, request) => {
     const u = String(url)
     const method = (request && request.method) || 'GET'
+    // 0.64.0：胶囊只在偏好 floating 时渲染（老用例保持原形态）。
+    if (u.startsWith('/api/message-ops/prefs')) {
+      return res(200, { ok: true, prefs: { v: 1, trashLocation: 'floating' } })
+    }
     if (u.startsWith('/api/message-ops/messages')) {
       const sinceParam = new URL('http://x' + u).searchParams.get('since')
       const since = sinceParam === null ? null : Number(sinceParam)
@@ -674,7 +678,11 @@ test('⑩ 回收站胶囊收到广播后重读；条目归零则消失', async (
 
     server.state.trash = []
     otherTabSender(tab.hub).postMessage({ v: 1, type: 'changed', source: 'tab-c', kind: 'session-restore' })
-    assert.equal(timers.capture.live.length, 1, '胶囊也要有防抖投递')
+    // 0.64.0：胶囊自己订阅了两件事 —— 回收站条目（`useTrashEntries`）与入口偏好
+    // （`useUiPrefs`）。两条订阅各有一个防抖定时器（偏好那条只在 kind==='prefs' 时
+    // 真的重读，这里不计请求）。因此“有投递”的判据从 1 放宽到 1..2，但仍必须投递。
+    const deliveries = timers.capture.live.length
+    assert.ok(deliveries >= 1 && deliveries <= 2, `胶囊也要有防抖投递（实际 ${deliveries}）`)
     await timers.capture.flush()
     await tab.h.settle()
     assert.equal(trashCalls(server.calls.B).length, 2, '广播后重读一次回收站')

@@ -73,6 +73,15 @@ const METADATA_WRITERS = new Map([
       target: /\(\s*(?:fd|lockPath|handle\.lockPath)\s*[,)]/,
     },
   ],
+  [
+    'prefs.js',
+    {
+      // 0.64.0：界面偏好（回收站入口显示位置）。只写 <DSH_HOME>/message-ops/prefs.json
+      // 与其 tmp 文件，与会话日志字节无关；不允许从会话 id 推日志路径。
+      marker: 'prefs-file metadata, not a session log write',
+      target: /\(\s*(?:tmpPath|file)\s*[,)]/,
+    },
+  ],
 ])
 const WRITE_API_RE = /writeFileSync|appendFileSync|createWriteStream|writeSync/
 const SESSION_FILE_IMPORT_RE = /from\s+['"]\.\/session-file\.js['"]/

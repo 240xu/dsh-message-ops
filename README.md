@@ -152,7 +152,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.63.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.64.0
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -293,6 +293,8 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.61.0
 | POST | `/api/message-ops/revert`  | `{sessionId, seq}` 回滚到该条（含） |
 | POST | `/api/message-ops/delete`  | `{sessionId, seq}` 仅遮蔽该条 |
 | POST | `/api/message-ops/restore` | `{sessionId, seq, upToSeq?}` 回滚恢复：`seq` 为某次 revert/delete **标记事件**的 seq（不是消息 seq）；`upToSeq` 指定只恢复到某一轮（贴条按轮恢复用它），省略=恢复该标记下所有待恢复轮 |
+| GET | `/api/message-ops/prefs` | 只读：界面偏好（`trashLocation`: `settings`/`sidebar`/`floating`），默认 `settings` |
+| POST | `/api/message-ops/prefs` | `{trashLocation}` 保存回收站入口显示位置（原子写偏好文件；非法值 400） |
 | GET | `/api/message-ops/session/info` | `?sessionId=` 删除对话框所需的只读信息：`session.confirmTitle`（与 `/messages` 同源的标题链）与 `running`；不读整段消息 |
 | POST | `/api/message-ops/session/delete` | `{sessionId, confirmTitle}` 整会话移入回收站（7 天保留；运行中 409；`confirmTitle` 必须等于 `session/info` 给出的标题） |
 | POST | `/api/message-ops/session/restore` | `{trashId}` 从回收站恢复目录与投影/工作区元数据 |
@@ -2252,6 +2254,14 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 `chmod 000` 仍能 200 返回（证明只 stat 不读盘）；重启后全量重建与增量派生结果
 `JSON.stringify` 严格相等。
 
+## 0.64.0 变更摘要
+
+| 项 | 问题 | 改法 |
+| --- | --- | --- |
+| **回收站搬进设置** | 回收站入口是右下角浮层胶囊，占界面、也不在设置里；用户要求「丢设置里去」 | 设置导航新增「消息操作」分区（`settings.section`）：回收站列表（恢复 / 永久删除 / 状态注记）+「打开回收站」+「回收站入口显示位置」。默认位置改为**设置页**，浮层胶囊默认不再出现 |
+| **显示位置切换** | 只有一种入口形态 | 三选一：`设置页（默认）` / `侧栏底部`（侧栏 footer 图标+计数）/ `浮层胶囊`（旧位置）。选择持久化到 `<DSH_HOME>/message-ops/prefs.json`（原子写、0600），换标签页/刷新/重启都生效；`GET|POST /api/message-ops/prefs` 为唯一读写口 |
+| **永久删除可不重启** | 宿主仍加载着会话时（`pending-move`）只能延后到重启，用户点了「永久删除」还得等重启 | 延后横幅里提供 **`仍然立即删除`**（二次确认）：删掉整个会话目录（父目录消失 → 宿主下一次 `open(path,'a')` 得 ENOENT，不会长出半截日志），并清回收站条目与投影/工作区/归档元数据；运行中仍 409。默认仍是「重启后自动删除」 |
+
 ## 0.63.0 变更摘要
 
 | 项 | 问题 | 改法 |
@@ -2295,7 +2305,7 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | 0.58.0 | `GET /messages?since=<cursor>` 增量协议（重复打开 437B vs 全量 6.25MB）；写锁等待超时/断开取消（503 + `Retry-After`，`config.lockWaitTimeoutMs` 默认 10s）；Chrome 真机验收把面板 Lighthouse 从 96 拉到 **100**、console 0 warn |
 | 0.59.0 | 跨标签页失效同步（BroadcastChannel + 250ms 防抖，其它标签页面板走 `since` 增量，真机 +457ms）；横幅正文对比度 1.99→5.16:1（深色 9.51）；并发写坏日志**拒写**（seq 稠密/唯一校验，重复或缺口 → 409 且零字节变化） |
 
-当前规模：**1210 tests / 1206 pass / 4 skip / 0 todo / 0 fail**（`npm test`）；
+当前规模：**1242 tests / 1238 pass / 4 skip / 0 todo / 0 fail**（`npm test`）；
 `npm run bench:gate` 14 项性能/内存闸全绿（派生缓存 4/48 条、热读 p50 <1ms、
 尾窗命中 ~0.5ms、增量 4.6ms 且 10× 于全量、compact 504B/行）。
 

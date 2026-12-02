@@ -81,6 +81,7 @@ import {
   resetXprocLockObservability,
   DEFAULT_XPROC_LOCK_STALE_MS,
 } from './xproc-lock.js'
+import { readPrefs, writePrefs, TRASH_LOCATIONS } from './prefs.js'
 import {
   deleteSessionToTrash,
   listTrash,
@@ -3550,7 +3551,58 @@ export function apply(ctx, config) {
       'dsh-message-ops: session info route',
     )
     sessionAction('/api/message-ops/session/restore', (c, b, opts) => restoreTrash(c, b.trashId, opts))
-    sessionAction('/api/message-ops/session/purge', (c, b, opts) => purgeTrash(c, b.trashId, opts))
+    // 0.64.0：`force` 是显式的危险动作 —— 宿主仍加载着会话时立刻删掉整个会话目录
+    // （不删目录只删日志会被宿主下一次 `open(path,'a')` 重新创建成无 header 的半截
+    // 日志）。前端会在延后横幅里二次确认；这里只做类型校验。
+    sessionAction('/api/message-ops/session/purge', (c, b, opts) => {
+      if (b.force !== undefined && typeof b.force !== 'boolean') {
+        throw new OpsError('invalid force (boolean expected)', 400)
+      }
+      return purgeTrash(c, b.trashId, { ...opts, force: b.force === true })
+    })
+    // 0.64.0：界面偏好（回收站入口显示位置）。GET 只读、POST 原子写偏好文件；
+    // 与会话日志无关，因此不需要会话写锁，只走入口围栏 + JSON Content-Type。
+    targetCtx.effect(
+      () =>
+        host.register({
+          kind: 'exact',
+          path: '/api/message-ops/prefs',
+          handler: async (req, res) => {
+            try {
+              if (req.method !== 'GET' && req.method !== 'POST') {
+                return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+              }
+              if (req.method === 'GET') {
+                if (!(await fence(targetCtx, req, res))) return
+                return sendJson(res, 200, { ok: true, prefs: readPrefs() })
+              }
+              if (!(await writeFence(targetCtx, req, res))) return
+              const body = await readFencedBody(req, res)
+              if (body === undefined) return
+              if (!body || typeof body !== 'object' || Array.isArray(body)) {
+                return sendJson(res, 400, { ok: false, error: 'invalid request body: expected a JSON object with trashLocation' })
+              }
+              if (body.trashLocation !== undefined && !TRASH_LOCATIONS.includes(body.trashLocation)) {
+                return sendJson(res, 400, {
+                  ok: false,
+                  error: 'invalid trashLocation (expected settings|sidebar|floating)',
+                })
+              }
+              let prefs
+              try {
+                prefs = writePrefs(body.trashLocation === undefined ? {} : { trashLocation: body.trashLocation })
+              } catch (err) {
+                throw storageError('save prefs', 'the preferences file', err, { logUnchanged: false })
+              }
+              return sendJson(res, 200, { ok: true, prefs })
+            } catch (err) {
+              const pub = publicErrorOf(err, errorStatusOf(err))
+              return sendJson(res, pub.status, { ok: false, error: pub.error })
+            }
+          },
+        }),
+      'dsh-message-ops: prefs route',
+    )
   }
 
   // 0.35.6：**不得**在 `workspace/session-unarchiving` 上注册 listener。

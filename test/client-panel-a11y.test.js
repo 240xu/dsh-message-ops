@@ -59,6 +59,8 @@ function backend({ messages = resetRows(), trash = TRASH, revertStatus = 200 } =
         messages,
       })
     }
+    // 0.64.0：胶囊只在偏好 floating 时渲染。
+    if (s.startsWith('/api/message-ops/prefs')) return okRes({ prefs: { v: 1, trashLocation: 'floating' } })
     if (s.startsWith('/api/message-ops/text')) return okRes({ text: '消息全文' })
     if (s.startsWith('/api/message-ops/search')) return okRes({ results: [] })
     if (s.startsWith('/api/message-ops/session/trash')) return okRes({ entries: trash })

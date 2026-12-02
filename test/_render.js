@@ -320,6 +320,20 @@ export function mountClient(source, opts = {}) {
       node.props.onClick({ preventDefault() {}, stopPropagation() {}, target: {}, currentTarget: {} })
       runtime.flush()
     },
+    /** 输入/选择控件的变更（radio/checkbox/select 没有 onClick，用的是 onChange）。 */
+    change(node, value) {
+      if (!node || !node.props) throw new Error('node has no props')
+      const event = {
+        target: { value, checked: true },
+        currentTarget: { value, checked: true },
+        preventDefault() {},
+        stopPropagation() {},
+      }
+      if (typeof node.props.onChange === 'function') node.props.onChange(event)
+      else if (typeof node.props.onClick === 'function') node.props.onClick(event)
+      else throw new Error('node has no onChange/onClick')
+      runtime.flush()
+    },
     dispose() {
       dom.restore()
     },

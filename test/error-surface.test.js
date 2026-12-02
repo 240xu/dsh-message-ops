@@ -490,6 +490,20 @@ test('活会话 purge：改为 200 deferred，文案说明「重启宿主后自�
   assert.match(res.payload.reason || '', /next starts|restarts/, '必须说明什么时候真正删除')
 })
 
+test('force 参数只接受布尔：字符串/数字 → 400（不得当成强制删除）', async () => {
+  const entry = trashEntry('1700000000004-dddddddd', {
+    version: 1,
+    sessionId: SID_LIVE,
+    state: 'pending-move',
+    dirs: [{ rel: path.join('proj-errors', SID_LIVE) }],
+  })
+  for (const bad of ['true', 1, {}, []]) {
+    const res = await post('/api/message-ops/session/purge', { trashId: entry, force: bad })
+    assert.equal(res.status, 400, `force=${JSON.stringify(bad)} 必须 400`)
+    assert.match(res.error, /invalid force/)
+  }
+})
+
 // ═══════════════════════════════════════════════════════════════════════════
 // 13. 409 unarchive 被宿主拒绝（**旧实现落 500**）
 // ═══════════════════════════════════════════════════════════════════════════
