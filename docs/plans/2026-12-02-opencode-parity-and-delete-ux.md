@@ -9,11 +9,11 @@
 
 ## 1. 范围与版本切分
 
-| 版本 | 内容 | 为什么单独发 |
+| 版本 | 内容 | 为什么这样排 |
 | --- | --- | --- |
-| **0.66.0** | 删除菜单换官方 seam（红字/危险项）+ 勾选式确认 + 设置页批量删除（含子代理级联）+ `/session/info` 扩展 | 用户最可见、风险最高（删数据），独立发版便于回滚 |
-| **0.67.0** | opencode 级回撤：stage→commit、`opId` 幂等、增量读盘与规划缓存、`view=rows` 载荷瘦身、写超时自适应 | 纯内部机制改造，需要长时真机压测 |
-| **0.68.0**（可选） | 跨标签页 stage 同步、持久 seq 索引、批量还原 | 依赖前两版的观测数据再定 |
+| **0.66.0** | **opencode 级回撤**：服务端 stage（即时响应 + 免费 redo）、`agent/pre-step` 提交、`opId` 幂等、增量日志索引、`view=rows`；外加回收站**一键清空**（小改动顺手带上） | 用户当前最痛的是回撤体感（0.35–2.3s 阻塞），先解决它；一键清空与回收站同域，顺带 |
+| **0.67.0** | 删除菜单换官方 seam（红字）+ 勾选式确认 + 设置页批量删除（含子代理级联）+ `/session/info` 扩展 + 删除侧 a11y/层级修复 | 删数据风险最高，独立发版便于回滚 |
+| **0.68.0**（可选） | 跨标签页 stage 广播细化、持久 seq 索引、批量还原、R9 遮蔽口径 | 依赖前两版观测数据再定 |
 
 **不在本计划内**：宿主级会话删除 API（宿主 0.2.3 明确没有，且无 issue 通道）、
 文件快照/回滚（opencode 的 git snapshot 能力，DSH 无对应机制）、附件字节回收
@@ -38,10 +38,11 @@
 
 | 指标 | 现状（实测） | 目标 |
 | --- | --- | --- |
-| 点击 → 界面可见变化 | 乐观更新已即时，但 `busy` 会禁用整个动作区 | **≤ 100ms** 且不锁界面（只显示「写入中」小指示） |
-| 6k 行会话写盘 | 354ms（读盘 326ms） | **≤ 120ms**（增量读盘命中时） |
-| 12k 行会话写盘 | 552ms（读盘 500ms） | **≤ 200ms** |
-| 30MB 真日志写盘 | ≈2.3s | **≤ 400ms**（第二次起；首次仍全量） |
+| **交互响应**（stage 写入 + UI） | 现在是同步写盘：354ms–2.3s，期间动作区禁用 | **≤ 30ms**（p95）：`POST /stage` 落 1 个 JSON + 本地渲染；用 6k/12k 夹具在隔离实例测 20 次取 p95 |
+| 撤销/redo | 恢复要重放（0.3–2.3s） | stage 期间**≤ 10ms**（删一个 JSON 文件） |
+| 6k 行会话**提交**（后台） | 354ms | ≤ 120ms（增量读盘命中时） |
+| 12k 行会话提交 | 552ms | ≤ 200ms |
+| 30MB 真日志提交 | ≈2.3s | ≤ 400ms（第二次起；首次仍全量） |
 | 写后客户端重拉 | 0（0.65.0 已去） | 保持 0；`view=rows` 让首次打开也减 80% 载荷 |
 | 恢复幂等 | 同 marker 二次恢复会重放两份副本（R2） | 同 `opId` 重试返回首次结果；锁内重读发现已完成 → 200 no-op |
 
@@ -57,27 +58,92 @@
 
 ## 4. 设计决策（含被否方案）
 
-### D1 · 回撤改为 stage → commit（对齐 opencode 语义）
+### D1（v2）· 回撤改为「服务端 stage → 提交时落盘」，对齐 opencode v1 的 undo/redo
 
-opencode：`revert()` 只写暂存标记，UI 读标记截断；下次提交才 `DELETE` 消息行。
-DSH 是 append-only，**最终必须落一条 replace 事件**，否则模型/其它客户端看到未截断历史。
+**opencode v1 的真实机制**（源码核对）：
 
-方案：
-1. **stage（纯客户端，0 网络）**：隐藏 `>= 目标` 的行、顶部出现「已回撤 N 条 · 撤销 · 提交」条。
-2. **commit 触发点**（固定顺序）：
-   a. 用户点「提交」；
-   b. **下一条消息发送前**（拦截 composer 发送：先 commit，成功才放行，失败阻断并提示）；
-   c. 离开会话 / 关闭面板 / 标签页 `pagehide`（`sendBeacon` 兜底）；
-   d. 12s 无操作自动提交。
-3. stage 状态持久化到 `localStorage`（会话级），刷新后可恢复；超过 24h 丢弃并提示。
-4. 提交失败：保留 stage、显示原因、给「重试/放弃」；**不静默回滚**。
+- `SessionRevert.revert()` 只把 `session.revert = {messageID, partID, snapshot, diff}` 写进**会话行**
+  （服务端状态，所有客户端可见），消息一条都没删；
+- `SessionPrompt.prompt()` 的第一行就是 `await SessionRevert.cleanup(session)` —— **下一次发消息时**
+  才真正 `DELETE` 掉 `>= messageID` 的消息（SQLite 按 id 删行）；
+- `SessionRevert.unrevert()` 清掉标记并还原文件快照 —— 这就是 `/redo`：**因为此刻什么都没删，所以是免费的**。
 
-被否：
-- 纯 UI 隐藏不落盘 → 模型会看到未截断历史，语义错。
-- 完全照抄 opencode「等到下次发送才落盘」 → 若用户在别处（另一标签页/桌面端）发消息，
-  宿主会用完整历史；因此必须加 (c)(d) 两个兜底。
+**DSH 的等价物**：DSH 没有「会话行状态」，但有两样东西可以组合出同样的语义：
 
-风险：stage 期间其它客户端看到旧视图（可接受，UI 明示「待提交」）；页面崩溃丢 stage（本地持久化兜底）。
+1. **插件自有的一小块服务端状态**（与 `prefs.json` 同一类元数据，不进会话日志）：
+   `<DSH_HOME>/message-ops/stage/<bareSessionId>.json`
+   ```json
+   { "v": 1, "sessionId": "session-…", "kind": "revert|delete|restore",
+     "seq": 23822, "upToSeq": null, "opId": "…",
+     "createdAt": 1796…, "expiresAt": 1796…, "reason": "user" }
+   ```
+   原子写（tmp + rename、0600），**不读会话日志**，成本约 1ms。
+
+2. **`agent/pre-step` 瀑布 = opencode 的 `prompt() → cleanup()`**：
+   宿主契约（`dsh-agent/lib/types/runtime-types.d.ts:333`）：
+   `'agent/pre-step'(payload: {agent, messages, turn, step, signal, modelSelection}, next): Promise<PreStepDecision>`；
+   宿主自带的归档闸就是这么用的（`archived-session-gate.ts:29`）。
+   我们的注册：
+   ```js
+   ctx.on('agent/pre-step', async (payload, next) => {
+     const sid = payload.agent.session.header.id
+     if (!stageStore.has(sid)) return next()
+     await commitStage(ctx, sid)   // 失败会抛出
+     return next()
+   })
+   ```
+   - **失败策略**：提交失败时返回 `{ kind: 'reject', reason: … }`（宿主据此把该轮判 `blocked`，不发模型请求），
+     并给客户端一个可见提示「回撤尚未提交，请重试」。宁可这一轮不发，也不让模型看到用户已回撤的内容。
+   - **自环防护**：提交本身走 `applySurfaceReplace`，不再触发 `agent/pre-step`（只在 step 开始前触发）；
+     即便如此也加一个 `committing` 标记，避免重入。
+   - **开销**：无 stage 时只有一次 `Map.has`（纳秒级），对本机所有会话零影响。
+
+**交互（用户视角）**：
+
+```
+点「回撤到这条」
+  ├─ 0ms       海报式即时反馈：行立刻隐藏、顶部出现「已回撤 N 条 · 撤销 · 提交」
+  ├─ ~5ms      POST /stage 落一个 stage 文件（界面此刻已定稿，不阻塞）
+  ├─ 0–10s     「撤销」= 删 stage 文件，零成本（opencode 的 /redo）
+  └─ 三种提交：① 点「提交」 ② 该会话下一次 agent/pre-step（= 发消息前，自动）
+              ③ 10s 兜底定时器（会话一直不发消息时也保证最终一致）
+```
+
+**为什么这能「秒响应」**：慢的是「解压日志 + 写 marker（0.35–2.3s）」，而它现在**完全不在交互路径上**。
+交互路径只有一次 1ms 的文件写 + 本地渲染。提交在后台完成；真正需要等提交的只有
+「回撤后 10s 内又发消息」这一种情况（`agent/pre-step` await），而那时通常用户还在打字。
+
+**恢复（opencode 的 /redo）在 DSH 的边界**：
+- stage 存在时的「撤销」= 免费 redo（删文件）。
+- **已经提交**的回撤要恢复 → DSH 引擎没有「取消遮蔽」原语（`docs/revert-restore-audit.md` §2），
+  只能走重放（append 副本）。所以：恢复同样做成 **stage-kind=restore**（先 stage、提交时重放），
+  让恢复的体感也变成瞬时；但「恢复后原文仍是遮蔽态、内容是副本」这一点无法消除，UI 已用
+  `replayed` 徽标说明。
+
+**过期与异常**：
+- stage 超过 `expiresAt`（默认 24h）→ 下次启动或下一次访问时**自动提交**（用户点过回撤，意图明确），
+  并写一条可见提示；
+- 宿主在 stage 期间崩溃 → 重启后 apply 期 `sweepStages()` 统一处理（提交或按 `reason` 丢弃）；
+- 提交失败 → stage 保留、返回可重试错误（复用 `opId` 幂等）；UI 横幅给「重试 / 撤销」。
+
+**被否方案**：
+- 客户端 localStorage stage（本计划 v1 的写法）→ 多标签页/桌面端不可见，且无法在 `agent/pre-step`
+  环节拦截提交；换成服务端 stage 后两者都解决。
+- 只做客户端乐观更新、写盘照旧同步 → 大日志仍要 0.5–2.3s，达不到「秒响应」。
+- 纯 UI 隐藏永不落盘 → 模型会看到未截断历史，语义错。
+
+### D1b · stage 的接口契约（0.67.0）
+
+| 方法/路径 | 请求 | 响应 | 说明 |
+| --- | --- | --- | --- |
+| `POST /api/message-ops/stage` | `{sessionId, kind:'revert'\|'delete'\|'restore', seq, upToSeq?, opId?}` | `{ok, stage:{…}}` | 只写 stage 文件；**不读日志**；同会话已有 stage → 覆盖（返回旧的 `replaced:true`） |
+| `GET /api/message-ops/stage?sessionId=` | — | `{ok, stage:null\|{…}}` | 多客户端/刷新后同步 |
+| `POST /api/message-ops/stage/commit` | `{sessionId, opId?}` | 与现有 `/revert` `/delete` `/restore` 同形 + `cursor` | 读日志、规划、写 marker/replay；成功后删 stage；失败保留 stage |
+| `POST /api/message-ops/stage/cancel` | `{sessionId}` | `{ok, cancelled:boolean}` | 删 stage 文件（免费 redo） |
+
+- `/messages` 响应新增 `stage`（当前 stage 摘要）与行级 `staged:true`（kind=revert 时 `seq >= stage.seq`）；
+  前缀摘要把 stage 纳入 → stage 变化时自动回 `full:true`（安全方向）。
+- 与现有同步接口的关系：`/revert` `/delete` `/restore` **保留**（脚本/agent 工具/旧客户端用，同步语义不变）。
 
 ### D2 · 增量读盘（回撤/删除写路径不再全量解压）
 
@@ -257,7 +323,10 @@ POST /api/message-ops/session/delete-batch
 
 | # | 文件 | 改动 |
 | --- | --- | --- |
-| 11 | `src/client/30-panel.js`、`src/client/80-inject.js`、`src/client/85-sidebar.js` | stage 状态机：隐藏行 + 顶部条（撤销/提交）+ 发送前拦截 + `pagehide` 兜底 + 本地持久化 |
+| 11 | `src/client/30-panel.js`、`src/client/80-inject.js`、`src/client/85-sidebar.js` | stage 交互：隐藏行 + 顶部「撤销/提交」条；读 `/messages.stage` 同步多客户端；提交走 `/stage/commit` |
+| 11b | `src/stage-store.js`（新） | 服务端 stage 文件（原子写、0600、过期、扫描）；`sweepStages()` 在 apply 期处理残留 |
+| 11c | `src/stage-hooks.js`（新） | `agent/pre-step` 钩子：该会话有 stage → await 提交再 `next()`（DSH 版 `prompt() → cleanup()`）；定时兜底 |
+| 11d | `src/index.js` | 四条 stage 路由 + `/messages` 叠加 stage（行级 `staged`、响应 `stage`、前缀摘要纳入 stage） |
 | 12 | `src/client/00-core.js` | `postWithLockRetry` 支持 `opId` 复用与自适应超时；`view=rows` 请求 |
 | 13 | `src/log-index-cache.js`（新） | 增量日志索引（D2）：stat 校验、前缀指纹、增量合并、预算淘汰 |
 | 14 | `src/index.js` | `runDiskWrite` 接入索引缓存（revert/delete）；`opId` 幂等；`view=rows` |
@@ -286,7 +355,11 @@ POST /api/message-ops/session/delete-batch
 | `test/session-delete-batch.test.js`（服务端） | 部分成功；单条失败不影响其它；上限 200；重复 id 去重；运行中跳过；`cascade` 只带 subagent 后代、fork 不动；manifest `cascadeOf` |
 | `test/session-cascade.test.js` | BFS 防环/深度上限/缺失父/孤儿；一次请求只建一次索引 |
 | `test/client-settings-batch.test.js` | 全选/indeterminate/过滤/运行中不可选/逐条结果/失败重试/进度 aria-live |
-| `test/revert-stage.test.js` | stage 不写网络；提交只写一次；发送前拦截（commit 失败阻断发送）；`pagehide` 兜底；本地持久化恢复 |
+| `test/stage-store.test.js` | 原子写/读取/过期/覆盖/损坏回退；`sweepStages` 对残留的处理（提交 vs 丢弃） |
+| `test/stage-endpoints.test.js` | `POST /stage` 不读日志（用只读目录验证：日志不可读仍能 stage）；`commit` 落 marker 且清 stage；`cancel` 删除；同会话覆盖返回 `replaced` |
+| `test/stage-pre-step.test.js` | `agent/pre-step` 触发提交后才 `next()`（断言调用顺序）；提交失败时 stage 保留且错误可见；无 stage 时零副作用 |
+| `test/client-stage.test.js` | 点击后立即隐藏且不 busy；多客户端从 `/messages.stage` 同步；撤销/提交按钮；提交失败横幅 + 重试 |
+| `test/messages-stage-overlay.test.js` | `staged` 行标记；前缀摘要把 stage 纳入（stage 变化 → `full:true`） |
 | `test/log-index-cache.test.js` | 命中/失效/追加增量/前缀被改写 → 全量回退；与全量结果逐字段对拍 |
 | `test/opid-idempotency.test.js` | 同 opId 重试只写一次；不同 opId 正常写；LRU 淘汰后正常写 |
 | `test/client-view-rows.test.js` | 注入器/贴条只用 `view=rows`，`fullText` 缺失时不渲染文本块、点击走 `/text` |
@@ -339,7 +412,8 @@ POST /api/message-ops/session/delete-batch
 
 | 风险 | 影响 | 缓解 |
 | --- | --- | --- |
-| stage 期间其它客户端看到旧历史 | 语义不一致 | 12s 自动提交 + 发送前强制提交 + 顶部明示 |
+| stage 期间其它客户端看到旧历史 | 语义不一致 | stage 存服务端，`/messages` 叠加后所有客户端一致；10s 定时 + `agent/pre-step` 强制提交 |
+| 宿主崩溃留下 stage | 下次打开时状态不一致 | apply 期 `sweepStages()`：按 `expiresAt`/`createdAt` 决定提交；提交走幂等 `opId` |
 | `pagehide` 的 `sendBeacon` 太小/被拒 | 丢 stage | 本地持久化 + 下次打开提示恢复 |
 | `contextMenus` API 在小版本间变动 | 菜单消失 | 启动探测 + DOM 兜底；兜底本身已修正 |
 | primitives 依赖导致激活失败 | 整个客户端不可用 | feature-detect `require`，失败降级自绘 |
@@ -456,6 +530,18 @@ POST /api/message-ops/session/delete-batch
 | 需求 | 落位 |
 | --- | --- |
 | 回收站一键清空 | §5.1b：`POST /session/purge-all`（`confirm:true` 必填）+ 设置页/面板共用按钮 + 勾选确认 + 逐条结果；混合状态（trashed/pending-move/孤儿）逐类处理，单条失败不中断 |
+
+### A.3c opencode v1 机制映射（源码核对）
+
+| opencode v1 | 证据 | DSH 对应实现 |
+| --- | --- | --- |
+| `revert()` 只写 `session.revert = {messageID, partID, snapshot, diff}` | `packages/opencode/src/session/revert.ts`（`Session.setRevert`） | `POST /stage` 写 `<DSH_HOME>/message-ops/stage/<sid>.json` |
+| 标记存在时 UI 截断，消息未删 | 同上；`Session.messages()` 读出的 `revert` 由 UI 过滤 | `/messages` 叠加 `staged` 行 + 响应带 `stage` |
+| `prompt()` 首行 `await SessionRevert.cleanup(session)` | `packages/opencode/src/session/prompt.ts` `export const prompt = fn(PromptInput, async input => { … await SessionRevert.cleanup(session) … })` | `ctx.on('agent/pre-step', (payload, next) => hasStage ? commit().then(next) : next())` |
+| `cleanup()` 逐 id `DELETE` 消息/part 行 | `revert.ts` `cleanup()`（`MessageTable`/`PartTable`） | 提交时写 replace marker（DSH 的删除语义，append-only 不可删） |
+| `unrevert()` 清标记 + 还原快照 = `/redo` | `revert.ts` `unrevert()`；文档 `/redo` | `POST /stage/cancel` 删 stage 文件（免费） |
+| 文件回滚靠 git snapshot | `Snapshot.track()/revert()` | **不做**（DSH 无快照机制；不在本插件范围） |
+| 提交后消息从"对话视图"消失，但持久历史仍保留 | 官方文档「Committing a rollback removes messages from the active conversation view, not from durable session history」 | 同：marker 遮蔽 + 原文仍在日志里，可恢复（重放副本） |
 
 ### A.4 性能实测基线（写进证据，供 0.67.0 对比）
 
