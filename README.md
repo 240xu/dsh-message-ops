@@ -1,6 +1,52 @@
 # @240xu/dsh-message-ops
 
-DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有**的能力。
+DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有**的能力：
+回滚到任意消息、只删一条、恢复、从用户消息分叉（opencode before 语义）、编辑并重发、整条会话移入回收站。
+（Markdown 导出不重复实现 —— 用官方 `/api/session.export`。）
+
+## 快速安装（10 秒）
+
+**一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
+
+```sh
+dsh plugin --profile web add @240xu/dsh-message-ops@0.65.0
+```
+
+装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
+
+装完自检（可选，30 秒；三条都应是期望值，在 `~/.dsh/profiles/web` 下执行）：
+
+```sh
+# ① 插件进了 bundles —— 没有它插件层根本不加载
+node -e "console.log(require('./package.json').dsh.profile.bundles)"
+
+# ② 没有双 Cordis —— 真正的判据是 cordis 本体 0 份（`@deepseek-ai/*` 计数可能因第三方插件非零）
+ls -d node_modules/@deepseek-ai/cordis 2>/dev/null | wc -l   # 期望 0
+
+# ③ 配置层能看到本插件
+dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
+```
+
+装好后的三个入口：
+
+| 位置 | 用途 |
+| --- | --- |
+| 会话头部 **Message ops** 按钮 | 消息面板：回滚到任意消息 / 只删一条 / 恢复 / 编辑并重发 |
+| 侧栏会话右键菜单 **删除会话** | 整条会话移入回收站（两级确认，7 天可恢复） |
+| 设置 → **Message ops** | 回收站（恢复 / 永久删除 / 入口显示位置切换） |
+
+卸载与升级：
+
+```sh
+dsh plugin --profile web remove @240xu/dsh-message-ops
+dsh plugin --profile web add @240xu/dsh-message-ops@<新版本>
+```
+
+> **升级必须先 `remove` 再 `add`**：对已存在的依赖再 `add` 一次不会补进 `dsh.profile.bundles`，
+> 表现为「装了新版本但没生效」。为什么只能用 `dsh plugin`（不能用 npm 装）、三条验收的完整口径、
+> npm 误装后的迁移步骤：见下方 **「安装细节（为什么必须用 dsh plugin，不要用 npm）」**。
+
+## 版本要点
 
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -8,24 +54,10 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 > **0.12.0**：消息动作收敛到用户消息（AI 消息的分支入口移除），用户消息动作行新增
 > opencode 式 `Fork from here`，面板内新增「编辑并重发」。详见「用法」。
 >
-> **0.13.0**：代码风格对齐 dsh 官方（prettier：无分号、单引号、`printWidth: 140`、
+> **0.13.0**：代码风格对齐 dsh 官方（prettier：无分号、单引号、`printWidth = 140`、
 > `arrowParens: as-needed`、`trailingComma: all`）。同时把 24 处**依赖源码排版**的
 > 回归锁改成格式无关（按大括号配平抽取 + 空白归一断言）—— 在此之前任何人跑一次
 > formatter 都会让 18 条测试失败，等于格式被测试冻住了。
-
-
-## 10 秒速查
-
-```sh
-# 安装：必须用 dsh plugin（不要用 npm）；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.62.0
-# 重启 dsh web 后：会话头部按钮 = 消息面板；侧栏会话右键菜单 = 「删除会话」（两级确认）
-```
-
-- 能做什么：回滚到任意消息、只删一条、恢复、从用户消息分叉（opencode before 语义）、编辑并重发；分支调用官方 session/fork
-- 不能做什么：Markdown 导出（请用官方 `/api/session.export`）
-- 卸载：`dsh plugin --profile web remove @240xu/dsh-message-ops`
-- 完整安装说明（为什么不能用 npm、三条验收命令、npm 误装迁移）见下方「安装」一节
 
 ## 社区贡献（Community credits）
 
@@ -141,7 +173,7 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.62.0
    关面板。改完直接回车发出，等价于 opencode 的「回撤 → 原文回 composer」，区别是
    我们不预先回撤，发不发由用户决定。
 
-## 安装（必须用 dsh plugin，不要用 npm）
+## 安装细节（为什么必须用 dsh plugin，不要用 npm）
 
 > **DSH 插件只能通过 `dsh plugin` 安装。不要用 `npm install` / `npm i` / `npm add` 装本插件。**
 > 本包发布在 npm（`registry.npmjs.org`）**只是分发载体**，让 `dsh plugin add` 能取到包，
@@ -152,7 +184,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.64.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.65.0
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -224,7 +256,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.61.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.64.0
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2253,6 +2285,19 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 冷读 598ms、缓存命中 41/35ms、**写后首读 39ms**（约冷读 1/15）；写后把日志
 `chmod 000` 仍能 200 返回（证明只 stat 不读盘）；重启后全量重建与增量派生结果
 `JSON.stringify` 严格相等。
+
+## 0.65.0 变更摘要
+
+| 项 | 问题 | 改法 |
+| --- | --- | --- |
+| **首屏快速安装** | 顶部原「10 秒速查」把版本说明、能力清单、安装命令混在一起，命令还停在 0.62.0 | 首位换成 **「快速安装（10 秒）」分区**：一条可复制命令 + 重启说明 + 三条自检 + 三个入口表 + 卸载/升级；版本说明下移为「版本要点」，详细安装改名「安装细节」 |
+| **回撤精确遮蔽（错位修复）** | 客户端按 `seq >= 目标` 猜遮蔽范围，与服务端规划不一致时会把用户没点的行也标成「已回滚」（真机：点第 3 条，第 1 条也消失） | `/revert`、`/delete` 响应新增 `shadowedSeqs/startSeq/endSeq/cursor`；面板与行内按钮只按服务端集合打补丁 |
+| **回撤提速** | 一次回撤 = 写盘 + 客户端 650ms 后整表重拉（大日志 4~9MB / 45~70ms 解析） | 拿到精确集合后**跳过整表重拉**（界面此刻已是权威状态；下次打开由前缀摘要不一致触发全量，安全方向）；写后水位随响应返回 |
+| **seq 单基准（数据安全）** | 宿主 live 写有异步批窗，磁盘落后于引擎已分配 seq；磁盘路径按「文件 max+1」发号会**撞号**，写出 duplicate seq 的日志 → 宿主判 not dense → 该会话此后所有消息级写 409 | 磁盘路径先等宿主把批窗刷下来（2s 内轮询），追不上就 409 让用户重试；**绝不按旧 max 发号** |
+| **恢复防重** | 贴条「恢复」的防重只有 React state，同一 tick 双击/双 Enter 可发两发 POST；恢复是追加语义 → 两份重放副本 | 加模块级 in-flight 集合同步占位（请求结束释放） |
+| **离线修复工具** | 已经被写坏的日志无法自救（读 200 / 写全 409） | 新增 `scripts/repair-log.mjs`：`--scan` 扫全库；默认 `--mode=renumber` **零内容丢失**（按文件顺序重排 seq + 改写 `surfaceOp/sourceEventSeqs/restoresSeq/restoredSourceSeqs/replayedFrom/boundary`），`--mode=truncate` 可显式截断；写前自动备份 `.corrupt-<ts>.bak` |
+
+本轮测试：**1253 tests / 1249 pass / 4 skip / 0 fail**；新增 4 个用例文件（精确遮蔽集、面板补丁+免重拉、seq 单基准、修复工具）。
 
 ## 0.64.0 变更摘要
 

@@ -233,6 +233,10 @@ test('③ marker 只在 live 内存日志里（磁盘是旧快照）→ 仍 409'
 
 // ── ④ 磁盘路径（store-miss / 无 sessions 服务）同样拦 marker ─────────────────
 test('④ store-miss（acquireSession 返回 null）→ 磁盘路径 planDeleteFromEvents 也 409', async () => {
+  // ①②③ 的 live 写在本夹具里不会真落盘（没有宿主 flush）。0.65.0 起磁盘路径会
+  // 先等宿主刷盘（避免按旧 max 发号撞号），这里清掉进程内待写记录，模拟
+  // 「宿主已刷完」的真实稳态。
+  _internals.clearPendingLiveWrites()
   // 不给 sessions/agents → resolveSession undefined → acquireSession null → 磁盘路径
   const ctx = { get: () => undefined }
   await assert.rejects(

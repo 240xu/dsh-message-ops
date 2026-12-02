@@ -907,8 +907,16 @@
               }
               throw opsError(r.status, r.data)
             }
+            // 0.65.0（快回撤）：用**服务端回传的精确遮蔽集**打补丁，不再按
+            // `seq >= picked.seq` 猜。两者不一致时（surface 节点集 / 头节点保护 /
+            // marker 跳过），旧写法会把用户没点的行也标成「已回滚」。
+            const exact = Array.isArray(r.data && r.data.shadowedSeqs) ? r.data.shadowedSeqs : null
             if (mode === 'revert') {
-              setMessages(prev => prev.map(m => (m.seq >= picked.seq ? { ...m, shadowed: true, visible: false } : m)))
+              setMessages(prev =>
+                prev.map(m =>
+                  (exact ? exact.includes(m.seq) : m.seq >= picked.seq) ? { ...m, shadowed: true, visible: false } : m,
+                ),
+              )
               if (picked.role === 'user') {
                 try {
                   refillComposer(target.sessionId, picked.seq)
@@ -917,7 +925,12 @@
                 }
               }
             } else {
-              setMessages(prev => prev.map(m => (m.seq === picked.seq ? { ...m, shadowed: true, visible: false } : m)))
+              // 单条遮蔽同样以服务端集合为准（正常就是 [picked.seq]）。
+              setMessages(prev =>
+                prev.map(m =>
+                  (exact ? exact.includes(m.seq) : m.seq === picked.seq) ? { ...m, shadowed: true, visible: false } : m,
+                ),
+              )
             }
             const msg = t(mode === 'revert' ? 'panel.revertDone' : 'panel.deleteDone')
             setDone(msg)
@@ -933,9 +946,17 @@
             emitChanged({ sessionId: actionSid, kind: mode })
             // 0.26.0：统一走 safeOpenSession（失败 warn，不静默吞 —— 审计 §2.3）
             safeOpenSession(target.sessionId, 'panel-action')
-            setTimeout(() => {
-              loadMessages(true).catch(() => {})
-            }, 650)
+            // 0.65.0（快回撤）：服务端给了精确遮蔽集时，界面此刻已是权威状态 ——
+            // 不再为了「只是把已有行标成已回滚」重拉整表（4~9MB / 45~70ms 解析）。
+            // 缓存里的游标仍指向旧水位，下次打开面板服务端会因前缀摘要不一致回
+            // full:true（安全方向），所以这里跳过重拉不会留下错的前缀。
+            if (exact && exact.length > 0) {
+              setMessages(prev => prev.slice())
+            } else {
+              setTimeout(() => {
+                loadMessages(true).catch(() => {})
+              }, 650)
+            }
           } catch (reason) {
             if (sessionRef.current !== actionSid) return
             // 动作错误独立存放：后台 quiet 重查成功不得把它清掉。

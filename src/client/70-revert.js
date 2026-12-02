@@ -5,6 +5,11 @@
      * 注入行（runtime-context / tool-jobs …）也带 role:'user'。旧实现拿它们去 POST，
      * 前者 409「is a revert/delete marker」，后者会把注入行当对话回撤。
      */
+    // 0.65.0（R6）：恢复的同步防重集合。React state（`restoring`）在同一 tick 内
+    // 不生效，双击/连按 Enter 会各发一发 POST /restore —— 恢复是追加语义，两发都
+    // 成功就是两份重放副本。集合在发起时同步占位、请求结束（成功/失败）释放。
+    const RESTORE_IN_FLIGHT = new Set()
+
     function isRevertTarget(row) {
       return (
         !!row &&
@@ -469,7 +474,10 @@
 
       const restoreRow = row => {
         if (restoring != null || running) return
-        setRestoring(rowKey(row))
+        const key = rowKey(row)
+        if (RESTORE_IN_FLIGHT.has(key)) return
+        RESTORE_IN_FLIGHT.add(key)
+        setRestoring(key)
         Promise.resolve()
           .then(() =>
             // 0.32.2：裸 fetch 无超时 → 后端挂起时 restoring 永不复位，整条
@@ -533,7 +541,10 @@
               setOpen(false)
             }
           })
-          .finally(() => setRestoring(null))
+          .finally(() => {
+            RESTORE_IN_FLIGHT.delete(key)
+            setRestoring(null)
+          })
       }
 
       // 0.5.2（P2）：标题报「被遮蔽消息数」而非标记数——一个 revert 可遮蔽数百条。

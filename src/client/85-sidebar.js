@@ -192,12 +192,17 @@
      * 同一语义两套实现、其中一套少了护栏。这里抽成共享函数，两条路径都调。
      *
      * @param boundarySeq - 本次回滚的目标 seq；>= 它的都已不可再回滚
+     * @param exactSeqs - 服务端回传的**精确**遮蔽集（0.65.0）。给了就只标这些行：
+     *   `>= boundary` 只是客户端猜测，服务端规划会跳过 marker / 非 surface 节点，
+     *   猜测集与真实集不一致时会把没被回滚的行也显示成「已回滚」。
      */
-    var markRowsShadowedFrom = boundarySeq => {
+    var markRowsShadowedFrom = (boundarySeq, exactSeqs) => {
       const cache = __peekRowsCache ? __peekRowsCache() : null
       if (!cache || !Array.isArray(cache.rows)) return
+      const exact = Array.isArray(exactSeqs) ? new Set(exactSeqs) : null
       for (const r of cache.rows) {
-        if (r && typeof r.seq === 'number' && r.seq >= boundarySeq) r.shadowed = true
+        if (!r || typeof r.seq !== 'number') continue
+        if (exact ? exact.has(r.seq) : r.seq >= boundarySeq) r.shadowed = true
       }
       cache.at = 0
     }

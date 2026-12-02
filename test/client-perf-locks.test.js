@@ -115,7 +115,8 @@ test('红线：refillComposer / setDraft 必须发生在首次刷新之前', () 
   // 悬停回滚按钮：refill → emitChanged → __refreshSurface（立即一次）
   // 0.23.0：改用 markRowsShadowedFrom 当锚点 —— 旧实现先 notifyDone 再回填且
   // 丢弃返回值（回填失败仍报成功），现已改为「先回填，按结果报成功/warn」。
-  const s0 = src.indexOf('markRowsShadowedFrom(row.seq)')
+  // 0.65.0：行内回撤把服务端精确遮蔽集一起传入（第二参数），锚点相应放宽。
+  const s0 = src.search(/markRowsShadowedFrom\(row\.seq(?:\s*,\s*[^)]*)?\)/)
   assert.ok(s0 >= 0, '找不到 runUserRevert 成功分支')
   // 0.32.2：收尾从 `btn.disabled = false` 收敛成 finally(release)（同时摘 busy）。
   const s1 = src.indexOf('.finally(release)', s0)

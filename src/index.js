@@ -832,12 +832,64 @@ async function flushSessions(ctx, session) {
  */
 const pendingLiveWrites = new Map() // logPath -> { events: object[], at: number }
 const PENDING_LIVE_TTL_MS = 30_000
+/** live 批窗追赶的轮询间隔与上限（写路径专用；可用 _internals 缩短做测试）。 */
+const HOST_FLUSH_POLL_MS = 60
+const HOST_FLUSH_WAIT_MS = 2000
+let __hostFlushWaitMs = HOST_FLUSH_WAIT_MS
 
 function notePendingLiveWrite(logPath, events) {
   if (!Array.isArray(events) || events.length === 0) return
   const kept = (events || []).filter(e => e && Number.isSafeInteger(e.seq))
   if (kept.length === 0) return
   pendingLiveWrites.set(logPath, { events: kept.slice(), at: Date.now() })
+}
+
+/** pendingLiveWrites 里该日志已分配但可能未落盘的最大 seq（无待写返回 null）。 */
+function pendingLiveMaxSeq(logPath) {
+  const entry = pendingLiveWrites.get(logPath)
+  if (!entry) return null
+  if (Date.now() - entry.at > PENDING_LIVE_TTL_MS) {
+    pendingLiveWrites.delete(logPath)
+    return null
+  }
+  let max = -1
+  for (const e of entry.events) if (e && Number.isSafeInteger(e.seq) && e.seq > max) max = e.seq
+  return max < 0 ? null : max
+}
+
+/** 事件数组的 seq 上界（空数组 -1）。 */
+function maxSeqOfEvents(events) {
+  let max = -1
+  for (const e of events || []) if (e && Number.isSafeInteger(e.seq) && e.seq > max) max = e.seq
+  return max
+}
+
+/**
+ * 等宿主把「已分配未落盘」的 live 批窗刷到文件，再返回**重新读到**的日志。
+ *
+ * 只在 pendingLiveMaxSeq 超前磁盘时进入；正常情况下磁盘已含这些 seq，零成本。
+ * 超时（默认 2s）仍追不上 → 409：让调用方重试，而不是按旧的 max 发号撞车。
+ * @param {string} logPath 会话日志绝对路径
+ * @param {object} initial 首次读到的日志（用于比对 size，避免无谓重读）
+ * @param {number} pendingMax 已分配但未落盘的最大 seq
+ * @param {Function} statFile stat 包装（测试注入）
+ * @returns {Promise<object>} 追赶后的日志
+ */
+async function waitForHostFlush(logPath, initial, pendingMax, statFile) {
+  const deadline = Date.now() + __hostFlushWaitMs
+  let read = initial
+  let size = await statFile(logPath).then(st => st && st.size).catch(() => null)
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, HOST_FLUSH_POLL_MS))
+    const st = await statFile(logPath).catch(() => null)
+    if (!st) break
+    if (size !== null && st.size === size) continue
+    size = st.size
+    read = await readSessionLog(logPath, 'host-flush-wait')
+    if (maxSeqOfEvents(read.events) >= pendingMax) return read
+  }
+  if (maxSeqOfEvents(read.events) >= pendingMax) return read
+  throw new OpsError('the host is still flushing this session log; retry in a moment', 409)
 }
 
 function mergePendingLiveWrites(logPath, diskEvents) {
@@ -2421,7 +2473,16 @@ async function runDiskWrite({ op, logPath, sessionId, diag, plannedOf, scriptOf,
         // 0.44.0（D6）：读盘前 stat —— 增量接管缓存时用它证明「缓存派生与本次读到的是
         // 同一文件状态」，否则绝不拿陈旧派生做增量（三铁律之一）。
         const statBefore = await statFile(logPath).catch(() => null)
-        const read = await readSessionLog(logPath, op)
+        // 0.65.0（R1 单写者基准）：宿主对 live append 有异步批窗，磁盘可能落后于
+        // 引擎已分配的 seq。此时按文件 max+1 发号会与「已分配但未落盘」的事件撞号，
+        // 写出同一 seq 两条事件的日志（宿主判 duplicate，此后该会话消息级写永久 409）。
+        // 这里先等宿主把批窗刷下来（短暂轮询），拿不到就 409 让用户重试 ——
+        // 宁可失败，绝不写坏日志。
+        let read = await readSessionLog(logPath, op)
+        const pendingMax = pendingLiveMaxSeq(logPath)
+        if (pendingMax !== null && maxSeqOfEvents(read.events) < pendingMax) {
+          read = await waitForHostFlush(logPath, read, pendingMax, statFile)
+        }
         assertWritableSessionLog(read, logPath, { sessionId })
         let planned
         try {
@@ -2430,8 +2491,14 @@ async function runDiskWrite({ op, logPath, sessionId, diag, plannedOf, scriptOf,
           throw withResolveDiag(err, diag)
         }
         const script = scriptOf(planned)
+        const startSeq = nextSeqFrom(read.events)
+        // 发号自检：合并后仍必须严格大于日志 max（否则说明合并把 seq 排错，
+        // 宁可 409 也不能写出撞号日志 —— 撞号会让该会话的消息级写永久失效）。
+        if (read.events.some(e => e && Number.isSafeInteger(e.seq) && e.seq >= startSeq)) {
+          throw new OpsError(`write aborted: seq ${startSeq} is already allocated in this log`, 409)
+        }
         const materialized = materializeDisk(script, {
-          startSeq: nextSeqFrom(read.events),
+          startSeq,
           baseTime: Date.now(),
           version: read.header.version ?? 4,
         })
@@ -2493,6 +2560,12 @@ export const _internals = {
   },
   publicErrorOf,
   runningSourceOf: () => __runningSource,
+  // 0.65.0（seq 单基准）测试钩子：把「等宿主刷盘」的窗口缩短/配置。
+  setHostFlushWaitMs: ms => {
+    __hostFlushWaitMs = Number.isFinite(ms) && ms >= 0 ? ms : HOST_FLUSH_WAIT_MS
+  },
+  notePendingLiveWriteForTests: (logPath, events) => notePendingLiveWrite(logPath, events),
+  clearPendingLiveWrites: () => pendingLiveWrites.clear(),
   resetCapturedServicesForTests,
   registerToolTolerantly,
   runLiveScript,
@@ -2664,7 +2737,16 @@ async function commitUnderLock(targetCtx, mode, sessionId, seq) {
         syntheticTurn: win.synthetic === true,
         turnAligned: live.aligned,
         shadowedCount: plan.shadowedSeqs.length,
+        // 0.65.0（快回撤）：把**服务端实际遮蔽的 seq 集合**回给客户端。
+        // 客户端此前按 `seq >= picked.seq` 自行猜测遮蔽范围，与服务端规划
+        // （surface 节点集、头节点保护、marker 跳过）不一致时就会出现
+        // 「点的是第 3 条，界面却把第 1 条也标成已回滚」的视觉错位。
+        shadowedSeqs: plan.shadowedSeqs,
+        startSeq: plan.startSeq,
+        endSeq: plan.endSeq,
         eventSeq: markerEvent && markerEvent.seq != null ? markerEvent.seq : null,
+        // 写后水位：客户端把本地游标推进到这里，下一次增量请求不会重问已落地的事件。
+        cursor: markerEvent && Number.isSafeInteger(markerEvent.seq) ? markerEvent.seq : null,
         ...(live.partial === true ? { partial: true, warning: live.warning } : {}),
         }
       })
@@ -2699,7 +2781,12 @@ async function commitUnderLock(targetCtx, mode, sessionId, seq) {
       disk: true,
       syntheticTurn: plannedWin.synthetic === true,
       shadowedCount: plannedPlan.shadowedSeqs.length,
+      // 与 live 路径同口径：精确遮蔽集（客户端补丁的唯一依据）。
+      shadowedSeqs: plannedPlan.shadowedSeqs,
+      startSeq: plannedPlan.startSeq,
+      endSeq: plannedPlan.endSeq,
       eventSeq: markerSeq,
+      cursor: Number.isSafeInteger(markerSeq) ? markerSeq : null,
     }),
   })
 }

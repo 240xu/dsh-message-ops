@@ -2453,8 +2453,16 @@ window.__ModuleLoader__.load({
               }
               throw opsError(r.status, r.data)
             }
+            // 0.65.0（快回撤）：用**服务端回传的精确遮蔽集**打补丁，不再按
+            // `seq >= picked.seq` 猜。两者不一致时（surface 节点集 / 头节点保护 /
+            // marker 跳过），旧写法会把用户没点的行也标成「已回滚」。
+            const exact = Array.isArray(r.data && r.data.shadowedSeqs) ? r.data.shadowedSeqs : null
             if (mode === 'revert') {
-              setMessages(prev => prev.map(m => (m.seq >= picked.seq ? { ...m, shadowed: true, visible: false } : m)))
+              setMessages(prev =>
+                prev.map(m =>
+                  (exact ? exact.includes(m.seq) : m.seq >= picked.seq) ? { ...m, shadowed: true, visible: false } : m,
+                ),
+              )
               if (picked.role === 'user') {
                 try {
                   refillComposer(target.sessionId, picked.seq)
@@ -2463,7 +2471,12 @@ window.__ModuleLoader__.load({
                 }
               }
             } else {
-              setMessages(prev => prev.map(m => (m.seq === picked.seq ? { ...m, shadowed: true, visible: false } : m)))
+              // 单条遮蔽同样以服务端集合为准（正常就是 [picked.seq]）。
+              setMessages(prev =>
+                prev.map(m =>
+                  (exact ? exact.includes(m.seq) : m.seq === picked.seq) ? { ...m, shadowed: true, visible: false } : m,
+                ),
+              )
             }
             const msg = t(mode === 'revert' ? 'panel.revertDone' : 'panel.deleteDone')
             setDone(msg)
@@ -2479,9 +2492,17 @@ window.__ModuleLoader__.load({
             emitChanged({ sessionId: actionSid, kind: mode })
             // 0.26.0：统一走 safeOpenSession（失败 warn，不静默吞 —— 审计 §2.3）
             safeOpenSession(target.sessionId, 'panel-action')
-            setTimeout(() => {
-              loadMessages(true).catch(() => {})
-            }, 650)
+            // 0.65.0（快回撤）：服务端给了精确遮蔽集时，界面此刻已是权威状态 ——
+            // 不再为了「只是把已有行标成已回滚」重拉整表（4~9MB / 45~70ms 解析）。
+            // 缓存里的游标仍指向旧水位，下次打开面板服务端会因前缀摘要不一致回
+            // full:true（安全方向），所以这里跳过重拉不会留下错的前缀。
+            if (exact && exact.length > 0) {
+              setMessages(prev => prev.slice())
+            } else {
+              setTimeout(() => {
+                loadMessages(true).catch(() => {})
+              }, 650)
+            }
           } catch (reason) {
             if (sessionRef.current !== actionSid) return
             // 动作错误独立存放：后台 quiet 重查成功不得把它清掉。
@@ -4709,6 +4730,11 @@ window.__ModuleLoader__.load({
      * 注入行（runtime-context / tool-jobs …）也带 role:'user'。旧实现拿它们去 POST，
      * 前者 409「is a revert/delete marker」，后者会把注入行当对话回撤。
      */
+    // 0.65.0（R6）：恢复的同步防重集合。React state（`restoring`）在同一 tick 内
+    // 不生效，双击/连按 Enter 会各发一发 POST /restore —— 恢复是追加语义，两发都
+    // 成功就是两份重放副本。集合在发起时同步占位、请求结束（成功/失败）释放。
+    const RESTORE_IN_FLIGHT = new Set()
+
     function isRevertTarget(row) {
       return (
         !!row &&
@@ -5173,7 +5199,10 @@ window.__ModuleLoader__.load({
 
       const restoreRow = row => {
         if (restoring != null || running) return
-        setRestoring(rowKey(row))
+        const key = rowKey(row)
+        if (RESTORE_IN_FLIGHT.has(key)) return
+        RESTORE_IN_FLIGHT.add(key)
+        setRestoring(key)
         Promise.resolve()
           .then(() =>
             // 0.32.2：裸 fetch 无超时 → 后端挂起时 restoring 永不复位，整条
@@ -5237,7 +5266,10 @@ window.__ModuleLoader__.load({
               setOpen(false)
             }
           })
-          .finally(() => setRestoring(null))
+          .finally(() => {
+            RESTORE_IN_FLIGHT.delete(key)
+            setRestoring(null)
+          })
       }
 
       // 0.5.2（P2）：标题报「被遮蔽消息数」而非标记数——一个 revert 可遮蔽数百条。
@@ -5931,7 +5963,7 @@ window.__ModuleLoader__.load({
               // 用户看到「已回滚」却拿到空输入框（0.14.0 踩过的同一类静默失败）。
               // 0.17.0（冲突 C2）：按钮路径原先漏了「立刻标遮蔽」，
               // 导致刷新窗口内重复点击会拿已遮蔽的 seq 去 POST → 409。
-              markRowsShadowedFrom(row.seq)
+              markRowsShadowedFrom(row.seq, r.data && r.data.shadowedSeqs)
               // 收尾单点在 afterWrite（emitChanged / safeOpenSession / 重算隐藏）。
               // 0.23.0：回填失败要让用户知道（旧实现报「已回滚」却给出空输入框）。
               const filled = refillComposer(rawSid, row.seq)
@@ -6696,12 +6728,17 @@ window.__ModuleLoader__.load({
      * 同一语义两套实现、其中一套少了护栏。这里抽成共享函数，两条路径都调。
      *
      * @param boundarySeq - 本次回滚的目标 seq；>= 它的都已不可再回滚
+     * @param exactSeqs - 服务端回传的**精确**遮蔽集（0.65.0）。给了就只标这些行：
+     *   `>= boundary` 只是客户端猜测，服务端规划会跳过 marker / 非 surface 节点，
+     *   猜测集与真实集不一致时会把没被回滚的行也显示成「已回滚」。
      */
-    var markRowsShadowedFrom = boundarySeq => {
+    var markRowsShadowedFrom = (boundarySeq, exactSeqs) => {
       const cache = __peekRowsCache ? __peekRowsCache() : null
       if (!cache || !Array.isArray(cache.rows)) return
+      const exact = Array.isArray(exactSeqs) ? new Set(exactSeqs) : null
       for (const r of cache.rows) {
-        if (r && typeof r.seq === 'number' && r.seq >= boundarySeq) r.shadowed = true
+        if (!r || typeof r.seq !== 'number') continue
+        if (exact ? exact.has(r.seq) : r.seq >= boundarySeq) r.shadowed = true
       }
       cache.at = 0
     }

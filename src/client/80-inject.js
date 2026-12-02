@@ -512,7 +512,7 @@
               // 用户看到「已回滚」却拿到空输入框（0.14.0 踩过的同一类静默失败）。
               // 0.17.0（冲突 C2）：按钮路径原先漏了「立刻标遮蔽」，
               // 导致刷新窗口内重复点击会拿已遮蔽的 seq 去 POST → 409。
-              markRowsShadowedFrom(row.seq)
+              markRowsShadowedFrom(row.seq, r.data && r.data.shadowedSeqs)
               // 收尾单点在 afterWrite（emitChanged / safeOpenSession / 重算隐藏）。
               // 0.23.0：回填失败要让用户知道（旧实现报「已回滚」却给出空输入框）。
               const filled = refillComposer(rawSid, row.seq)
