@@ -217,6 +217,42 @@ POST /api/message-ops/session/delete-batch
 | 9 | `src/session-cascade.js`（新） | `buildLineageIndex` / `descendantsOf`（BFS、防环、深度上限 64、只认 subagent） |
 | 10 | `package.json` | `dsh.client.inject` 增 `@deepseek-ai/dsh-client-ui-primitives` |
 
+### 5.1b 0.66.0 · 回收站「一键清空」
+
+**目标**：设置页回收站块与面板回收站页各有一个「清空回收站」入口；一次调用清掉全部条目，
+逐条结果可见，不因单条失败中断。
+
+**服务端** `POST /api/message-ops/session/purge-all`
+```
+{ confirm: true, force?: boolean }
+→ 200 { ok, total, purged: [trashId], deferred: [trashId], forced: [trashId],
+        failed: [{ trashId, status, error }] }
+```
+- `confirm !== true` → 400 `invalid confirm (boolean expected)`：清空是不可逆动作，必须有显式确认字段
+  （与「输入标题」同一防线，但由 UI 的勾选产生）。
+- 逐条复用现有 `purgeTrash`（各自持锁），**部分成功语义**：单条失败只记入 `failed`，继续下一条。
+- 状态分支与单条一致：
+  - `trashed` → 立即删除；
+  - `pending-move` + 会话 live + 未 `force` → 写 `purgePending`，归入 `deferred`（宿主下次启动 sweep）；
+  - `pending-move` + live + `force:true` → 走强删；会话正在运行 → 归入 `failed`（409，不中断整批）；
+  - `moving`（孤儿）/`corrupt` → 尽力删除，失败记 `failed` 并保留条目（绝不静默丢弃清单）。
+- 幂等：空回收站 → `{total:0,purged:[],deferred:[],failed:[]}`，200。
+- 上限：一次最多处理 500 条；超过则 413 并提示「先分批清理」。
+
+**客户端**
+- 设置分区回收站块头部：`清空回收站`（danger 文字按钮），空回收站时 disabled；
+- 面板回收站页：同一按钮（共用 `87-trash-shared.js` 的 action outlet）；
+- 二次确认层：显示 `将永久删除 N 条（其中 M 条需等宿主重启后清理；K 条强删）` + 一个勾选
+  `我知道清空后无法恢复` → 确认键启用；确认键在途显示「清空中… x/N」；
+- 结果横幅：`已清空 N 条；M 条延后；K 条失败（可重试）`，失败项保留在列表（重新拉取回收站），
+  给「重试失败项」按钮（带同一 `opId`？—— 清空是幂等的，重试直接再发一次即可）。
+
+**测试**
+| 文件 | 覆盖 |
+| --- | --- |
+| `test/trash-empty.test.js` | 缺 `confirm` 400；空回收站 200 且零写；混合状态（trashed/pending-move/孤儿）逐类结果；单条失败不中断；force 强删；运行中 409 记 failed；超过 500 条 413 |
+| `test/client-trash-empty.test.js` | 空态 disabled；勾选门；在途进度；结果汇总；失败项重试；`aria-live` 播报 |
+
 ### 5.2 0.67.0 · opencode 级回撤
 
 | # | 文件 | 改动 |
@@ -316,12 +352,34 @@ POST /api/message-ops/session/delete-batch
 
 ## 10. 待定产品决策（默认值已选，可改）
 
-| 问题 | 默认 | 备选 |
-| --- | --- | --- |
-| stage 自动提交窗口 | 12s | 8s / 30s / 不自动（仅发送前） |
-| 批量删除默认级联 subagent 后代 | 是（可取消勾选） | 否，需手动展开勾选 |
-| 批量删除是否含「永久删除」 | 否（只进回收站） | 是的第二个动作 |
-| `/undo` 遇到恢复副本 | 保持现状（可回撤）+ 加「恢复副本」徽标 | 排除副本 |
+| 问题 | 默认 | 备选 | 一句话解释 |
+| --- | --- | --- | --- |
+| **① 反悔窗口**（stage 自动提交） | **12s** | 8s / 30s / 不自动（仅发送前） | 点回撤后界面立刻变，但**磁盘写延后**；这段延迟里可以点「撤销」零成本反悔。12s 内没有其它动作就自动落盘，避免崩溃/关页面丢操作，也避免别的窗口长时间看到未截断历史 |
+| ② 批量删除默认级联 subagent 后代 | 是（可取消勾选） | 否，需手动展开勾选 | 删父会话时，默认把它派生的子代理会话一起删；fork 出来的独立会话不连带 |
+| ③ 批量是否含「永久删除」 | 否（只进回收站） | 是的第二个动作 | 批量只做「移入回收站」，永久删除仍是单条 + 二次确认 |
+| ④ `/undo` 遇到恢复副本 | **保持可回撤 + 加「恢复副本」徽标与提示** | 排除副本 | 见下方 §10.1 审计结论：**排除会复发 0.33.3 修过的数据丢失**，所以不改判据 |
+
+### 10.1 决策④审计结论（保留副本可回撤）
+
+**结论：不改 `isRevertTarget` 判据。** 依据三份独立证据：
+
+1. **历史回归**：`docs/revert-restore-audit.md` §11 记录，0.32.2 曾把 `replayedFrom` 一律排除，
+   真机后果是「再回撤 → 恢复」丢失用户提问（留下孤儿 assistant），0.33.3 专门修回。
+   现有测试 `test/client-injector-hmr.test.js` §8 明确锁住「副本仍是合法回滚目标」。
+2. **引擎无「取消遮蔽」原语**：`docs/revert-restore-audit.md` §2「恢复 = 重放」——恢复只能追加副本，
+   原区间永远保持遮蔽。因此「排除副本」并不能让原文复活，只会让 /undo 落到更早的一条真实消息上，
+   造成更大幅度的误回撤。
+3. **真正的缺陷在别处（R8）**：`replayEventData` 复用原消息 id（`src/ops-core.js:265/278`
+   `id: item.id ?? randomUUID()`），而 `buildIndex.byMessageId` 只保留同一 id 的最新 seq
+   （`src/client/80-inject.js`）→ 原文块与副本块的 `data-chat-node-key` 相同，原文块被标成副本的 seq。
+   这才是「点 3 命中 1」家族的另一半根因。
+
+**因此本轮做三件事，而不是改判据**：
+- `replayEventData` 为副本生成**新 id**（保留 `source.replayedFrom` 用于识别），0.67.0 真机验证
+  宿主仍渲染两条气泡、`/messages` 两行 id 不重复；
+- 当 `/undo` 命中 `replayed:true` 的行时，先给一条**区别化提示**（「这是恢复出的副本；
+  回撤后内容会再次消失，可在贴条里再恢复」），不阻断；
+- 回撤副本后贴条必须仍提供「恢复」入口（回归用例：回撤副本 → 恢复 → 内容回来）。
 
 ---
 
@@ -392,6 +450,12 @@ POST /api/message-ops/session/delete-batch
 | 不要用私有 API（`locate()`/`detachEntered()`），用 `stat()/list().location` | 计划约束；现有 `sessionsRoot()` 兜底保留 |
 | 批量接口形状 `roots+descendants` / `{items}` | 采用 `{items, cascade}` + 逐条结果 |
 | 批量 broadcast 会每 id 一帧（未实测） | 0.66.0 真机抓 WS 帧确认，必要时合并发布 |
+
+### A.3b 0.66.0 新增需求（用户追加）
+
+| 需求 | 落位 |
+| --- | --- |
+| 回收站一键清空 | §5.1b：`POST /session/purge-all`（`confirm:true` 必填）+ 设置页/面板共用按钮 + 勾选确认 + 逐条结果；混合状态（trashed/pending-move/孤儿）逐类处理，单条失败不中断 |
 
 ### A.4 性能实测基线（写进证据，供 0.67.0 对比）
 
