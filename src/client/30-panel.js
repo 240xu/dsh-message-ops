@@ -857,34 +857,6 @@
         [busy, sid],
       )
 
-      /**
-       * 0.58.0（并发面）：写操作撞上「同一会话还有写没完成」的 503（服务端排队超时）。
-       *
-       * 这不是 409「会话正在运行」那种状态冲突 —— 前一个写会自己结束，所以**退避
-       * 600ms 重试一次**就够。不无限重试的理由：503 已带 `Retry-After`，连续重试只会
-       * 让持锁写更慢；两次都忙时必须把「另一个操作仍在进行，请稍后重试」明确报给
-       * 用户，而不是在后台无限转圈让界面看起来像卡死。
-       * @param {string} url 请求地址
-       * @param {object} payload JSON 请求体
-       * @returns {Promise<object>} readOpsJson 结果；连续两次 503 时抛本地化文案
-       */
-      const postWithLockRetry = async (url, payload) => {
-        const attempt = () =>
-          fetchWithTimeout(url, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(payload),
-          }).then(readOpsJson)
-        let r = await attempt()
-        if (!r.ok && r.status === 503) {
-          notifyDone(t('panel.lockBusyRetrying'), 'warn')
-          await new Promise(resolve => setTimeout(resolve, 600))
-          r = await attempt()
-        }
-        if (!r.ok && r.status === 503) throw opsError(503, { error: t('panel.lockBusy') })
-        return r
-      }
-
       const runAction = useCallback(
         async (mode, confirmed) => {
           if (!target || !picked || busy) return

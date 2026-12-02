@@ -162,6 +162,34 @@
       return doFetch(url, Object.assign({}, init, { signal: controller.signal })).finally(() => clearTimeout(timer))
     }
 
+    /**
+     * 会话写请求的**统一出口**（0.58.0 建立，0.62.0 从面板内联提升为共享）：
+     * 503 = 同一会话还有写没完成（服务端排队超时）→ 退避 600ms 重试一次，
+     * 两次都忙则抛「另一个操作仍在进行」。所有写动作（面板的 revert/delete/
+     * session delete/restore/purge、侧栏删除对话框）都必须经这里，
+     * 不许各自裸 `await fetchWithTimeout(...)` —— 旧病根由此收敛。
+     *
+     * @param {string} url 请求地址
+     * @param {object} payload JSON 请求体
+     * @returns {Promise<object>} readOpsJson 结果；连续两次 503 时抛本地化文案
+     */
+    var postWithLockRetry = async (url, payload) => {
+      const attempt = () =>
+        fetchWithTimeout(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        }).then(readOpsJson)
+      let r = await attempt()
+      if (!r.ok && r.status === 503) {
+        notifyDone(__t('panel.lockBusyRetrying'), 'warn')
+        await new Promise(resolve => setTimeout(resolve, 600))
+        r = await attempt()
+      }
+      if (!r.ok && r.status === 503) throw opsError(503, { error: __t('panel.lockBusy') })
+      return r
+    }
+
     /** 把超时/中止错误转成可读文案（其它错误原样交给 errText）。 */
     function timeoutText(reason, prefix) {
       if (reason && (reason.name === 'AbortError' || reason.code === 'ABORT_ERR')) return prefix + __t('panel.timeout')

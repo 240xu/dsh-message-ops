@@ -117,19 +117,13 @@
       flex: 'none',
     }
 
-    // 头部按钮图标：三叉分支（git-branch 风格，16x16）。
-    // ⚠️ 这条 path 是按**描边**（stroke）设计的：圆点用 arc 画、连接线用
-    // `v3.44` / `V6.28` / `v.85` 这类**零宽度线段**。若用 fill 渲染，线段没有
-    // 面积 → 整条分支线消失，只剩几个孤立色块（0.11.x 实测症状：
-    // 「那个 svg 渲染有问题」）。必须 stroke + round cap/join。
-    // 唯一数据源：所有图标入口（React 组件 / innerHTML 字符串）都从这里取，
-    // 以免再次出现「一处改名、另一处仍用旧名 → d="undefined"」的回归。
-    const BRANCH_PATH =
-      'M5 2.5a2 2 0 1 1-.9 3.78v3.44a2 2 0 1 1-1.2 0V6.28A2 2 0 1 1 5 2.5Zm0 1.2a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6ZM3.5 11.5a.8.8 0 1 0 1.6 0 .8.8 0 0 0-1.6 0ZM12.5 2.5a2 2 0 0 1 .6 3.9v.85c0 1.9-1.54 3.44-3.44 3.44H8.03a2 2 0 1 1 0-1.2h1.63a2.24 2.24 0 0 0 2.24-2.24V6.4a2 2 0 0 1 .6-3.9Zm0 1.2a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6Z'
-    const BRANCH_STROKE = 1.4
+    // 删除图标：宿主 `trash-outline` 同一套几何（16 viewBox / 描边 1.2）。
+    // 唯一数据源：侧栏菜单项（80-inject）与后续任何删除入口都从这里取。
+    const TRASH_PATH =
+      'M5.5 4.5h5M3.5 4.5h9M4.5 4.5V3a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 .5.5v1.5M5 4.5v8a.5.5 0 0 1-.5.5h-.5a.5.5 0 0 1-.5-.5V4.5M11 4.5v8M7 6.5v4M9 6.5v4'
 
-    /** 生成分支图标的 SVG 标记（供 innerHTML 场景复用）。 */
-    function branchIconMarkup(size) {
+    /** 生成删除图标的 SVG 标记（供 innerHTML 场景复用）。 */
+    function trashIconMarkup(size) {
       const px = size || 16
       return (
         '<svg width="' +
@@ -139,11 +133,9 @@
         '" viewBox="0 0 16 16" fill="none"' +
         ' xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false"' +
         ' style="flex:none"><path d="' +
-        BRANCH_PATH +
+        TRASH_PATH +
         '" fill="none"' +
-        ' stroke="currentColor" stroke-width="' +
-        BRANCH_STROKE +
-        '"' +
+        ' stroke="currentColor" stroke-width="1.2"' +
         ' stroke-linecap="round" stroke-linejoin="round"/></svg>'
       )
     }
@@ -161,9 +153,8 @@
      * 几何取自宿主 icon sprite 的 `dsw-icon-list-pen-outline-regular`
      * （16 viewBox，描边 1.2，与宿主动作行图标同一套视觉）。
      */
-    // 0.25.0 清理：React 版 `BranchIcon` 组件已删（0 处渲染）。
-    // 分叉几何现在只有一个入口 —— 侧栏菜单用的 `branchIconMarkup()`（innerHTML 场景），
-    // 两者原本共用 `BRANCH_PATH` / `BRANCH_STROKE`，删掉组件后常量仍是唯一数据源。
+    // 0.62.0 清理：分叉图标（`BRANCH_PATH` / `branchIconMarkup`）已随侧栏菜单项改造删除——
+    // 侧栏现在注入的是「删除会话」，图标走 `trashIconMarkup()`。
     function OpsPanelIcon() {
       return React.createElement(
         'svg',

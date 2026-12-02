@@ -21,10 +21,10 @@
       if (!__locale) {
         ctx.inject(['locale'], sub => {
           adoptLocale(sub.locale, ctx)
-          refreshSidebarOpsLabel()
+          refreshSidebarDeleteLabel()
         })
       }
-      ctx.on('locale/change', refreshSidebarOpsLabel)
+      ctx.on('locale/change', refreshSidebarDeleteLabel)
       if (window.__MOPS_DISABLE_HEADER !== true)
         ctx.slots.inject(SLOT, () =>
           ctx.slots.register(

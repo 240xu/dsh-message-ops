@@ -160,7 +160,16 @@
       'panel.purged': '回收站条目已永久删除',
       'panel.expires': '到期',
       'panel.busy': '处理中…',
-      'menu.ops': '消息操作',
+      // 0.62.0：侧栏菜单项由「消息操作」换成「删除会话」（两级确认，见 86-session-delete）。
+      'menu.deleteSession': '删除会话',
+      'delete.confirmBody': '「{title}」将移入回收站，7 天内可恢复；回收站里可随时恢复或永久删除。',
+      'delete.confirmContinue': '继续',
+      'delete.confirmCancel': '取消',
+      'delete.typeHint': '请输入会话标题以确认删除：',
+      'delete.submit': '删除会话',
+      'delete.running': '会话正在运行，先在宿主里停止它再删除。',
+      'delete.notFound': '会话不存在或已被删除。',
+      'delete.ambiguous': '同一会话 id 对应多个目录，无法确定删除哪一个；请先在宿主的会话列表里处理。',
     }
 
     const enDict = {
@@ -315,5 +324,13 @@
       'panel.purged': 'Trash entry permanently deleted',
       'panel.expires': 'expires',
       'panel.busy': 'Working…',
-      'menu.ops': 'Message ops',
+      'menu.deleteSession': 'Delete session',
+      'delete.confirmBody': '"{title}" will be moved to the trash and can be recovered for 7 days. You can restore or permanently delete it from the trash.',
+      'delete.confirmContinue': 'Continue',
+      'delete.confirmCancel': 'Cancel',
+      'delete.typeHint': 'Type the session title to confirm deletion:',
+      'delete.submit': 'Delete session',
+      'delete.running': 'The session is running — stop it in the host first.',
+      'delete.notFound': 'Session not found or already deleted.',
+      'delete.ambiguous': 'Several directories share this session id; resolve it in the host session list first.',
     }

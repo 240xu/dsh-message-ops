@@ -23,7 +23,7 @@
         },
       }
       try {
-        ensureSidebarOpsItem()
+        ensureSidebarDeleteItem()
       } catch (e) {
         /* never crash the UI */
       }
@@ -39,7 +39,7 @@
         setTimeout(function () {
           pending = false
           try {
-            ensureSidebarOpsItem()
+            ensureSidebarDeleteItem()
           } catch (e) {
             /* never crash the UI */
           }

@@ -46,17 +46,20 @@ test('i18n：503 文案 zh / en 各一份且与产品承诺一致', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 test('面板写入口：503 → 一次 600ms 退避重试，最终用本地化文案报错', () => {
   const flatPanel = panelSrc.replace(/\s+/g, ' ')
-  assert.match(flatPanel, /const postWithLockRetry = async \(url, payload\) =>/, '必须有一个统一的写请求重试 helper')
-  assert.match(flatPanel, /if \(!r\.ok && r\.status === 503\) \{ notifyDone\(t\('panel\.lockBusyRetrying'\), 'warn'\) await new Promise\(resolve => setTimeout\(resolve, 600\)\) r = await attempt\(\) \}/, '第一次 503 必须退避 600ms 后重试且只重试一次')
-  assert.match(flatPanel, /if \(!r\.ok && r\.status === 503\) throw opsError\(503, \{ error: t\('panel\.lockBusy'\) \}\)/, '两次都 503 时必须用本地化文案')
+  const flatBundleFor503 = bundleSrc.replace(/\s+/g, ' ')
+  // 0.62.0：helper 从面板内联提升为共享出口（60-session），面板与侧栏删除对话框共用。
+  assert.match(bundleSrc.replace(/\s+/g, ' '), /var postWithLockRetry = async \(url, payload\) =>/, '必须有一个统一的写请求重试 helper')
+  assert.match(flatBundleFor503, /if \(!r\.ok && r\.status === 503\) \{ notifyDone\(__t\('panel\.lockBusyRetrying'\), 'warn'\) await new Promise\(resolve => setTimeout\(resolve, 600\)\) r = await attempt\(\) \}/, '第一次 503 必须退避 600ms 后重试且只重试一次')
+  assert.match(flatBundleFor503, /if \(!r\.ok && r\.status === 503\) throw opsError\(503, \{ error: __t\('panel\.lockBusy'\) \}\)/, '两次都 503 时必须用本地化文案')
   // 重试次数是**写死的一次**：attempt 调用点恰好两个（首次 + 一次重试），没有循环。
-  assert.equal((flatPanel.match(/await attempt\(\)/g) || []).length, 2, '不得出现 >1 次退避重试（更不得无限重试）')
+  assert.equal((flatBundleFor503.match(/await attempt\(\)/g) || []).length, 2, '不得出现 >1 次退避重试（更不得无限重试）')
   // 四个写入口都改走 helper；不得再有绕过它的裸 fetch。
   for (const endpoint of ["'/api/message-ops/' + mode", "'/api/message-ops/session/delete'", "'/api/message-ops/session/restore'", "'/api/message-ops/session/purge'"]) {
     assert.ok(flatPanel.includes('postWithLockRetry(' + endpoint), endpoint + ' 必须走 postWithLockRetry')
     assert.equal(flatPanel.includes('fetchWithTimeout(' + endpoint), false, endpoint + ' 不得再直接 fetch（会绕过重试策略）')
   }
-  assert.equal((flatPanel.match(/postWithLockRetry\('/g) || []).length, 4, '恰好四个写入口使用该 helper')
+  // 0.62.0：新增侧栏删除对话框这一个入口（面板 4 + 对话框 1 = 5）。
+  assert.equal((flatBundleFor503.match(/postWithLockRetry\('/g) || []).length, 5, '恰好面板 4 个 + 对话框 1 个写入口使用该 helper')
 })
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -64,9 +67,9 @@ test('面板写入口：503 → 一次 600ms 退避重试，最终用本地化�
 // ═══════════════════════════════════════════════════════════════════════════
 test('构建产物 src/client.js 含同样的 503 处理（build-client 未漂移）', () => {
   const flatBundle = bundleSrc.replace(/\s+/g, ' ')
-  assert.match(flatBundle, /const postWithLockRetry = async \(url, payload\) =>/)
+  assert.match(flatBundle, /var postWithLockRetry = async \(url, payload\) =>/)
   assert.match(flatBundle, /setTimeout\(resolve, 600\)/)
-  assert.match(flatBundle, /t\('panel\.lockBusy'\)/)
+  assert.match(flatBundle, /__t\('panel\.lockBusy'\)/)
   assert.ok(bundleSrc.includes(LOCK_BUSY_ZH), '构建产物必须带上 zh 文案')
   assert.ok(bundleSrc.includes(LOCK_BUSY_EN), '构建产物必须带上 en 文案')
 })

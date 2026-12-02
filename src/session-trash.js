@@ -174,7 +174,7 @@ const TITLE_EVENT_PREFIX_FRAMES = 64
  * @param {string} [logPath] 已知的日志路径（省略时按目录探测）
  * @returns {Promise<string|null>} 标题；日志不可读/无标题事件时 null
  */
-async function eventTitleOf(dir, logPath) {
+export async function eventTitleOf(dir, logPath) {
   try {
     const file = logPath || (() => {
       const found = fs.readdirSync(dir).find(f => /^session(\.v[34])?\.jsonl\.zstd$/.test(f))
@@ -239,6 +239,30 @@ export function resolveSessionTitle(ctx, sessionId, options = {}) {
     if (fromFirst) return fromFirst
   }
   return sessionId
+}
+
+/**
+ * 删除前需要的会话信息（`session/info` 与删除本身共用，单一 owner）：
+ * 目录唯一性、投影元数据、与 `/messages` **同源**的确认标题。
+ *
+ * 标题链与 `opsList` 的 `confirmTitle` 完全一致（projRow → header → `session/title`
+ * 事件 → 首条用户消息）：面板显示什么标题，删除就要求用户输入什么标题。
+ *
+ * @param {object} ctx 插件上下文
+ * @param {string} sessionId 会话 id（两种拼写都接受）
+ * @returns {Promise<{dirs:Array, meta:object, title:string, confirmTitle:string}>}
+ *   目录（唯一）、投影元数据、展示标题、删除确认标题（标题缺失时回退 sessionId）
+ * @throws {OpsError} 会话不存在（404）、同 id 多目录（409）
+ */
+export async function resolveDeleteConfirmation(ctx, sessionId) {
+  if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
+  const dirs = findAllSessionDirs(sessionId)
+  if (dirs.length === 0) throw new OpsError('session not found', 404)
+  if (dirs.length > 1) throw ambiguousSessionError(dirs.length)
+  const meta = readMetadata(ctx, sessionId)
+  const eventTitle = await eventTitleOf(dirs[0].dir, dirs[0].logPath)
+  const title = resolveSessionTitle(ctx, sessionId, { eventTitle, dir: dirs[0].dir, logPath: dirs[0].logPath }) || sessionId
+  return { dirs, meta, title, confirmTitle: title }
 }
 
 function readMetadata(ctx, sessionId) {
@@ -717,12 +741,9 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
   if (dirs.length > 1) throw ambiguousSessionError(dirs.length)
   if (agentRunning(ctx, sessionId)) throw new OpsError('session is running; stop it first', 409)
 
-  const meta = readMetadata(ctx, sessionId)
-  // 标题链必须与 `/messages` 的 confirmTitle 完全同源（projRow → header →
-  // session/title 事件 → 首条用户消息）：否则面板显示的标题删不掉（0.61.0）。
-  const title =
-    titleOfRow(meta.projRow) || headerTitle(dirs[0].dir, dirs[0].logPath) || (await eventTitleOf(dirs[0].dir, dirs[0].logPath)) || firstUserTitle(dirs[0].dir, dirs[0].logPath)
-  const expected = title || sessionId
+  // 标题链与 `/messages` 的 confirmTitle 同源（`resolveDeleteConfirmation` 是
+  // `session/info` 与删除共用的唯一实现）：面板显示的标题删不掉 = 0.61.0 的 bug。
+  const { meta, title, confirmTitle: expected } = await resolveDeleteConfirmation(ctx, sessionId)
   if (String(confirmTitle == null ? '' : confirmTitle).trim() !== expected) {
     throw new OpsError(`title mismatch: type "${expected}" to delete`, 400)
   }

@@ -387,13 +387,32 @@ test('validateConfig：形状非法 fail loud，合法配置规范化（含端�
   const DEFAULT_MAX = 64 * 1024 * 1024
   // 0.58.0：配置增加 lockWaitTimeoutMs（同会话写排队上限），归一化结果同样带默认值。
   const DEFAULT_LOCK = 10000
-  assert.deepEqual(validateConfig(undefined), { trustedHosts: [], maxLogBytes: DEFAULT_MAX, lockWaitTimeoutMs: DEFAULT_LOCK })
+  // 0.62.0：新增 exposeAgentTool（agent 工具默认关闭）。
+  assert.deepEqual(validateConfig(undefined), {
+    trustedHosts: [],
+    maxLogBytes: DEFAULT_MAX,
+    lockWaitTimeoutMs: DEFAULT_LOCK,
+    exposeAgentTool: false,
+  })
   assert.deepEqual(validateConfig({ trustedHosts: ['Ops.Example.COM', 'a.example'] }), {
     trustedHosts: ['ops.example.com', 'a.example'],
     maxLogBytes: DEFAULT_MAX,
     lockWaitTimeoutMs: DEFAULT_LOCK,
+    exposeAgentTool: false,
   })
-  assert.deepEqual(validateConfig({ maxLogBytes: 2 * 1024 * 1024 }), { trustedHosts: [], maxLogBytes: 2 * 1024 * 1024, lockWaitTimeoutMs: DEFAULT_LOCK })
+  assert.deepEqual(validateConfig({ maxLogBytes: 2 * 1024 * 1024 }), {
+    trustedHosts: [],
+    maxLogBytes: 2 * 1024 * 1024,
+    lockWaitTimeoutMs: DEFAULT_LOCK,
+    exposeAgentTool: false,
+  })
+  assert.deepEqual(validateConfig({ exposeAgentTool: true }), {
+    trustedHosts: [],
+    maxLogBytes: DEFAULT_MAX,
+    lockWaitTimeoutMs: DEFAULT_LOCK,
+    exposeAgentTool: true,
+  })
+  assert.throws(() => validateConfig({ exposeAgentTool: 'yes' }), /exposeAgentTool must be a boolean/)
   assert.throws(() => validateConfig({ trustedHosts: 'ops.example.com' }), /must be an array/)
   assert.throws(() => validateConfig({ trustedHosts: [''] }), /non-empty/)
   assert.throws(() => validateConfig({ trustedHosts: ['ops.example.com:443'] }), /bare host/)

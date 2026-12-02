@@ -81,7 +81,7 @@ import {
   resetXprocLockObservability,
   DEFAULT_XPROC_LOCK_STALE_MS,
 } from './xproc-lock.js'
-import { deleteSessionToTrash, listTrash, restoreTrash, purgeTrash, resolveSessionTitle } from './session-trash.js'
+import { deleteSessionToTrash, listTrash, restoreTrash, purgeTrash, resolveSessionTitle, resolveDeleteConfirmation } from './session-trash.js'
 // 0.57.0（error-surface）：错误映射与文案单点在 errors.js —— 这里不再自己写一套，
 // 否则同一个原因在回收站/写路径/工具面上会长出不同的状态码与措辞。
 import {
@@ -3149,10 +3149,17 @@ function registerToolTolerantly(ctx, loadDefineTool) {
  */
 export function validateConfig(config) {
   if (config === undefined || config === null) {
-    return { trustedHosts: [], maxLogBytes: DEFAULT_MAX_LOG_BYTES, lockWaitTimeoutMs: DEFAULT_LOCK_WAIT_TIMEOUT_MS }
+    return {
+      trustedHosts: [],
+      maxLogBytes: DEFAULT_MAX_LOG_BYTES,
+      lockWaitTimeoutMs: DEFAULT_LOCK_WAIT_TIMEOUT_MS,
+      exposeAgentTool: false,
+    }
   }
   if (typeof config !== 'object' || Array.isArray(config)) throw new Error('dsh-message-ops: config must be an object')
-  const unknown = Object.keys(config).filter(key => key !== 'trustedHosts' && key !== 'maxLogBytes' && key !== 'lockWaitTimeoutMs')
+  const unknown = Object.keys(config).filter(
+    key => key !== 'trustedHosts' && key !== 'maxLogBytes' && key !== 'lockWaitTimeoutMs' && key !== 'exposeAgentTool',
+  )
   if (unknown.length > 0) throw new Error(`dsh-message-ops: unknown config key "${unknown[0]}"`)
   let maxLogBytes = DEFAULT_MAX_LOG_BYTES
   if (config.maxLogBytes !== undefined) {
@@ -3172,8 +3179,15 @@ export function validateConfig(config) {
     }
     lockWaitTimeoutMs = v
   }
+  // 0.62.0：agent 工具默认**不注册**（用户要求）——模型侧不该默认获得改写会话历史的能力；
+  // 需要时显式 `config.exposeAgentTool: true` 打开（代码路径与 0.61.0 完全一致）。
+  let exposeAgentTool = false
+  if (config.exposeAgentTool !== undefined) {
+    if (typeof config.exposeAgentTool !== 'boolean') throw new Error('dsh-message-ops: exposeAgentTool must be a boolean')
+    exposeAgentTool = config.exposeAgentTool
+  }
   const raw = config.trustedHosts
-  if (raw === undefined) return { trustedHosts: [], maxLogBytes, lockWaitTimeoutMs }
+  if (raw === undefined) return { trustedHosts: [], maxLogBytes, lockWaitTimeoutMs, exposeAgentTool }
   if (!Array.isArray(raw)) throw new Error('dsh-message-ops: trustedHosts must be an array of host names')
   const hosts = []
   for (const item of raw) {
@@ -3181,7 +3195,7 @@ export function validateConfig(config) {
     if (/^[^:/]*:/.test(item) || item.includes('/')) throw new Error(`dsh-message-ops: trustedHosts entry "${item}" must be a bare host name (no port, no scheme)`)
     hosts.push(item.trim().toLowerCase())
   }
-  return { trustedHosts: hosts, maxLogBytes, lockWaitTimeoutMs }
+  return { trustedHosts: hosts, maxLogBytes, lockWaitTimeoutMs, exposeAgentTool }
 }
 
 
@@ -3499,6 +3513,34 @@ export function apply(ctx, config) {
       }
       return out
     })
+    // 0.62.0：删除对话框的两级确认需要「面板同源」的确认标题与运行状态，
+    // 但不应该为此把整段 `/messages`（大日志可达数 MB）拉下来。只读 GET，
+    // 走同一套标题链（`resolveDeleteConfirmation` 与删除共用唯一实现）。
+    targetCtx.effect(
+      () =>
+        host.register({
+          kind: 'exact',
+          path: '/api/message-ops/session/info',
+          handler: async (req, res) => {
+            if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+            if (!(await fence(targetCtx, req, res))) return
+            try {
+              const url = new URL(req.url || '/', 'http://localhost')
+              const sessionId = url.searchParams.get('sessionId') || ''
+              const { title, confirmTitle } = await resolveDeleteConfirmation(targetCtx, sessionId)
+              return sendJson(res, 200, {
+                ok: true,
+                session: { id: sessionId, title, confirmTitle },
+                running: isRunning(targetCtx, sessionId),
+              })
+            } catch (err) {
+              const pub = publicErrorOf(err, errorStatusOf(err))
+              return sendJson(res, pub.status, { ok: false, error: pub.error })
+            }
+          },
+        }),
+      'dsh-message-ops: session info route',
+    )
     sessionAction('/api/message-ops/session/restore', (c, b, opts) => restoreTrash(c, b.trashId, opts))
     sessionAction('/api/message-ops/session/purge', (c, b, opts) => purgeTrash(c, b.trashId, opts))
   }
@@ -3513,7 +3555,9 @@ export function apply(ctx, config) {
   if (ws !== undefined) registerHttp(ws, ctx)
   else ctx.inject(['webServer'], sub => registerHttp(sub.webServer, sub))
 
-  registerToolTolerantly(ctx)
+  // 0.62.0：模型侧工具默认关闭（见 validateConfig 的 exposeAgentTool 注释）。
+  if (__cfg.exposeAgentTool) registerToolTolerantly(ctx)
+  else console.log('[message-ops] agent tool disabled (config.exposeAgentTool=false)')
 }
 
 export default { name, inject, apply }

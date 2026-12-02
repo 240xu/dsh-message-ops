@@ -18,6 +18,9 @@ let docRef = null
 export class El {
   constructor(tag) {
     this.tagName = String(tag || 'div').toUpperCase()
+    // 生产代码用 `nodeType !== 1` 过滤非元素节点（MutationObserver 回调里），
+    // 假 DOM 必须给出同样的取值，否则侧栏注入的调度分支永远走不到。
+    this.nodeType = 1
     this.children = []
     this.attributes = {}
     this.style = {}
@@ -31,6 +34,28 @@ export class El {
     this.parentElement = null
     this._parent = null
     this._listeners = {}
+  }
+
+  /**
+   * 0.62.0：极小的 `innerHTML` 支持 —— 只按**顶层标签**建子元素（不解析嵌套/
+   * 不解析文本），足够覆盖「图标标记 + 文案 span」这类注入项。生产代码用
+   * innerHTML 只为把 SVG 塞进菜单项；这里要的是 `querySelector('span')` 能命中。
+   */
+  set innerHTML(html) {
+    this._html = String(html == null ? '' : html)
+    this.children = []
+    const tags = [...this._html.matchAll(/<([a-zA-Z][\w-]*)([^>]*)>/g)].map(m => m[1])
+    for (const tag of tags) {
+      if (['path', 'defs', 'linearGradient', 'stop'].includes(tag)) continue
+      const child = new El(tag)
+      child.parentElement = this
+      child._parent = this
+      this.children.push(child)
+    }
+  }
+
+  get innerHTML() {
+    return this._html || ''
   }
 
   appendChild(child) {
@@ -144,6 +169,11 @@ export class El {
     }
   }
 
+  /** 与浏览器同名 API：生产代码的 MutationObserver 过滤用 `n.matches('[role=menu]')`。 */
+  matches(selector) {
+    return matches(this, selector)
+  }
+
   querySelectorAll(selector) {
     const out = []
     const walk = node => {
@@ -158,6 +188,16 @@ export class El {
 
   querySelector(selector) {
     return this.querySelectorAll(selector)[0] || null
+  }
+
+  /** 与浏览器同名 API：焦点陷阱用 `box.contains(activeElement)` 判断焦点归属。 */
+  contains(node) {
+    let cur = node
+    while (cur) {
+      if (cur === this) return true
+      cur = cur._parent
+    }
+    return false
   }
 
   closest(selector) {
@@ -186,6 +226,22 @@ function matches(el, selector) {
   }
   m = sel.match(/^\[([\w-]+)\^="([^"]*)"\]$/)
   if (m) return String(el.getAttribute(m[1]) || '').startsWith(m[2])
+  // 0.62.0：补上**无引号**的属性选择器与属性存在性选择器。生产代码用的就是
+  // `[role=menu]` / `[class*=sessionRow]` / `[data-dsh-message-ops-delete]` 这种写法，
+  // 旧实现只认带引号的形式 → 侧栏注入分支在测试里永远是「找不到菜单/会话行」。
+  m = sel.match(/^\[([\w-]+)=([^\]"']*)\]$/)
+  if (m) {
+    const key = m[1]
+    if (key === 'class') return String(el.className || '') === m[2]
+    if (Object.hasOwn(el.attributes, key)) return el.attributes[key] === m[2]
+    return String(el[key] ?? '') === m[2]
+  }
+  m = sel.match(/^\[([\w-]+)\*=([^\]"']*)\]$/)
+  if (m) return String(el.className || el.getAttribute(m[1]) || '').includes(m[2])
+  m = sel.match(/^\[([\w-]+)\^=([^\]"']*)\]$/)
+  if (m) return String(el.getAttribute(m[1]) || '').startsWith(m[2])
+  m = sel.match(/^\[([\w-]+)\]$/)
+  if (m) return Object.hasOwn(el.attributes, m[1])
   if (sel.startsWith('.')) return String(el.className || '').split(/\s+/).includes(sel.slice(1))
   if (sel.startsWith('#')) return el.id === sel.slice(1)
   return el.tagName === sel.toUpperCase()
@@ -206,8 +262,47 @@ export function installDom() {
     },
     querySelector: sel => document.body.querySelector(sel),
     querySelectorAll: sel => document.body.querySelectorAll(sel),
-    addEventListener() {},
-    removeEventListener() {},
+    _listeners: new Map(),
+    addEventListener(type, fn) {
+      const set = this._listeners.get(type) || new Set()
+      set.add(fn)
+      this._listeners.set(type, set)
+    },
+    removeEventListener(type, fn) {
+      const set = this._listeners.get(type)
+      if (set) set.delete(fn)
+    },
+    /**
+     * 测试用：把一批 mutation 记录投递给已连接的观察器（真实浏览器由引擎投递，
+     * 假 DOM 没有引擎，只能由测试在完成 DOM 变更后显式触发）。
+     */
+    _flushMutations(records) {
+      for (const obs of this._mutationObservers || []) {
+        if (!obs.connected) continue
+        try {
+          obs._cb(records, obs)
+        } catch {
+          /* 观察器回调抛错不应打断测试的其它断言 */
+        }
+      }
+    },
+    /** 测试用：派发 document 级事件（生产代码的焦点陷阱/Esc 监听走这里）。 */
+    _dispatch(type, patch) {
+      let prevented = false
+      const event = Object.assign(
+        {
+          type,
+          target: this.activeElement,
+          preventDefault() {
+            prevented = true
+          },
+          stopPropagation() {},
+        },
+        patch || {},
+      )
+      for (const fn of this._listeners.get(type) || []) fn(event)
+      return { prevented }
+    },
   }
   document.body._doc = true
   document.head._doc = true
@@ -249,8 +344,21 @@ export function installDom() {
     },
     fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }),
     MutationObserver: class {
-      observe() {}
-      disconnect() {}
+      constructor(cb) {
+        this._cb = cb
+        this._target = null
+        this.options = null
+        this.connected = false
+        ;(document._mutationObservers ||= new Set()).add(this)
+      }
+      observe(target, options) {
+        this._target = target
+        this.options = options || null
+        this.connected = true
+      }
+      disconnect() {
+        this.connected = false
+      }
     },
     ResizeObserver: class {
       observe() {}

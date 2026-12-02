@@ -59,6 +59,7 @@
 | 2026-12-02 | 0.60.0 | **跨进程写互斥**（锁文件 + 30s 租约 + rename 抢占）：两轮探针 18/18 对并发写宿主校验全过，损坏日志 **0**（0.59.0 基线 93.3%）；锁忙 → 409 + `Retry-After`；与 seq 密度闸互补 | [2026-12-02-0.60.0-xproc-mutex.md](2026-12-02-0.60.0-xproc-mutex.md) |
 | 2026-12-02 | 0.60.0 | **只读尾窗说明条 + 成功横幅对比度**（真机）：`.mopsPartial` 从「无形态普通文本」变为带 warn 边框/底色的说明条（浅 5.16 / 深 9.51:1）；`.mopsBanner.ok` 浅 2.11 → **5.38:1**、深 9.09:1；排版与行为零变化 | [2026-12-02-0.60.0-partial-ok-contrast.md](2026-12-02-0.60.0-partial-ok-contrast.md) |
 | 2026-12-02 | 0.60.0 | **从 registry 真机安装验收**：`dsh plugin --profile web add @240xu/dsh-message-ops@0.59.0` → bundles 含插件、`@deepseek-ai/*` 副本 0、`cordis` 无副本、`--dump-config` 见层、宿主启动工具注册且日志 0 error；并提交用户 profile 只读审计 | [2026-12-02-0.60.0-install-from-registry.md](2026-12-02-0.60.0-install-from-registry.md) |
+| 2026-12-02 | 0.62.0 | **侧栏「删除会话」两级确认 + agent 工具默认关闭**：菜单项换成 Delete session（无宿主官方删除 API，仍走插件回收站）；新增只读 `GET /session/info`（与面板 confirmTitle 同源）；`config.exposeAgentTool`（默认 false）闸住模型工具；HTTP 27/27、UI 全流程真机 PASS | [2026-12-02-0.62.0-session-delete-menu-and-tool-optin.md](2026-12-02-0.62.0-session-delete-menu-and-tool-optin.md) |
 | 2026-12-02 | 0.61.0 | **移除 HTTP 来源（Host/Origin）校验**：经 `--trusted-host` 暴露的站点（`dsh.sepic.space`）不再 403；来源信任交还宿主，跨站写由 SameSite=Strict 签名 cookie 挡；老宿主无 credentials 时来源不设防（已在 README 写明代价） | [2026-12-02-0.61.0-remove-origin-fence.md](2026-12-02-0.61.0-remove-origin-fence.md) |
 
 ## 审计项状态（服务端审计 E1–E20 + 性能）

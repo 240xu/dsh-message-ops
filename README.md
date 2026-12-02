@@ -18,8 +18,8 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 
 ```sh
 # 安装：必须用 dsh plugin（不要用 npm）；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.61.0
-# 重启 dsh web 后，会话头部点 Message ops
+dsh plugin --profile web add @240xu/dsh-message-ops@0.62.0
+# 重启 dsh web 后：会话头部按钮 = 消息面板；侧栏会话右键菜单 = 「删除会话」（两级确认）
 ```
 
 - 能做什么：回滚到任意消息、只删一条、恢复、从用户消息分叉（opencode before 语义）、编辑并重发；分支调用官方 session/fork
@@ -238,9 +238,11 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.61.0
 
 - 回滚/删除不重写日志：通过一条承载 `surfaceOp: replace` 的 system 事件实现，
   约束由 DSH 引擎 `assertProvenance` 校验，违规如实上报（HTTP 409）。
-- **破坏性操作的确认分两处**：面板（`消息操作`）里回滚/仅删除需二次确认，整会话删除要输入标题；
+- **破坏性操作的确认分两处**：面板里回滚/仅删除需二次确认，整会话删除要输入标题；
   会话里**行内动作行**的回滚/铅笔按钮**单击即执行**（与 opencode 的手感一致）——
   误操作由「恢复贴条 / `/redo`」兜底，不是二次确认兜底。
+- **侧栏「删除会话」是两级确认**（0.62.0）：①普通确认框列出影响 → ②照抄标题才能提交；
+  服务端 `POST /session/delete` 仍校验 `confirmTitle`，前端提前挡住只是省一次往返。
 - 运行中的会话一律拒绝（提示先停止）。
 - 分支走官方 `sessions.fork`（要求先停止运行中的会话），插件不再写磁盘分支。
 - 插件 GET 与宿主 `/api` 同条件校验 BrowserAuth cookie；有 `credentials` 服务但
@@ -291,7 +293,8 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.61.0
 | POST | `/api/message-ops/revert`  | `{sessionId, seq}` 回滚到该条（含） |
 | POST | `/api/message-ops/delete`  | `{sessionId, seq}` 仅遮蔽该条 |
 | POST | `/api/message-ops/restore` | `{sessionId, seq, upToSeq?}` 回滚恢复：`seq` 为某次 revert/delete **标记事件**的 seq（不是消息 seq）；`upToSeq` 指定只恢复到某一轮（贴条按轮恢复用它），省略=恢复该标记下所有待恢复轮 |
-| POST | `/api/message-ops/session/delete` | `{sessionId, confirmTitle}` 整会话移入回收站（7 天保留；运行中 409） |
+| GET | `/api/message-ops/session/info` | `?sessionId=` 删除对话框所需的只读信息：`session.confirmTitle`（与 `/messages` 同源的标题链）与 `running`；不读整段消息 |
+| POST | `/api/message-ops/session/delete` | `{sessionId, confirmTitle}` 整会话移入回收站（7 天保留；运行中 409；`confirmTitle` 必须等于 `session/info` 给出的标题） |
 | POST | `/api/message-ops/session/restore` | `{trashId}` 从回收站恢复目录与投影/工作区元数据 |
 | POST | `/api/message-ops/session/purge` | `{trashId}` 永久删除（唯一 destructive 操作） |
 
@@ -424,7 +427,22 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.61.0
 
 ## 0.2.0 新增
 
-### Agent 工具 `message_ops`
+### Agent 工具 `message_ops`（默认**不注册**）
+
+> **0.62.0 起默认关闭**：工具只在显式配置后注册 ——
+> `config.exposeAgentTool: true`（cordis.yml 的插件条目下）。默认关闭时插件照常
+> 注册全部 HTTP 路由与面板，日志里会有一行
+> `[message-ops] agent tool disabled (config.exposeAgentTool=false)`。
+> 关闭是默认值，不是能力回退：工具实现与六种 action 一字未改，打开后行为同 0.61.0。
+
+打开方式：
+
+```yaml
+# profile 的 cordis.patch.yml（或插件条目所在文件）
+- id: dsh-message-ops
+  config:
+    exposeAgentTool: true
+```
 
 模型侧可调用六种操作：
 
@@ -446,7 +464,8 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.61.0
 header.cwd**（跨 workspace 403）；HTTP 面不做这层 cwd 校验 —— 它以宿主自身的 browser
 admission（Host/Origin/BrowserAuth）为唯一边界，因此页面能打开的目标就是 HTTP 能操作的目标。
 
-工具注册是**容错**的：本插件 `inject` 保持为空（tools 是可选增强而非硬依赖，
+工具注册由 `config.exposeAgentTool` 闸住（默认 false，见上）；打开后注册仍是**容错**的：
+本插件 `inject` 保持为空（tools 是可选增强而非硬依赖，
 cordis 的 inject 是硬依赖声明，缺服务会让整个插件永不加载）。apply 时探测
 `ctx.get('tools')`，有则注册；没有则通过 `ctx.inject(['tools'], …)` 等它出现；
 `@deepseek-ai/dsh-tools` 包不可解析时静默跳过工具，HTTP 面完全不受影响。
@@ -2233,6 +2252,15 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 `chmod 000` 仍能 200 返回（证明只 stat 不读盘）；重启后全量重建与增量派生结果
 `JSON.stringify` 严格相等。
 
+## 0.62.0 变更摘要
+
+| 项 | 问题 | 改法 |
+| --- | --- | --- |
+| **侧栏菜单换成「删除会话」** | 侧栏右键菜单里的「消息操作」与面板头部按钮重复，且用户要的是**删整条会话**（0.61.0 只做到了面板里的删除） | 菜单项改为「删除会话」（`data-dsh-message-ops-delete`，垃圾桶图标），移除「消息操作」项；面板入口仍在会话头部按钮 + 回收站胶囊。**没有**可用的宿主官方会话删除 API（`deleteSession`/`removeSession`/`purgeSession`/`trashSession` 全仓 0 命中，宿主 UI 只做归档），所以仍走插件自己的「移入回收站 + 7 天可恢复」流程 |
+| **两级确认** | 一步确认框容易误删整条会话 | ①普通确认框列出影响（标题、7 天可恢复、可永久删除）→ ②展示标题、要求照抄才能提交（输入不匹配时按钮 disabled）；`aria-modal` + 焦点陷阱 + Esc 关闭并把焦点还给唤起元素 |
+| **删除所需信息单点** | 面板删除要 `confirmTitle`，对话框不该为此拉整段 `/messages` | 新增只读 `GET /api/message-ops/session/info`（`{sessionId, title, confirmTitle, running}`），标题链与面板 `/messages` 同源（`resolveDeleteConfirmation()` 与 `POST /session/delete` 共用唯一实现）；只读端点不搬动任何文件（有测试锁） |
+| **agent 工具默认不注册** | 用户问「`message_ops` 为什么会给 agent 提供」——模型侧默认获得改写会话历史的能力，没必要 | 新增 `config.exposeAgentTool`（布尔，默认 **false**）。默认不注册、也不进入 `ctx.inject(['tools'])` 等待；打开后行为与 0.61.0 完全一致。HTTP 面与面板不受影响 |
+
 ## 0.61.0 变更摘要
 
 | 项 | 问题 | 改法 |
@@ -2260,7 +2288,7 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | 0.58.0 | `GET /messages?since=<cursor>` 增量协议（重复打开 437B vs 全量 6.25MB）；写锁等待超时/断开取消（503 + `Retry-After`，`config.lockWaitTimeoutMs` 默认 10s）；Chrome 真机验收把面板 Lighthouse 从 96 拉到 **100**、console 0 warn |
 | 0.59.0 | 跨标签页失效同步（BroadcastChannel + 250ms 防抖，其它标签页面板走 `since` 增量，真机 +457ms）；横幅正文对比度 1.99→5.16:1（深色 9.51）；并发写坏日志**拒写**（seq 稠密/唯一校验，重复或缺口 → 409 且零字节变化） |
 
-当前规模：**1142 tests / 1138 pass / 4 skip / 0 todo / 0 fail**（`npm test`）；
+当前规模：**1201 tests / 1197 pass / 4 skip / 0 todo / 0 fail**（`npm test`）；
 `npm run bench:gate` 14 项性能/内存闸全绿（派生缓存 4/48 条、热读 p50 <1ms、
 尾窗命中 ~0.5ms、增量 4.6ms 且 10× 于全量、compact 504B/行）。
 

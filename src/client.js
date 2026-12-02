@@ -948,7 +948,16 @@ window.__ModuleLoader__.load({
       'panel.purged': '回收站条目已永久删除',
       'panel.expires': '到期',
       'panel.busy': '处理中…',
-      'menu.ops': '消息操作',
+      // 0.62.0：侧栏菜单项由「消息操作」换成「删除会话」（两级确认，见 86-session-delete）。
+      'menu.deleteSession': '删除会话',
+      'delete.confirmBody': '「{title}」将移入回收站，7 天内可恢复；回收站里可随时恢复或永久删除。',
+      'delete.confirmContinue': '继续',
+      'delete.confirmCancel': '取消',
+      'delete.typeHint': '请输入会话标题以确认删除：',
+      'delete.submit': '删除会话',
+      'delete.running': '会话正在运行，先在宿主里停止它再删除。',
+      'delete.notFound': '会话不存在或已被删除。',
+      'delete.ambiguous': '同一会话 id 对应多个目录，无法确定删除哪一个；请先在宿主的会话列表里处理。',
     }
 
     const enDict = {
@@ -1103,7 +1112,15 @@ window.__ModuleLoader__.load({
       'panel.purged': 'Trash entry permanently deleted',
       'panel.expires': 'expires',
       'panel.busy': 'Working…',
-      'menu.ops': 'Message ops',
+      'menu.deleteSession': 'Delete session',
+      'delete.confirmBody': '"{title}" will be moved to the trash and can be recovered for 7 days. You can restore or permanently delete it from the trash.',
+      'delete.confirmContinue': 'Continue',
+      'delete.confirmCancel': 'Cancel',
+      'delete.typeHint': 'Type the session title to confirm deletion:',
+      'delete.submit': 'Delete session',
+      'delete.running': 'The session is running — stop it in the host first.',
+      'delete.notFound': 'Session not found or already deleted.',
+      'delete.ambiguous': 'Several directories share this session id; resolve it in the host session list first.',
     }
 
     // ══ 20-host-state · 宿主状态：locale / sessions / inputActions / __t / 面板样式 ══
@@ -1225,19 +1242,13 @@ window.__ModuleLoader__.load({
       flex: 'none',
     }
 
-    // 头部按钮图标：三叉分支（git-branch 风格，16x16）。
-    // ⚠️ 这条 path 是按**描边**（stroke）设计的：圆点用 arc 画、连接线用
-    // `v3.44` / `V6.28` / `v.85` 这类**零宽度线段**。若用 fill 渲染，线段没有
-    // 面积 → 整条分支线消失，只剩几个孤立色块（0.11.x 实测症状：
-    // 「那个 svg 渲染有问题」）。必须 stroke + round cap/join。
-    // 唯一数据源：所有图标入口（React 组件 / innerHTML 字符串）都从这里取，
-    // 以免再次出现「一处改名、另一处仍用旧名 → d="undefined"」的回归。
-    const BRANCH_PATH =
-      'M5 2.5a2 2 0 1 1-.9 3.78v3.44a2 2 0 1 1-1.2 0V6.28A2 2 0 1 1 5 2.5Zm0 1.2a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6ZM3.5 11.5a.8.8 0 1 0 1.6 0 .8.8 0 0 0-1.6 0ZM12.5 2.5a2 2 0 0 1 .6 3.9v.85c0 1.9-1.54 3.44-3.44 3.44H8.03a2 2 0 1 1 0-1.2h1.63a2.24 2.24 0 0 0 2.24-2.24V6.4a2 2 0 0 1 .6-3.9Zm0 1.2a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6Z'
-    const BRANCH_STROKE = 1.4
+    // 删除图标：宿主 `trash-outline` 同一套几何（16 viewBox / 描边 1.2）。
+    // 唯一数据源：侧栏菜单项（80-inject）与后续任何删除入口都从这里取。
+    const TRASH_PATH =
+      'M5.5 4.5h5M3.5 4.5h9M4.5 4.5V3a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 .5.5v1.5M5 4.5v8a.5.5 0 0 1-.5.5h-.5a.5.5 0 0 1-.5-.5V4.5M11 4.5v8M7 6.5v4M9 6.5v4'
 
-    /** 生成分支图标的 SVG 标记（供 innerHTML 场景复用）。 */
-    function branchIconMarkup(size) {
+    /** 生成删除图标的 SVG 标记（供 innerHTML 场景复用）。 */
+    function trashIconMarkup(size) {
       const px = size || 16
       return (
         '<svg width="' +
@@ -1247,11 +1258,9 @@ window.__ModuleLoader__.load({
         '" viewBox="0 0 16 16" fill="none"' +
         ' xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false"' +
         ' style="flex:none"><path d="' +
-        BRANCH_PATH +
+        TRASH_PATH +
         '" fill="none"' +
-        ' stroke="currentColor" stroke-width="' +
-        BRANCH_STROKE +
-        '"' +
+        ' stroke="currentColor" stroke-width="1.2"' +
         ' stroke-linecap="round" stroke-linejoin="round"/></svg>'
       )
     }
@@ -1269,9 +1278,8 @@ window.__ModuleLoader__.load({
      * 几何取自宿主 icon sprite 的 `dsw-icon-list-pen-outline-regular`
      * （16 viewBox，描边 1.2，与宿主动作行图标同一套视觉）。
      */
-    // 0.25.0 清理：React 版 `BranchIcon` 组件已删（0 处渲染）。
-    // 分叉几何现在只有一个入口 —— 侧栏菜单用的 `branchIconMarkup()`（innerHTML 场景），
-    // 两者原本共用 `BRANCH_PATH` / `BRANCH_STROKE`，删掉组件后常量仍是唯一数据源。
+    // 0.62.0 清理：分叉图标（`BRANCH_PATH` / `branchIconMarkup`）已随侧栏菜单项改造删除——
+    // 侧栏现在注入的是「删除会话」，图标走 `trashIconMarkup()`。
     function OpsPanelIcon() {
       return React.createElement(
         'svg',
@@ -2324,34 +2332,6 @@ window.__ModuleLoader__.load({
         },
         [busy, sid],
       )
-
-      /**
-       * 0.58.0（并发面）：写操作撞上「同一会话还有写没完成」的 503（服务端排队超时）。
-       *
-       * 这不是 409「会话正在运行」那种状态冲突 —— 前一个写会自己结束，所以**退避
-       * 600ms 重试一次**就够。不无限重试的理由：503 已带 `Retry-After`，连续重试只会
-       * 让持锁写更慢；两次都忙时必须把「另一个操作仍在进行，请稍后重试」明确报给
-       * 用户，而不是在后台无限转圈让界面看起来像卡死。
-       * @param {string} url 请求地址
-       * @param {object} payload JSON 请求体
-       * @returns {Promise<object>} readOpsJson 结果；连续两次 503 时抛本地化文案
-       */
-      const postWithLockRetry = async (url, payload) => {
-        const attempt = () =>
-          fetchWithTimeout(url, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(payload),
-          }).then(readOpsJson)
-        let r = await attempt()
-        if (!r.ok && r.status === 503) {
-          notifyDone(t('panel.lockBusyRetrying'), 'warn')
-          await new Promise(resolve => setTimeout(resolve, 600))
-          r = await attempt()
-        }
-        if (!r.ok && r.status === 503) throw opsError(503, { error: t('panel.lockBusy') })
-        return r
-      }
 
       const runAction = useCallback(
         async (mode, confirmed) => {
@@ -4345,6 +4325,34 @@ window.__ModuleLoader__.load({
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), limit)
       return doFetch(url, Object.assign({}, init, { signal: controller.signal })).finally(() => clearTimeout(timer))
+    }
+
+    /**
+     * 会话写请求的**统一出口**（0.58.0 建立，0.62.0 从面板内联提升为共享）：
+     * 503 = 同一会话还有写没完成（服务端排队超时）→ 退避 600ms 重试一次，
+     * 两次都忙则抛「另一个操作仍在进行」。所有写动作（面板的 revert/delete/
+     * session delete/restore/purge、侧栏删除对话框）都必须经这里，
+     * 不许各自裸 `await fetchWithTimeout(...)` —— 旧病根由此收敛。
+     *
+     * @param {string} url 请求地址
+     * @param {object} payload JSON 请求体
+     * @returns {Promise<object>} readOpsJson 结果；连续两次 503 时抛本地化文案
+     */
+    var postWithLockRetry = async (url, payload) => {
+      const attempt = () =>
+        fetchWithTimeout(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        }).then(readOpsJson)
+      let r = await attempt()
+      if (!r.ok && r.status === 503) {
+        notifyDone(__t('panel.lockBusyRetrying'), 'warn')
+        await new Promise(resolve => setTimeout(resolve, 600))
+        r = await attempt()
+      }
+      if (!r.ok && r.status === 503) throw opsError(503, { error: __t('panel.lockBusy') })
+      return r
     }
 
     /** 把超时/中止错误转成可读文案（其它错误原样交给 errText）。 */
@@ -6343,16 +6351,24 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function ensureSidebarOpsItem() {
+    // 0.62.0：侧栏菜单项由「消息操作」换成「删除会话」（用户指令）。
+    // 面板入口仍在会话头部按钮 + 回收站胶囊，不因替换而丢失。
+    // 删除本身走两级确认（86-session-delete 的对话框），这里只负责注入菜单项。
+    function ensureSidebarDeleteItem() {
       var menu = document.querySelector('[role=menu]')
       if (!menu) return
-      if (menu.querySelector('[data-dsh-message-ops]')) return
+      if (menu.querySelector('[data-dsh-message-ops-delete]')) return
       var row = findOpenSessionRow()
       if (!row) return
+      // 只在**会话行**的菜单里注入：宿主侧栏菜单之外（例如其它弹层菜单）不应出现该项。
+      var sid = ''
+      var rk = row.getAttribute && row.getAttribute('data-row-key')
+      if (rk && rk.indexOf('session:') === 0) sid = rk.slice(8)
+      if (!sid) return
       var item = document.createElement('button')
       item.type = 'button'
       item.setAttribute('role', 'menuitem')
-      item.setAttribute('data-dsh-message-ops', '1')
+      item.setAttribute('data-dsh-message-ops-delete', '1')
       item.style.cssText = [
         'display:flex',
         'align-items:center',
@@ -6369,8 +6385,8 @@ window.__ModuleLoader__.load({
         'border-radius:6px',
         'cursor:pointer',
       ].join(';')
-      item.innerHTML = branchIconMarkup(16) + '<span></span>'
-      item.querySelector('span').textContent = __t('menu.ops')
+      item.innerHTML = trashIconMarkup(16) + '<span></span>'
+      item.querySelector('span').textContent = __t('menu.deleteSession')
       item.addEventListener('mouseenter', function () {
         item.style.background = 'var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14))'
       })
@@ -6378,14 +6394,7 @@ window.__ModuleLoader__.load({
         item.style.background = 'transparent'
       })
       item.addEventListener('click', function () {
-        var titleEl = row.querySelector('[class*=title]')
-        var title = titleEl ? String(titleEl.innerText || '').trim() : ''
-        if (!title) return
-        // 0.5.2（P1）：必须带 sessionId——否则对话框加载 effect 早退，永久卡「正在读取…」
-        var sid = ''
-        var rk = row.getAttribute && row.getAttribute('data-row-key')
-        if (rk && rk.indexOf('session:') === 0) sid = rk.slice(8)
-        window.dispatchEvent(new CustomEvent(EVENT, { detail: { title: title, sessionId: sid || undefined } }))
+        openSessionDeleteDialog({ sessionId: sid, trigger: item })
       })
       var sep = document.createElement('div')
       sep.style.cssText = 'height:1px;margin:4px 8px;background:var(--dsw-alias-border-l1,rgba(128,128,128,.2))'
@@ -6393,11 +6402,11 @@ window.__ModuleLoader__.load({
       menu.appendChild(item)
     }
 
-    function refreshSidebarOpsLabel() {
-      const items = document.querySelectorAll('[data-dsh-message-ops]')
-      for (let i = 0; i < items.length; i++) {
-        const span = items[i].querySelector('span')
-        if (span) span.textContent = __t('menu.ops')
+    function refreshSidebarDeleteLabel() {
+      var items = document.querySelectorAll('[data-dsh-message-ops-delete]')
+      for (var i = 0; i < items.length; i++) {
+        var span = items[i].querySelector('span')
+        if (span) span.textContent = __t('menu.deleteSession')
       }
     }
 
@@ -6426,7 +6435,7 @@ window.__ModuleLoader__.load({
         },
       }
       try {
-        ensureSidebarOpsItem()
+        ensureSidebarDeleteItem()
       } catch (e) {
         /* never crash the UI */
       }
@@ -6442,7 +6451,7 @@ window.__ModuleLoader__.load({
         setTimeout(function () {
           pending = false
           try {
-            ensureSidebarOpsItem()
+            ensureSidebarDeleteItem()
           } catch (e) {
             /* never crash the UI */
           }
@@ -6809,6 +6818,339 @@ window.__ModuleLoader__.load({
       } catch (e) {}
     }
 
+    // ══ 86-session-delete · 侧栏「删除会话」两级确认对话框（0.62.0）════
+    //
+    // 为什么单独一个模块：侧栏菜单注入在 80-inject（DOM + MutationObserver），
+    // 而这段交互需要独立的状态机（确认 → 输入标题 → 提交）、焦点陷阱与一次性样式，
+    // 塞回注入器会让那个已经 1000+ 行的模块再长一圈。片段共用同一个 factory 闭包，
+    // 所以这里直接复用 __t / fetchWithTimeout / readOpsJson / opsError / notifyDone /
+    // emitChanged / trashIconMarkup —— 不新增任何跨片段 import。
+    //
+    // 两级确认的判据在服务端：`POST /session/delete` 要求 confirmTitle 精确等于
+    // `session/info` 给出的标题（与面板 `/messages` 的 confirmTitle 同源）。这里
+    // 前端提前挡住不一致输入只是省一次往返，服务端仍是最终裁判。
+
+    var DELETE_DIALOG_ID = 'dsh-message-ops-delete-dialog'
+
+    function ensureDeleteDialogStyle() {
+      if (document.getElementById(DELETE_DIALOG_ID + '-style')) return
+      var tag = document.createElement('style')
+      tag.id = DELETE_DIALOG_ID + '-style'
+      tag.textContent = [
+        '.mopsDeleteScrim{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:rgba(15,17,21,.32)}',
+        '.mopsDeleteBox{width:min(420px,calc(100vw - 32px));box-sizing:border-box;padding:18px;border-radius:12px;background:var(--dsw-alias-bg-raised,var(--dsw-alias-bg-base,#fff));color:var(--dsw-alias-label-primary,#0f1115);box-shadow:0 12px 32px rgba(0,0,0,.24);border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.28))}',
+        '.mopsDeleteBox h3{margin:0 0 8px;font-size:15px;line-height:22px;font-weight:600}',
+        '.mopsDeleteBody{margin:0 0 12px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary,#61666b);white-space:pre-wrap}',
+        '.mopsDeleteExpected{display:block;margin:0 0 10px;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-base,#f6f7f9);border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.24));font-size:13px;line-height:18px;word-break:break-word;user-select:text}',
+        '.mopsDeleteHint{display:block;margin:0 0 6px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b)}',
+        '.mopsDeleteInput{width:100%;box-sizing:border-box;padding:7px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.4));background:var(--dsw-alias-bg-base,#fff);color:inherit;font:inherit;font-size:13px}',
+        '.mopsDeleteInput:focus-visible{outline:2px solid var(--dsw-alias-border-l2,#b8b8b8);outline-offset:1px}',
+        '.mopsDeleteErr{margin:8px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary,#ec1313)}',
+        '.mopsDeleteActions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}',
+        '.mopsDeleteBtn{padding:6px 14px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.4));background:transparent;color:inherit;font:inherit;font-size:13px;line-height:20px;cursor:pointer}',
+        '.mopsDeleteBtn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14))}',
+        '.mopsDeleteBtn[data-primary="1"]{border-color:var(--dsw-alias-state-error-primary,#ec1313);color:var(--dsw-alias-state-error-primary,#ec1313)}',
+        '.mopsDeleteBtn[disabled]{opacity:.5;cursor:default}',
+      ].join('')
+      document.head.appendChild(tag)
+    }
+
+    function closeSessionDeleteDialog() {
+      var dlg = window.__mopsSessionDeleteDialog
+      if (!dlg) return
+      window.__mopsSessionDeleteDialog = null
+      try {
+        dlg.teardown()
+      } catch {
+        /* 已清理 */
+      }
+    }
+
+    /**
+     * 打开「删除会话」两级确认对话框。
+     *
+     * @param {{sessionId: string, trigger?: Element|null}} options 目标会话与唤起元素
+     * @returns {void}
+     */
+    function openSessionDeleteDialog(options) {
+      var sid = String((options && options.sessionId) || '').trim()
+      if (!sid) return
+      // 单例：重复点（菜单项被连点、或另一入口同时开）时先收掉旧对话框再开新的。
+      closeSessionDeleteDialog()
+      ensureDeleteDialogStyle()
+
+      var trigger = (options && options.trigger) || null
+      var step = 'load' // load → confirm → typing → busy
+      var expected = ''
+      var info = null
+      var disposeIsolation = null
+
+      var scrim = document.createElement('div')
+      scrim.className = 'mopsDeleteScrim'
+      scrim.setAttribute('data-dsh-message-ops-delete-dialog', '1')
+
+      var box = document.createElement('div')
+      box.className = 'mopsDeleteBox'
+      box.setAttribute('role', 'dialog')
+      box.setAttribute('aria-modal', 'true')
+      box.setAttribute('aria-labelledby', DELETE_DIALOG_ID + '-title')
+      box.setAttribute('aria-describedby', DELETE_DIALOG_ID + '-body')
+
+      var title = document.createElement('h3')
+      title.id = DELETE_DIALOG_ID + '-title'
+      title.textContent = __t('menu.deleteSession')
+
+      var body = document.createElement('p')
+      body.id = DELETE_DIALOG_ID + '-body'
+      body.className = 'mopsDeleteBody'
+
+      var expectedEl = document.createElement('code')
+      expectedEl.className = 'mopsDeleteExpected'
+      expectedEl.setAttribute('aria-hidden', 'true') // 同一内容在 body 文案里出现
+
+      var hint = document.createElement('span')
+      hint.className = 'mopsDeleteHint'
+
+      var input = document.createElement('input')
+      input.type = 'text'
+      input.className = 'mopsDeleteInput'
+      input.setAttribute('aria-label', __t('delete.typeHint'))
+      input.autocomplete = 'off'
+      input.spellcheck = false
+
+      var errEl = document.createElement('p')
+      errEl.className = 'mopsDeleteErr'
+      errEl.setAttribute('role', 'alert')
+      errEl.style.display = 'none'
+
+      var actions = document.createElement('div')
+      actions.className = 'mopsDeleteActions'
+      var cancelBtn = document.createElement('button')
+      cancelBtn.type = 'button'
+      cancelBtn.className = 'mopsDeleteBtn'
+      cancelBtn.textContent = __t('delete.confirmCancel')
+      var okBtn = document.createElement('button')
+      okBtn.type = 'button'
+      okBtn.className = 'mopsDeleteBtn'
+      okBtn.setAttribute('data-primary', '1')
+      actions.appendChild(cancelBtn)
+      actions.appendChild(okBtn)
+
+      box.appendChild(title)
+      box.appendChild(body)
+      box.appendChild(expectedEl)
+      box.appendChild(hint)
+      box.appendChild(input)
+      box.appendChild(errEl)
+      box.appendChild(actions)
+      scrim.appendChild(box)
+
+      function setError(text) {
+        if (!text) {
+          errEl.style.display = 'none'
+          errEl.textContent = ''
+          return
+        }
+        errEl.style.display = ''
+        errEl.textContent = text
+      }
+
+      function render() {
+        setError('')
+        if (step === 'load') {
+          body.textContent = __t('panel.loading')
+          expectedEl.style.display = 'none'
+          hint.style.display = 'none'
+          input.style.display = 'none'
+          okBtn.style.display = 'none'
+          cancelBtn.textContent = __t('delete.confirmCancel')
+          return
+        }
+        if (step === 'confirm') {
+          body.textContent = __t('delete.confirmBody', { title: expected })
+          expectedEl.style.display = 'none'
+          hint.style.display = 'none'
+          input.style.display = 'none'
+          okBtn.style.display = ''
+          okBtn.textContent = __t('delete.confirmContinue')
+          okBtn.removeAttribute('disabled')
+          cancelBtn.textContent = __t('delete.confirmCancel')
+          return
+        }
+        // typing / busy
+        body.textContent = ''
+        expectedEl.style.display = ''
+        expectedEl.textContent = expected
+        hint.style.display = ''
+        hint.textContent = __t('delete.typeHint')
+        input.style.display = ''
+        okBtn.style.display = ''
+        okBtn.textContent = __t('delete.submit')
+        cancelBtn.textContent = __t('delete.confirmCancel')
+        var typed = String(input.value || '').trim()
+        var matched = typed !== '' && typed === expected
+        if (matched) okBtn.removeAttribute('disabled')
+        else okBtn.setAttribute('disabled', 'disabled')
+        if (step === 'busy') {
+          input.setAttribute('disabled', 'disabled')
+          okBtn.setAttribute('disabled', 'disabled')
+          cancelBtn.setAttribute('disabled', 'disabled')
+        } else {
+          input.removeAttribute('disabled')
+          cancelBtn.removeAttribute('disabled')
+        }
+      }
+
+      async function submit() {
+        if (step === 'busy') return
+        if (String(input.value || '').trim() !== expected) return
+        step = 'busy'
+        render()
+        try {
+          // 写请求统一出口（与面板同一个 postWithLockRetry：503 退避重试 + 超时封装）。
+          var r = await postWithLockRetry('/api/message-ops/session/delete', {
+            sessionId: sid,
+            confirmTitle: String(input.value || '').trim(),
+          })
+          if (!r.ok) {
+            // 409 有两种：运行中 / 同 id 多目录（ambiguous）。先判后者，否则会被
+            // 「先停止会话」的文案误导（用户根本没在跑任何会话）。
+            var rawErr = String((r.data && r.data.error) || '')
+            var errText409Final =
+              r.status === 409 && rawErr.indexOf('ambiguous') >= 0
+                ? __t('delete.ambiguous')
+                : r.status === 409
+                  ? __t('delete.running')
+                  : r.status === 404
+                    ? __t('delete.notFound')
+                    : timeoutText(opsError(r.status, r.data), __t('errorPrefix'))
+            step = 'typing'
+            render()
+            setError(errText409Final)
+            return
+          }
+          var deferred = r.data && r.data.deferred === true
+          var msg = deferred ? __t('panel.deletedDeferred') : __t('panel.deleted')
+          notifyDone(msg)
+          emitChanged({ sessionId: sid, kind: 'session-delete' })
+          closeSessionDeleteDialog()
+        } catch (reason) {
+          var netErr = timeoutText(reason, __t('errorPrefix'))
+          step = 'typing'
+          render()
+          setError(netErr)
+        }
+      }
+
+      function teardown() {
+        try {
+          if (disposeIsolation) disposeIsolation()
+        } catch {
+          /* 已还原 */
+        }
+        document.removeEventListener('keydown', onKey, true)
+        try {
+          scrim.remove()
+        } catch {
+          /* 已移除 */
+        }
+        try {
+          if (trigger && typeof trigger.focus === 'function') trigger.focus()
+        } catch {
+          /* 唤起元素已消失（菜单关闭）→ 焦点交回宿主 */
+        }
+      }
+
+      function onKey(event) {
+        if (!window.__mopsSessionDeleteDialog) return
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          if (step !== 'busy') closeSessionDeleteDialog()
+          return
+        }
+        if (event.key !== 'Tab') return
+        // 焦点陷阱：对话框里只有这两个按钮与输入框，Tab 永远在其中循环。
+        var focusables = [input, cancelBtn, okBtn].filter(function (el) {
+          return el && el.style.display !== 'none' && !el.hasAttribute('disabled')
+        })
+        if (focusables.length === 0) return
+        var first = focusables[0]
+        var last = focusables[focusables.length - 1]
+        if (event.shiftKey && (document.activeElement === first || !box.contains(document.activeElement))) {
+          event.preventDefault()
+          last.focus()
+        } else if (!event.shiftKey && (document.activeElement === last || !box.contains(document.activeElement))) {
+          event.preventDefault()
+          first.focus()
+        }
+      }
+
+      cancelBtn.addEventListener('click', function () {
+        if (step !== 'busy') closeSessionDeleteDialog()
+      })
+      okBtn.addEventListener('click', function () {
+        if (step === 'confirm') {
+          step = 'typing'
+          render()
+          try {
+            input.focus()
+          } catch {
+            /* 焦点失败不影响输入 */
+          }
+          return
+        }
+        submit()
+      })
+      input.addEventListener('input', function () {
+        if (step === 'typing') render()
+      })
+      input.addEventListener('keydown', function (event) {
+        if (event.key === 'Enter' && String(input.value || '').trim() === expected) {
+          event.preventDefault()
+          submit()
+        }
+      })
+      scrim.addEventListener('mousedown', function (event) {
+        if (event.target === scrim && step !== 'busy') closeSessionDeleteDialog()
+      })
+      document.addEventListener('keydown', onKey, true)
+
+      document.body.appendChild(scrim)
+      window.__mopsSessionDeleteDialog = { teardown: teardown }
+      render()
+
+      // 读确认标题（与面板同源）：失败就把错误直接显示在对话框里，不留「永远 loading」。
+      fetchWithTimeout('/api/message-ops/session/info?sessionId=' + encodeURIComponent(sid), undefined, __readTimeoutMs)
+        .then(readOpsJson)
+        .then(function (r) {
+          if (!window.__mopsSessionDeleteDialog) return
+          if (!r.ok) {
+            if (r.status === 404) setError(__t('delete.notFound'))
+            else setError(timeoutText(opsError(r.status, r.data), __t('errorPrefix')))
+            return
+          }
+          info = r.data || {}
+          var sess = (info && info.session) || {}
+          expected = String(sess.confirmTitle || sess.title || '').trim()
+          if (!expected) {
+            setError(__t('delete.notFound'))
+            return
+          }
+          step = 'confirm'
+          render()
+          try {
+            okBtn.focus()
+          } catch {
+            /* 焦点失败不影响后续 */
+          }
+        })
+        .catch(function (reason) {
+          if (!window.__mopsSessionDeleteDialog) return
+          setError(timeoutText(reason, __t('errorPrefix')))
+        })
+    }
+
     // ══ 88-trash-chip · 空工作区/无会话时的回收站入口（0.54.0） ══
     //
     // 缺陷（旧宿主实测）：面板唯一入口在「会话头部动作」槽，属于 per-session。
@@ -6894,10 +7236,10 @@ window.__ModuleLoader__.load({
       if (!__locale) {
         ctx.inject(['locale'], sub => {
           adoptLocale(sub.locale, ctx)
-          refreshSidebarOpsLabel()
+          refreshSidebarDeleteLabel()
         })
       }
-      ctx.on('locale/change', refreshSidebarOpsLabel)
+      ctx.on('locale/change', refreshSidebarDeleteLabel)
       if (window.__MOPS_DISABLE_HEADER !== true)
         ctx.slots.inject(SLOT, () =>
           ctx.slots.register(

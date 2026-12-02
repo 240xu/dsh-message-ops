@@ -1024,16 +1024,24 @@
       }
     }
 
-    function ensureSidebarOpsItem() {
+    // 0.62.0：侧栏菜单项由「消息操作」换成「删除会话」（用户指令）。
+    // 面板入口仍在会话头部按钮 + 回收站胶囊，不因替换而丢失。
+    // 删除本身走两级确认（86-session-delete 的对话框），这里只负责注入菜单项。
+    function ensureSidebarDeleteItem() {
       var menu = document.querySelector('[role=menu]')
       if (!menu) return
-      if (menu.querySelector('[data-dsh-message-ops]')) return
+      if (menu.querySelector('[data-dsh-message-ops-delete]')) return
       var row = findOpenSessionRow()
       if (!row) return
+      // 只在**会话行**的菜单里注入：宿主侧栏菜单之外（例如其它弹层菜单）不应出现该项。
+      var sid = ''
+      var rk = row.getAttribute && row.getAttribute('data-row-key')
+      if (rk && rk.indexOf('session:') === 0) sid = rk.slice(8)
+      if (!sid) return
       var item = document.createElement('button')
       item.type = 'button'
       item.setAttribute('role', 'menuitem')
-      item.setAttribute('data-dsh-message-ops', '1')
+      item.setAttribute('data-dsh-message-ops-delete', '1')
       item.style.cssText = [
         'display:flex',
         'align-items:center',
@@ -1050,8 +1058,8 @@
         'border-radius:6px',
         'cursor:pointer',
       ].join(';')
-      item.innerHTML = branchIconMarkup(16) + '<span></span>'
-      item.querySelector('span').textContent = __t('menu.ops')
+      item.innerHTML = trashIconMarkup(16) + '<span></span>'
+      item.querySelector('span').textContent = __t('menu.deleteSession')
       item.addEventListener('mouseenter', function () {
         item.style.background = 'var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14))'
       })
@@ -1059,14 +1067,7 @@
         item.style.background = 'transparent'
       })
       item.addEventListener('click', function () {
-        var titleEl = row.querySelector('[class*=title]')
-        var title = titleEl ? String(titleEl.innerText || '').trim() : ''
-        if (!title) return
-        // 0.5.2（P1）：必须带 sessionId——否则对话框加载 effect 早退，永久卡「正在读取…」
-        var sid = ''
-        var rk = row.getAttribute && row.getAttribute('data-row-key')
-        if (rk && rk.indexOf('session:') === 0) sid = rk.slice(8)
-        window.dispatchEvent(new CustomEvent(EVENT, { detail: { title: title, sessionId: sid || undefined } }))
+        openSessionDeleteDialog({ sessionId: sid, trigger: item })
       })
       var sep = document.createElement('div')
       sep.style.cssText = 'height:1px;margin:4px 8px;background:var(--dsw-alias-border-l1,rgba(128,128,128,.2))'
@@ -1074,10 +1075,10 @@
       menu.appendChild(item)
     }
 
-    function refreshSidebarOpsLabel() {
-      const items = document.querySelectorAll('[data-dsh-message-ops]')
-      for (let i = 0; i < items.length; i++) {
-        const span = items[i].querySelector('span')
-        if (span) span.textContent = __t('menu.ops')
+    function refreshSidebarDeleteLabel() {
+      var items = document.querySelectorAll('[data-dsh-message-ops-delete]')
+      for (var i = 0; i < items.length; i++) {
+        var span = items[i].querySelector('span')
+        if (span) span.textContent = __t('menu.deleteSession')
       }
     }

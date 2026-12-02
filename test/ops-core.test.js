@@ -205,11 +205,12 @@ test('apply：无 webServer、无 tools 时走 inject 等待，不抛错', () =>
   const ctx = mockCtx()
   assert.doesNotThrow(() => apply(ctx))
   // 0.37.4：新增会话/agents 服务预捕获（inject 命名空间是唯一可靠取法）
-  assert.deepEqual(ctx.injects.map((i) => i[0]), [['sessions'], ['agents'], ['webServer'], ['tools']])
+  // 0.62.0：默认不注册 agent 工具 → 不再有 ['tools'] 注入等待。
+  assert.deepEqual(ctx.injects.map((i) => i[0]), [['sessions'], ['agents'], ['webServer']])
   assert.equal(ctx.registrations.length, 0)
 })
 
-test('apply：webServer 存在时注册全部 10 条路由；tools 缺失走 inject 等待', () => {
+test('apply：webServer 存在时注册全部 11 条路由；tools 缺失走 inject 等待', () => {
   const ctx = mockCtx({ webServer: { register: (route) => ctx.registrations.push(route) } })
   assert.doesNotThrow(() => apply(ctx))
   const paths = ctx.registrations.map((r) => r.path).sort()
@@ -220,19 +221,28 @@ test('apply：webServer 存在时注册全部 10 条路由；tools 缺失走 inj
     '/api/message-ops/revert',
     '/api/message-ops/search',
     '/api/message-ops/session/delete',
+    '/api/message-ops/session/info',
     '/api/message-ops/session/purge',
     '/api/message-ops/session/restore',
     '/api/message-ops/session/trash',
     '/api/message-ops/text',
   ], '0.9.0：branch/export 路由已移除（改用官方 session/fork 与 /api/session.export）')
-  // tools 缺失 → 容错等待而非 fatal
-  assert.ok(ctx.injects.some(([deps]) => deps[0] === 'tools'))
+  // 0.62.0：agent 工具默认关闭（config.exposeAgentTool=false）→ 不再等待 tools 服务。
+  assert.equal(ctx.injects.some(([deps]) => deps[0] === 'tools'), false, '默认配置下不得注册/等待 agent 工具')
 })
 
-test('apply：tools 服务存在时直接进入注册路径（包缺失时 catch 静默跳过）', () => {
+test('apply：tools 服务存在但默认配置仍不注册 agent 工具（0.62.0 默认关闭）', () => {
   const registered = []
   const ctx = mockCtx({ webServer: { register: () => {} }, tools: { register: (t) => registered.push(t) } })
   assert.doesNotThrow(() => apply(ctx))
+  assert.equal(registered.length, 0)
+  assert.equal(ctx.injects.some(([deps]) => deps[0] === 'tools'), false, '默认配置不得进入 tools 注入等待')
+})
+
+test('apply：exposeAgentTool:true 时才进入工具注册路径（包缺失仍静默跳过）', () => {
+  const registered = []
+  const ctx = mockCtx({ webServer: { register: () => {} }, tools: { register: (t) => registered.push(t) } })
+  assert.doesNotThrow(() => apply(ctx, { exposeAgentTool: true }))
   // 动态 import('@deepseek-ai/dsh-tools') 在本测试环境不可解析 → 工具跳过，
   // 但绝不能让插件 apply 抛错；异步分支也不能产生未处理拒绝。
   assert.equal(registered.length, 0)
