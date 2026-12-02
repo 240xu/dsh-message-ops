@@ -73,6 +73,15 @@ import {
   resetLockObservability,
   DEFAULT_LOCK_WAIT_TIMEOUT_MS,
 } from './write-lock.js'
+// 0.60.0（跨进程写互斥）：磁盘写路径在进程内锁**之内**再取一把落盘的锁文件。
+// live 路径由宿主引擎写（自带 session.lock），不经过这里。
+import {
+  withXprocLock,
+  xprocLockPathOf,
+  xprocLockObservability,
+  resetXprocLockObservability,
+  DEFAULT_XPROC_LOCK_STALE_MS,
+} from './xproc-lock.js'
 import { deleteSessionToTrash, listTrash, restoreTrash, purgeTrash, resolveSessionTitle } from './session-trash.js'
 // 0.57.0（error-surface）：错误映射与文案单点在 errors.js —— 这里不再自己写一套，
 // 否则同一个原因在回收站/写路径/工具面上会长出不同的状态码与措辞。
@@ -2391,6 +2400,12 @@ function adoptIncrementalCache(logPath, preEvents, batch, statBefore) {
  * 500「internal error」：用户不知道是磁盘满/没权限，也不知道「回滚成功=日志未改动」
  * 还是「回滚失败=可能留半帧」。映射只认文件系统错误码，OpsError（规划/写闸/引擎
  * 拒绝）与损坏日志原样抛出，保持各自语义。
+ *
+ * 0.60.0（跨进程写互斥）：进程内锁**之内**再取 `<logPath>.mops-write.lock`，覆盖
+ * 「同一 `DSH_HOME` 上另一个宿主进程也在写这份日志」的场景。顺序固定为
+ * `withWriteLock → withXprocLock → stat/读盘/闸/追加`：先锁再读，才不会出现
+ * 两个进程各自读到同一份旧状态、各自追加一帧（0.58.0 实测 14/15 份日志因此损坏）。
+ * 锁忙是**新**的 409（`xprocLockBusyError`）；既有 409/413/507 的语义与文案不变。
  * @param {{op:string, logPath:string, sessionId?:string, diag:object, plannedOf:Function, scriptOf:Function,
  *   resultOf:Function}} spec 写入计划
  * @returns {Promise<object>} resultOf 的返回值
@@ -2398,27 +2413,29 @@ function adoptIncrementalCache(logPath, preEvents, batch, statBefore) {
 async function runDiskWrite({ op, logPath, sessionId, diag, plannedOf, scriptOf, resultOf }) {
   return withWriteLock(logPath, async () => {
     try {
-      // 0.44.0（D6）：读盘前 stat —— 增量接管缓存时用它证明「缓存派生与本次读到的是
-      // 同一文件状态」，否则绝不拿陈旧派生做增量（三铁律之一）。
-      const statBefore = await statFile(logPath).catch(() => null)
-      const read = await readSessionLog(logPath, op)
-      assertWritableSessionLog(read, logPath, { sessionId })
-      let planned
-      try {
-        planned = plannedOf(read.events)
-      } catch (err) {
-        throw withResolveDiag(err, diag)
-      }
-      const script = scriptOf(planned)
-      const materialized = materializeDisk(script, {
-        startSeq: nextSeqFrom(read.events),
-        baseTime: Date.now(),
-        version: read.header.version ?? 4,
+      return await withXprocLock(logPath, async () => {
+        // 0.44.0（D6）：读盘前 stat —— 增量接管缓存时用它证明「缓存派生与本次读到的是
+        // 同一文件状态」，否则绝不拿陈旧派生做增量（三铁律之一）。
+        const statBefore = await statFile(logPath).catch(() => null)
+        const read = await readSessionLog(logPath, op)
+        assertWritableSessionLog(read, logPath, { sessionId })
+        let planned
+        try {
+          planned = plannedOf(read.events)
+        } catch (err) {
+          throw withResolveDiag(err, diag)
+        }
+        const script = scriptOf(planned)
+        const materialized = materializeDisk(script, {
+          startSeq: nextSeqFrom(read.events),
+          baseTime: Date.now(),
+          version: read.header.version ?? 4,
+        })
+        await diskAppend(logPath, materialized.batch)
+        // D6：写后增量更新派生缓存（失败静默退回全量）
+        adoptIncrementalCache(logPath, read.events, materialized.batch, statBefore)
+        return resultOf(planned, materialized, read)
       })
-      await diskAppend(logPath, materialized.batch)
-      // D6：写后增量更新派生缓存（失败静默退回全量）
-      adoptIncrementalCache(logPath, read.events, materialized.batch, statBefore)
-      return resultOf(planned, materialized, read)
     } catch (err) {
       throw writeFailureError(op, err)
     }
@@ -2452,6 +2469,13 @@ export const _internals = {
   setLockWaitTimeoutMs,
   lockObservability,
   resetLockObservability,
+  // 0.60.0（跨进程写互斥）：锁文件路径派生 + 观测口（测试/探针用，非公开 API）。
+  // 观测口同样只有计数与毫秒，不含路径 / 会话 id / 会话内容。
+  DEFAULT_XPROC_LOCK_STALE_MS,
+  xprocLockPathOf,
+  withXprocLock,
+  xprocLockObservability,
+  resetXprocLockObservability,
   strictIntParam,
   deriveFromEvents,
   validateConfig,

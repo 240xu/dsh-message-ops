@@ -1430,7 +1430,17 @@ window.__ModuleLoader__.load({
           '.mopsBanner.warn{color:var(--dsw-alias-state-warn-primary,#9a6500);background:rgba(154,101,0,.06)}',
           '.mopsBanner.err{color:var(--dsw-alias-state-error-primary,#c63b32);background:rgba(198,59,50,.06)}',
           '.mopsBanner.ok{color:var(--dsw-alias-state-success-primary,#2f7d4a);background:rgba(47,125,74,.06)}',
-          '@supports (color:color-mix(in srgb,red 50%,blue)){.mopsBanner.warn{color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#9a6500) 55%,var(--dsw-alias-label-primary,#0f1115))}.mopsBanner.err{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c63b32) 55%,var(--dsw-alias-label-primary,#0f1115))}}',
+          // 0.60.0（a11y 1.4.3）：只读尾窗说明条此前**没有任何规则**，于是继承面板正文色
+          // （13px、padding 0、无边框）—— 形态是普通文本，和「写操作全部被禁用」的严重
+          // 程度不匹配。这里给它横幅级形态：3px warn 左边框 + 6% warn 底色 + warn 正文，
+          // 文案与 i18n 键不变（纯样式/装饰）。正文与边框用同一枚 warn 令牌向正文色
+          // label-primary 混 55%（保住琥珀色相），隔离宿主真机实测浅色 5.16:1、深色
+          // 9.51:1，两侧都过 AA 普通文本；边框也因此从 1.99:1 提到与正文同值（非文本
+          // 3:1 门槛也过）。不支持 color-mix 的引擎回落为基础规则里的宿主 warn 原色
+          // （与 0.59.0 的 warn 横幅回落一致）；混色/基础规则的每个 var() 都带显式
+          // 十六进制兜底，旧宿主缺令牌也不会变成继承色/黑。
+          '.mopsPartial{padding:7px 18px;font-size:11px;border-left:3px solid var(--dsw-alias-state-warn-primary,#9a6500);background:rgba(154,101,0,.06);color:var(--dsw-alias-state-warn-primary,#9a6500)}',
+          '@supports (color:color-mix(in srgb,red 50%,blue)){.mopsBanner.warn{color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#9a6500) 55%,var(--dsw-alias-label-primary,#0f1115))}.mopsBanner.err{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c63b32) 55%,var(--dsw-alias-label-primary,#0f1115))}.mopsBanner.ok{color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#2f7d4a) 55%,var(--dsw-alias-label-primary,#0f1115))}.mopsPartial{color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#9a6500) 55%,var(--dsw-alias-label-primary,#0f1115));border-left-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#9a6500) 55%,var(--dsw-alias-label-primary,#0f1115))}}',
           '.mopsConfirm{position:absolute;inset:0;z-index:2;background:var(--dsw-alias-bg-layer-1,#fff);display:flex;flex-direction:column;justify-content:center;padding:28px 24px;gap:10px}',
           '.mopsConfirm h3{margin:0;font-size:15px}',
           '.mopsConfirm p{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary,#6b6b70)}',

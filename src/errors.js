@@ -10,11 +10,14 @@
  * 本模块只有两个职责，不依赖 HTTP 层：
  *  1. **映射**：抛出的任何值 → `{status, error}`（`errorStatusOf` / `publicErrorOf`）。
  *  2. **构造**：同一种失败只允许一处生产文案（`storageError` / `writeFailureError` /
- *     `ambiguousSessionError` / `corruptReplaceSpanError` / `corruptSeqDensityError`）。
+ *     `ambiguousSessionError` / `corruptReplaceSpanError` / `corruptSeqDensityError` /
+ *     `xprocLockBusyError`）。
  *
  * 0.58.0（xproc-lock）新增 `corruptSeqDensityError`：跨进程并发写坏的会话日志
  * （重复 seq / seq 缺口）必须在追加前拒绝——宿主已无法打开这类日志，继续写只会
  * 扩大损坏（见 docs/verification/2026-12-01-0.58.0-xproc-lock-probe.md）。
+ * 0.60.0（xproc-mutex）新增 `xprocLockBusyError`：跨进程写锁被另一个宿主进程
+ * 持有时返回 409（**事前**互斥），与上一条的**事后**拒写互补。
  *
  * 文案契约（每个最终报告都要满足，见 .agents/skills/dsh-error-handling）：
  *  - 说清「为什么」+「怎么办」（可操作的下一条动作），不复述控制流；
@@ -381,6 +384,30 @@ export function lockAbortedError() {
     499,
   )
   error.code = 'LOCK_WAIT_ABORTED'
+  return error
+}
+
+/**
+ * 另一个宿主进程正在写同一份会话日志（0.60.0 跨进程写锁）。
+ *
+ * 与 503 `LOCK_WAIT_TIMEOUT` 严格区分：
+ *  - 那个是**本进程内**的排队等不到（写仍在本机跑），语义是「稍后重试」，503；
+ *  - 这里是**另一个 DSH 实例**（另一个宿主进程，可能共用同一个 `DSH_HOME`）
+ *    正持着同一份日志的跨进程锁。本次请求**一个字节都没写**，锁稍后自然释放 → 409
+ *    + `Retry-After`，客户端按「暂时冲突、可重试」处理，不需要用户停会话。
+ *
+ * 文案必须让用户看见：为什么（另一个 DSH 实例在写）、做了什么（什么都没写）、
+ * 怎么办（几秒后重试 / 退出另一个共用数据目录的实例）。**不含路径**（模块头契约）。
+ * @returns {OpsError} status=409，`code='XPROC_LOCK_BUSY'`，带 `retryAfterSeconds`
+ */
+export function xprocLockBusyError() {
+  const error = new OpsError(
+    'another DSH instance is writing this session: it holds the cross-process write lock on this session log, so nothing was written; ' +
+      'retry in a few seconds, or quit the other DSH instance that shares this data directory',
+    409,
+  )
+  error.code = 'XPROC_LOCK_BUSY'
+  error.retryAfterSeconds = 1
   return error
 }
 

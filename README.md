@@ -17,13 +17,15 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 ## 10 秒速查
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops
+# 安装：必须用 dsh plugin（不要用 npm）；推荐写确切版本
+dsh plugin --profile web add @240xu/dsh-message-ops@0.60.0
 # 重启 dsh web 后，会话头部点 Message ops
 ```
 
 - 能做什么：回滚到任意消息、只删一条、恢复、从用户消息分叉（opencode before 语义）、编辑并重发；分支调用官方 session/fork
 - 不能做什么：Markdown 导出（请用官方 `/api/session.export`）
 - 卸载：`dsh plugin --profile web remove @240xu/dsh-message-ops`
+- 完整安装说明（为什么不能用 npm、三条验收命令、npm 误装迁移）见下方「安装」一节
 
 ## 社区贡献（Community credits）
 
@@ -139,22 +141,98 @@ dsh plugin --profile web add @240xu/dsh-message-ops
    关面板。改完直接回车发出，等价于 opencode 的「回撤 → 原文回 composer」，区别是
    我们不预先回撤，发不发由用户决定。
 
-## 安装
+## 安装（必须用 dsh plugin，不要用 npm）
+
+> **DSH 插件只能通过 `dsh plugin` 安装。不要用 `npm install` / `npm i` / `npm add` 装本插件。**
+> 本包发布在 npm（`registry.npmjs.org`）**只是分发载体**，让 `dsh plugin add` 能取到包，
+> 不构成 npm 安装的许可。
 
 零 npm 依赖（只用 `node:fs` / `node:zlib` / `node:path` / `node:url`；zstd 压缩走
 Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows 通用）。
 
 ```sh
-# Termux / Linux
-dsh plugin --profile web add @240xu/dsh-message-ops
+# 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
+dsh plugin --profile web add @240xu/dsh-message-ops@0.60.0
 
-# Windows
-dsh plugin --profile web add @240xu/dsh-message-ops
-# 或本地目录：
-dsh plugin --profile web add file:C:/path/to/dsh-message-ops
+# Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
+dsh plugin --profile web add C:/path/to/dsh-message-ops
 ```
 
-重启 DSH web 实例后生效。
+`--profile` 的值按实际 profile 填（Web 端通常是 `web`，桌面端是 `desktop`）。写
+`@latest` 不一定拿到你要的版本（作者可能把稳定线放在 latest），且 pnpm 会把版本存成 `^`；
+**要精确版本就显式写 `@<版本>`**。装完**重启 DSH 进程**（JS 模块代换不热加载）。
+
+```sh
+# 卸载
+dsh plugin --profile web remove @240xu/dsh-message-ops
+```
+
+`--profile` 的位置也有讲究：`dsh plugin add <包> --profile web` 会报
+`required option '--profile <name>' not specified` ✗；正确写法是
+`dsh plugin --profile web add <包>` ✓。
+
+### 验收：三条命令都要是期望值
+
+在 profile 目录（`~/.dsh/profiles/web`）里执行：
+
+```sh
+# ① bundles 必须包含本插件
+node -e "console.log(require('./package.json').dsh.profile.bundles)"
+
+# ② 宿主 peer 的重复副本计数：正确状态是 0（第三方硬依赖可能非零，见下方口径）
+ls -d node_modules/@deepseek-ai/* 2>/dev/null | wc -l
+
+# ③ 配置层必须出现本插件的 layer
+dsh --profile web --dump-config | grep "^# =="
+```
+
+② 的口径是**没有宿主 peer 的重复副本**，不是「`@deepseek-ai/*` 目录必须绝对为 0」：
+第三方插件若把 `cosmokit` / `schemastery` 这类声明成硬依赖，计数可能非零；关键判据是
+**`cordis` 本体不能出现副本**——两份 `Context` 类才是「双实例」故障的根因：
+
+```sh
+ls -d node_modules/@deepseek-ai/cordis 2>/dev/null | wc -l   # 必须是 0
+```
+
+### 为什么不能用 npm 装
+
+- **双 Cordis 实例**：npm 会自动安装 peer 依赖，往 profile 里塞进几十份 `@deepseek-ai/*`
+  副本（实测 44 份；正确状态是不含宿主 peer 的重复副本，尤其 `cordis` 必须 0 份）；两份
+  `cordis` 的 `Context` 不是同一个类，插件注册的能力落进另一套容器，宿主看不见——
+  表现为「装了但功能不出现」。
+- **静默丢失 pnpm patch**：npm 不读 `pnpm-workspace.yaml`，`patchedDependencies` 全部失效，
+  而且不报错。
+- **bundles 不追加**：DSH 只加载 `dsh.profile.bundles` 里的包；npm 只把依赖写进 `package.json`，
+  插件层根本不会被加载。
+- **没有兼容性预检 / 失败回滚**：`dsh plugin add` 在下载前检查 `engines.dsh`，失败回滚
+  `package.json` + `pnpm-lock.yaml`；npm 两者都没有。
+
+### 已经用 npm 装过？按这个顺序迁移
+
+```sh
+# 1) 确认被污染过：package-lock.json 存在 = 用过 npm（@deepseek-ai 副本数只作参考，见验收②）
+cd ~/.dsh/profiles/web
+ls package-lock.json && ls -d node_modules/@deepseek-ai/* 2>/dev/null | wc -l
+
+# 2) 删掉 npm 产物（可再生产物，删了不心疼）
+rm -rf node_modules package-lock.json
+
+# 3) 检查 package.json 里 npm 写入的 file: 本地依赖；有就先删掉（pnpm 不认这种写法）
+
+# 4) 用 pnpm 重装依赖
+dsh plugin --profile web install
+
+# 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
+dsh plugin --profile web remove @240xu/dsh-message-ops
+dsh plugin --profile web add @240xu/dsh-message-ops@0.60.0
+```
+
+**第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
+`['@deepseek-ai/dsh-base']`；对已存在的依赖再 `add` 一次 bundles 也不变；
+只有 `remove` → `add` 才会追加本插件。
+
+> 开发时用 npm 跑测试（`npm test`、`npm run bench:*`）；**安装/升级插件必须用 `dsh plugin`**。
+> 安装文档另有自动闸：`npm run verify:install`。
 
 ## 安全设计
 
@@ -393,9 +471,12 @@ dsh-src 仓库较新副本已改名为 `start`/`end`。本插件写入用 `start
 ### 开发
 
 ```sh
-npm test            # 20 个零依赖测试（node --test，Node 26 起目录参数已弃用，改用 glob）
+npm test            # 全量测试（node --test，Node 26 起目录参数已弃用，改用 glob）
 node --check src/*.js
 ```
+
+开发时用 npm 跑测试与基准（`npm test` / `npm run bench:*`）；**安装插件必须用 `dsh plugin`**
+（见「安装」一节），npm 只用于仓库开发，不是插件安装方式。
 
 格式兼容性已对真实会话日志验证（多帧 v3 格式；旧单帧 `session.jsonl.zstd` 读取走同一帧扫描路径）。
 
@@ -2142,6 +2223,15 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 `chmod 000` 仍能 200 返回（证明只 stat 不读盘）；重启后全量重建与增量派生结果
 `JSON.stringify` 严格相等。
 
+## 0.60.0 变更摘要
+
+| 项 | 问题 | 改法 |
+| --- | --- | --- |
+| **跨进程写互斥** | 同 `DSH_HOME` 双宿主并发写同一会话：0.59.0 探针实测 **93.3%（14/15）** 日志被宿主判 corrupt（重复 seq），插件读侧看不出 | 插件级锁文件（`<日志>.mops-write.lock`，30s 租约 + `rename` 原子抢占 + token 比对释放），磁盘写路径固定「进程内锁 → 跨进程锁 → seq 密度闸 → 追加」；锁忙 → **409** + `Retry-After`。两轮探针 **18/18 对并发写宿主校验全过、损坏 0** |
+| **只读尾窗说明条** | 超大会话只读时 `.mopsPartial` 没有 CSS 规则，继承正文色、无警示形态（「写操作全部禁用」看起来像普通文字） | 复用横幅级排版 + 3px warn 边框 + warn 底色/文字：浅色 **5.16:1**、深色 **9.51:1**（基线靠继承色「碰巧」18.9:1 但看不出严重性）；写按钮仍 disabled，DOM/i18n 零变化 |
+| **成功横幅对比度** | `.mopsBanner.ok` 浅色正文 **2.11:1**（AA 不达标） | 同 0.59.0 的 `@supports` + `color-mix(ok 55% + label-primary)`：浅色 **5.38:1**、深色 9.09:1；每个 `var()` 带兜底 |
+| **安装方式合规** | 宿主侧通知明确：DSH 插件只能用 `dsh plugin add`，npm 装会双 Cordis、丢 pnpm patch、不进 bundles | README 新增「安装（必须用 dsh plugin，不要用 npm）」章节（正确命令/精确版本/三条验收/误装迁移/卸载/重启），新增自动闸 `npm run verify:install` 进 `npm test`；并从 registry 真机验证 `dsh plugin add @240xu/dsh-message-ops@0.60.0` 可用 |
+
 ## 0.55.0 – 0.59.0 变更摘要
 
 0.49–0.54 的过程记录见各轮 `docs/verification/` 报告；这里只列 0.55.0 之后对使用者可见的变化。
@@ -2154,7 +2244,7 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | 0.58.0 | `GET /messages?since=<cursor>` 增量协议（重复打开 437B vs 全量 6.25MB）；写锁等待超时/断开取消（503 + `Retry-After`，`config.lockWaitTimeoutMs` 默认 10s）；Chrome 真机验收把面板 Lighthouse 从 96 拉到 **100**、console 0 warn |
 | 0.59.0 | 跨标签页失效同步（BroadcastChannel + 250ms 防抖，其它标签页面板走 `since` 增量，真机 +457ms）；横幅正文对比度 1.99→5.16:1（深色 9.51）；并发写坏日志**拒写**（seq 稠密/唯一校验，重复或缺口 → 409 且零字节变化） |
 
-当前规模：**1108 tests / 1104 pass / 4 skip / 0 todo / 0 fail**（`npm test`）；
+当前规模：**1141 tests / 1137 pass / 4 skip / 0 todo / 0 fail**（`npm test`）；
 `npm run bench:gate` 14 项性能/内存闸全绿（派生缓存 4/48 条、热读 p50 <1ms、
 尾窗命中 ~0.5ms、增量 4.6ms 且 10× 于全量、compact 504B/行）。
 

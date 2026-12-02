@@ -25,12 +25,17 @@
  *    在并发窗口内采样，统计「两个进程同时持锁」的次数。
  * 7. 单独验证宿主的跨进程 lease（一个进程持写句柄时另一个 `open(id,"write")`
  *    必须抛 `SessionAlreadyOwnedError`），并验证插件磁盘写**绕过**它。
+ * 8. （0.60.0）同时采样 `xprocLockObservability()`（acquired/contended/staleStolen/
+ *    released/contentionMs/total），并在每对结束后检查锁文件是否残留。加了插件级
+ *    跨进程写锁之后，期望是：**损坏日志 0 份**，并发对不再「双 200」，失败的写是
+ *    409 `XPROC_LOCK_BUSY`（什么都没写）或按顺序成功（先写者持锁期间另一方稍后拿到）。
  *
  * 用法：
  *   node scripts/probe-xproc-lock.mjs [选项]
  *     --rounds <n>        轮数（默认 3）
  *     --pairs <n>         每轮会话数（默认 2）
- *     --home <dir>        DSH_HOME（默认 $DSH_HOME 或系统临时目录）
+ *     --home <dir>        隔离的 DSH_HOME（默认系统临时目录；**绝不**默认 $DSH_HOME，
+ *                         否则会把本插件装进正在运行的 profile 并改它的 lockfile）
  *     --ports <a,b>       两个宿主端口（默认 3094,3095）
  *     --dsh-host <dir>    宿主安装目录（默认 $DSH_HOST 或最新 /opt/dsh-<ver>）
  *     --json <file>       把完整结果写成 JSON
@@ -87,7 +92,10 @@ function projectKeyOf(cwd) {
 // ---------------------------------------------------------------------------
 
 function parseArgs(argv) {
-  const out = { rounds: 3, pairs: 2, home: process.env.DSH_HOME || '', ports: [3094, 3095], dshHost: process.env.DSH_HOST || '', json: '', keep: false, fail: false }
+  // 0.60.0：默认不再回退 `$DSH_HOME` —— 探针的第一件事是 `dsh plugin add`，回退到
+  // 真实 home 会把开发中的插件写进正在运行的 profile（实测踩过）。要复用已装的
+  // 临时 home 必须显式 `--home`。
+  const out = { rounds: 3, pairs: 2, home: '', ports: [3094, 3095], dshHost: process.env.DSH_HOST || '', json: '', keep: false, fail: false }
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i]
     const next = () => {
@@ -173,11 +181,12 @@ function run(cmd, args, options = {}) {
 
 const PRELOAD_SOURCE = `import http from 'node:http'
 const mod = await import(process.env.PROBE_LOCK_MODULE)
+const xproc = await import(process.env.PROBE_XPROC_MODULE)
 const port = Number(process.env.PROBE_OBS_PORT)
 const server = http.createServer((req, res) => {
   if (req.url !== '/obs') { res.writeHead(404); res.end(); return }
   res.writeHead(200, { 'content-type': 'application/json' })
-  res.end(JSON.stringify({ pid: process.pid, at: Date.now(), lock: mod.lockObservability() }))
+  res.end(JSON.stringify({ pid: process.pid, at: Date.now(), lock: mod.lockObservability(), xproc: xproc.xprocLockObservability() }))
 })
 server.on('error', error => console.error('[probe-xproc] obs server failed:', error && error.message))
 server.listen(port, '127.0.0.1')
@@ -632,6 +641,7 @@ async function main() {
     const preload = path.join(work, 'lock-obs-preload.mjs')
     fs.writeFileSync(preload, PRELOAD_SOURCE)
     const lockModule = pathToFileURL(path.join(REPO, 'src/write-lock.js')).href
+    const xprocModule = pathToFileURL(path.join(REPO, 'src/xproc-lock.js')).href
 
     // 3. 起两个宿主（同一 home、不同端口）
     const nodeArgs = ['--import', preload, bin]
@@ -639,12 +649,28 @@ async function main() {
     fs.writeFileSync(logs.b, '')
     fs.writeFileSync(path.join(work, 'ports.txt'), `${portA} ${portB}\n`)
     const startA = Date.now()
-    hosts.push(startHost({ nodeArgs, port: portA, home, logFile: logs.a, env: { PROBE_LOCK_MODULE: lockModule, PROBE_OBS_PORT: String(obsPorts[0]) } }))
+    hosts.push(
+      startHost({
+        nodeArgs,
+        port: portA,
+        home,
+        logFile: logs.a,
+        env: { PROBE_LOCK_MODULE: lockModule, PROBE_XPROC_MODULE: xprocModule, PROBE_OBS_PORT: String(obsPorts[0]) },
+      }),
+    )
     const urlA = await waitForToken(logs.a)
     if (!urlA) throw new Error(`host A did not print its URL; log tail:\n${fs.readFileSync(logs.a, 'utf8').slice(-1200)}`)
     const baseA = `http://127.0.0.1:${portA}`
     const cookieA = await cookieFor(baseA, urlA)
-    hosts.push(startHost({ nodeArgs, port: portB, home, logFile: logs.b, env: { PROBE_LOCK_MODULE: lockModule, PROBE_OBS_PORT: String(obsPorts[1]) } }))
+    hosts.push(
+      startHost({
+        nodeArgs,
+        port: portB,
+        home,
+        logFile: logs.b,
+        env: { PROBE_LOCK_MODULE: lockModule, PROBE_XPROC_MODULE: xprocModule, PROBE_OBS_PORT: String(obsPorts[1]) },
+      }),
+    )
     const urlB = await waitForToken(logs.b)
     if (!urlB) throw new Error(`host B did not print its URL; log tail:\n${fs.readFileSync(logs.b, 'utf8').slice(-1200)}`)
     const baseB = `http://127.0.0.1:${portB}`
@@ -662,7 +688,13 @@ async function main() {
     }
     // 同一端口第二个实例：宿主没有全局单实例锁，是否只靠 EADDRINUSE 拒绝
     const duplicateStartup = await run(process.execPath, [...nodeArgs, '--profile', 'web', '--no-open', '--host', '127.0.0.1', '--port', String(portA)], {
-      env: { ...process.env, DSH_HOME: home, PROBE_LOCK_MODULE: lockModule, PROBE_OBS_PORT: String(obsPorts[0]) },
+      env: {
+        ...process.env,
+        DSH_HOME: home,
+        PROBE_LOCK_MODULE: lockModule,
+        PROBE_XPROC_MODULE: xprocModule,
+        PROBE_OBS_PORT: String(obsPorts[0]),
+      },
       timeout: 25_000,
     }).catch(error => ({ code: -1, out: '', err: String(error) }))
     report.hostStart.portConflictOnSecondInstance = {
@@ -730,6 +762,9 @@ async function main() {
           analysis.hostOpen = await probeHostOpen({ hostDir, home, sid: fixture.sid })
         }
         const bothHeld = samples.filter(s => s.a && s.b && s.a.lock.session.held > 0 && s.b.lock.session.held > 0).length
+        const bodyError = r => (r.body && r.body.error ? String(r.body.error) : '')
+        const busyResponses = responses.filter(r => r.status === 409 && /another DSH instance is writing this session/.test(bodyError(r)))
+        const xprocLockPath = fixture.log + '.mops-write.lock'
         roundData.pairs.push({
           pattern,
           sid: fixture.sid,
@@ -737,6 +772,10 @@ async function main() {
           baseline: { status: baseline.status, disk: baseline.body && baseline.body.disk === true, markerSeq },
           preRaceVisible: { a: seenA.status === 200 && seenA.body && seenA.body.ok === true, b: seenB.status === 200 && seenB.body && seenB.body.ok === true },
           responses: responses.map(r => ({ status: r.status, disk: r.body && r.body.disk === true, ok: r.body && r.body.ok === true, error: r.body && r.body.error ? String(r.body.error).slice(0, 200) : null })),
+          statuses: responses.map(r => r.status),
+          xprocBusyResponses: busyResponses.length,
+          xprocBusyText: busyResponses.length > 0,
+          lockLeftover: fs.existsSync(xprocLockPath),
           bothOk: responses.every(r => r.status === 200),
           elapsedMs,
           doubleHoldSamples: bothHeld,
@@ -764,9 +803,16 @@ async function main() {
     const torn = pairs.filter(p => p.analysis.tornTail === true || (p.analysis.tornRecords ?? 0) > 0)
     const dup = pairs.filter(p => p.analysis.seq && p.analysis.seq.duplicates.length > 0)
     const bothOk = pairs.filter(p => p.bothOk)
+    const xprocBusyPairs = pairs.filter(p => p.xprocBusyResponses > 0)
+    const lockLeaks = pairs.filter(p => p.lockLeftover === true)
     report.summary = {
       pairs: pairs.length,
       bothSucceeded: bothOk.length,
+      // 0.60.0 跨进程写锁：把「谁输了」分类 —— 锁忙（什么都没写）vs 锁内重读后的
+      // 语义 409（也是安全的：赢家已改日志，输家基于新状态被规划拒绝）。
+      xprocBusyPairs: xprocBusyPairs.length,
+      xprocBusyResponses: pairs.reduce((sum, p) => sum + p.xprocBusyResponses, 0),
+      lockFileLeftovers: lockLeaks.length,
       hostInvalid: corrupted.length,
       hostInvalidRate: pairs.length ? Number((corrupted.length / pairs.length).toFixed(3)) : null,
       duplicateSeqLogs: dup.length,
@@ -778,7 +824,22 @@ async function main() {
       hostOpenFailures: corrupted.filter(p => p.analysis.hostOpen && p.analysis.hostOpen.read && p.analysis.hostOpen.read.ok === false).length,
     }
     report.observability = { a: await obs(obsPorts[0]), b: await obs(obsPorts[1]) }
-    console.log(`[summary] pairs=${report.summary.pairs} bothOk=${report.summary.bothSucceeded} hostInvalid=${report.summary.hostInvalid} (rate=${report.summary.hostInvalidRate}) dupSeq=${report.summary.duplicateSeqLogs} torn=${report.summary.tornLogs} doubleHeld=${report.summary.doubleHeldWindows}`)
+    // 两个宿主各自进程内的跨进程锁计数（acquired/contended/staleStolen/released/
+    // contentionMs/total）；只给计数，不带路径或会话 id。
+    const xprocA = report.observability.a && report.observability.a.xproc ? report.observability.a.xproc : null
+    const xprocB = report.observability.b && report.observability.b.xproc ? report.observability.b.xproc : null
+    const sumOf = key => (xprocA ? xprocA[key] : 0) + (xprocB ? xprocB[key] : 0)
+    report.summary.xprocLock = xprocA !== null || xprocB !== null
+      ? {
+          acquired: sumOf('acquired'),
+          contended: sumOf('contended'),
+          staleStolen: sumOf('staleStolen'),
+          released: sumOf('released'),
+          contentionMs: sumOf('contentionMs'),
+          total: sumOf('total'),
+        }
+      : null
+    console.log(`[summary] pairs=${report.summary.pairs} bothOk=${report.summary.bothSucceeded} hostInvalid=${report.summary.hostInvalid} (rate=${report.summary.hostInvalidRate}) dupSeq=${report.summary.duplicateSeqLogs} torn=${report.summary.tornLogs} doubleHeld=${report.summary.doubleHeldWindows} xprocBusy=${report.summary.xprocBusyResponses} xprocBusyPairs=${report.summary.xprocBusyPairs} lockLeftovers=${report.summary.lockFileLeftovers} xproc=${JSON.stringify(report.summary.xprocLock)}`)
     if (report.summary.hostErrors.length > 0) for (const e of report.summary.hostErrors) console.log(`  host: ${e}`)
 
     if (args.json) fs.writeFileSync(args.json, JSON.stringify(report, null, 2))

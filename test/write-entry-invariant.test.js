@@ -53,6 +53,30 @@ test('ops-core 不再导出 applyRestore（旧直写基线已迁到 test/）', a
   assert.ok(Object.keys(rest).length > 0, '模块本身仍有导出（防误读空模块）')
 })
 
+/**
+ * 会话日志之外的**元数据写者**：允许写，但判据是**写目标**，不是「这个文件免检」。
+ *
+ * `src/xproc-lock.js` 写的是 `<日志路径>.mops-write.lock`（跨进程写锁的 pid/host/
+ * 租约/token），与会话日志字节无关。对它做三条机械约束，任何一条被破坏都按
+ * 「新的日志写入口」处理：
+ *  1. 每个字节写 API 的目标只能是锁文件 fd / 锁路径（`fd`、`lockPath`、
+ *     `handle.lockPath`）——写 `logPath`（会话日志本身）会立刻被抓；
+ *  2. 不得引入 `session-file.js`（不能从会话 id 推出会话日志路径）；
+ *  3. 必须带 `lock-file metadata, not a session log write` 标记（显式声明用途）。
+ */
+const METADATA_WRITERS = new Map([
+  [
+    'xproc-lock.js',
+    {
+      marker: 'lock-file metadata, not a session log write',
+      // 写 API 的第一个实参只允许锁文件 fd / 锁路径本身
+      target: /\(\s*(?:fd|lockPath|handle\.lockPath)\s*[,)]/,
+    },
+  ],
+])
+const WRITE_API_RE = /writeFileSync|appendFileSync|createWriteStream|writeSync/
+const SESSION_FILE_IMPORT_RE = /from\s+['"]\.\/session-file\.js['"]/
+
 test('磁盘写唯一入口是 diskAppend：不得在 index.js 之外直接写日志字节', () => {
   // 写字节的可疑形态：writeFileSync/writeSync 指向 session 日志；只允许 index.js 的磁盘写函数族。
   const offenders = []
@@ -64,8 +88,24 @@ test('磁盘写唯一入口是 diskAppend：不得在 index.js 之外直接写�
     const hits = text
       .split('\n')
       .filter(line => !/^\s*(?:\/\/|\*)/.test(line))
-      .filter(line => /writeFileSync|appendFileSync|createWriteStream/.test(line))
-    if (hits.length > 0) offenders.push(`${rel}: ${hits[0].trim().slice(0, 80)}`)
+      .filter(line => WRITE_API_RE.test(line))
+    if (hits.length === 0) continue
+    const metadata = METADATA_WRITERS.get(rel)
+    if (metadata === undefined) {
+      offenders.push(`${rel}: ${hits[0].trim().slice(0, 80)}`)
+      continue
+    }
+    if (!text.includes(metadata.marker)) {
+      offenders.push(`${rel}: 元数据写者必须带 "${metadata.marker}" 标记（否则无法与日志写区分）`)
+      continue
+    }
+    if (SESSION_FILE_IMPORT_RE.test(text)) {
+      offenders.push(`${rel}: 元数据写者不得引入 session-file（不能从会话 id 推日志路径）`)
+      continue
+    }
+    for (const line of hits) {
+      if (!metadata.target.test(line)) offenders.push(`${rel}: 写目标不是锁文件路径 → ${line.trim().slice(0, 100)}`)
+    }
   }
   assert.deepEqual(offenders, [], '发现额外的磁盘写入口: ' + offenders.join(' | '))
 })

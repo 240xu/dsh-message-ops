@@ -255,11 +255,18 @@ test('冻结：.mopsBanner 排版、.mopsBanner.ok 与 warn/err 底色都不变�
   assert.equal(declaration(cssRule('mopsBanner.warn'), 'background'), 'rgba(154,101,0,.06)', 'warn 底色不变')
   assert.equal(declaration(cssRule('mopsBanner.err'), 'background'), 'rgba(198,59,50,.06)', 'err 底色不变')
 
-  // @supports 块里只允许 color 声明：一旦混进 padding/border/font-* 就是「视觉不止颜色变了」
+  // @supports 块里横幅覆盖只允许 color 声明：一旦混进 padding/border/font-* 就是
+  // 「视觉不止颜色变了」。0.60.0 起同一块还包含 `.mopsPartial` 的 color 与
+  // border-left-color（只读说明条），那条规则由 client-partial-ok-contrast.test.js
+  // 单独锁；这里先把它摘掉，只冻结横幅的覆盖面。
   const block = supportsBlock()
-  const decls = [...block.matchAll(/(?:^\{|;)([a-z-]+):/g)].map(m => m[1])
-  for (const property of decls) assert.equal(property, 'color', `@supports 块里出现了非颜色声明：${property}`)
-  assert.doesNotMatch(block, /font-weight|font-size|padding|border|line-height|opacity/, '@supports 块不得改排版/边框/透明度')
+  const bannerOnly = block.replace(/\.mopsPartial\{[^}]*\}/g, '')
+  for (const kind of ['warn', 'err', 'ok']) {
+    const rule = bannerOnly.match(new RegExp(`\\.mopsBanner\\.${kind}\\{([^}]*)\\}`))
+    assert.ok(rule, `@supports 块里没有 .mopsBanner.${kind} 的覆盖规则`)
+    assert.match(rule[1], /^color:[^;]+$/, `.mopsBanner.${kind} 的覆盖只许一条 color 声明`)
+  }
+  assert.doesNotMatch(bannerOnly, /font-weight|font-size|padding|border|line-height|opacity/, '@supports 块的横幅覆盖不得改排版/边框/透明度')
   assert.doesNotMatch(cssRule('mopsBanner'), /font-weight/, '横幅不得声明 font-weight（保持宿主默认字重）')
 })
 

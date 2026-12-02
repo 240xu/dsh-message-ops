@@ -24,6 +24,11 @@
  * （服务端响应还没写，实测 +7ms），拿它做取消会把每个正常请求都误取消；真实断连
  * 只有 `res.on('close')` + `!res.writableEnded`（实测 abort 后 +107ms 触发，正常
  * 请求不触发）。信号由调用方（路由层）转换成语义化的 `AbortSignal` 传入。
+ *
+ * 0.60.0：本模块的两把锁都是**进程内**的。磁盘写路径在 `withWriteLock` 之内再取
+ * 一把跨进程锁文件（`src/xproc-lock.js`，方案 B 锁文件 + 租约），用于「同一
+ * `DSH_HOME` 上另一个宿主进程也在写同一份日志」的场景；进程内 + 跨进程的嵌套顺序
+ * 固定为「先进程内、后跨进程」，不要在本模块里加跨进程逻辑。
  */
 import { sessionIdVariants } from './session-file.js'
 import { lockWaitTimeoutError, lockAbortedError } from './errors.js'
