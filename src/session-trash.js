@@ -34,6 +34,7 @@ import {
   sessionsRoot,
   readSessionHeader,
   readSessionPrefix,
+  readSessionFileAsync,
   listMessages,
 } from './session-file.js'
 
@@ -146,6 +147,56 @@ function firstUserTitle(dir, logPath) {
     return null
   }
   return null
+}
+
+/**
+ * 删除确认标题的日志扫描上限（压缩后字节）。
+ *
+ * `session/title` 事件可能出现在任意一轮（宿主会重命名），要拿到与 `/messages`
+ * 同源的「最后一条标题」需要看到日志尾部。≤16MB 读全量（典型会话 1~20ms）；
+ * 更大的日志只读前缀帧 —— 为取标题把 131MB 会话读 20s 是不可接受的（0.39.2 /
+ * 0.49.1 的取舍），而超大日志的标题事件几乎都在前缀里。
+ */
+const TITLE_SCAN_MAX_BYTES = 16 * 1024 * 1024
+/** 超大日志取标题时最多读多少个 zstd 帧（`readSessionPrefix` 的几何读前缀）。 */
+const TITLE_EVENT_PREFIX_FRAMES = 64
+
+/**
+ * 日志里**最后一条非空** `session/title` 事件 → 标题（宿主同源）。
+ *
+ * 宿主把会话标题落成 `session/title` 事件（`dsh-session-title` 用
+ * `events.findLast(...)` 折叠），面板侧 `/messages` 的 `confirmTitle` 自 0.43.0
+ * 起也优先取这个事件。删除确认此前**只**看投影行/header/首条用户消息，于是
+ * 「标题只存在于事件流」的会话出现两套口径：面板显示事件标题、删除却要求首条
+ * 用户消息 → 用户按面板标题输入仍被 400 拒绝（实测构造）。这里补齐同一条链，
+ * 删除与 `/messages` 对同一会话给出同一标题。
+ * @param {string} dir 会话目录
+ * @param {string} [logPath] 已知的日志路径（省略时按目录探测）
+ * @returns {Promise<string|null>} 标题；日志不可读/无标题事件时 null
+ */
+async function eventTitleOf(dir, logPath) {
+  try {
+    const file = logPath || (() => {
+      const found = fs.readdirSync(dir).find(f => /^session(\.v[34])?\.jsonl\.zstd$/.test(f))
+      return found ? path.join(dir, found) : null
+    })()
+    if (!file) return null
+    const size = fs.statSync(file).size
+    const events =
+      size <= TITLE_SCAN_MAX_BYTES
+        ? (await readSessionFileAsync(file)).events
+        : readSessionPrefix(file, { maxFrames: TITLE_EVENT_PREFIX_FRAMES }).events
+    let title = null
+    for (const event of events) {
+      if (event && event.type === 'session/title' && event.data && typeof event.data.title === 'string' && event.data.title.trim()) {
+        title = event.data.title.trim()
+      }
+    }
+    return title
+  } catch {
+    /* 坏日志/无日志：交给调用方（首条用户消息兜底） */
+    return null
+  }
 }
 
 /**
@@ -667,7 +718,10 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
   if (agentRunning(ctx, sessionId)) throw new OpsError('session is running; stop it first', 409)
 
   const meta = readMetadata(ctx, sessionId)
-  const title = titleOfRow(meta.projRow) || headerTitle(dirs[0].dir) || firstUserTitle(dirs[0].dir)
+  // 标题链必须与 `/messages` 的 confirmTitle 完全同源（projRow → header →
+  // session/title 事件 → 首条用户消息）：否则面板显示的标题删不掉（0.61.0）。
+  const title =
+    titleOfRow(meta.projRow) || headerTitle(dirs[0].dir, dirs[0].logPath) || (await eventTitleOf(dirs[0].dir, dirs[0].logPath)) || firstUserTitle(dirs[0].dir, dirs[0].logPath)
   const expected = title || sessionId
   if (String(confirmTitle == null ? '' : confirmTitle).trim() !== expected) {
     throw new OpsError(`title mismatch: type "${expected}" to delete`, 400)
@@ -1047,6 +1101,78 @@ function restoreTarget(manifest, action = 'restore') {
   return { rel: path.join(...parts), target }
 }
 
+/** 会话日志文件名（与 `session-file.findSessionDirs` 的探测序列同源）。 */
+const SESSION_LOG_NAMES = ['session.v4.jsonl.zstd', 'session.v3.jsonl.zstd', 'session.jsonl.zstd']
+
+/**
+ * 载荷不可恢复时的统一错误（与清单损坏同族：409 + 出口「purge by id」）。
+ *
+ * 为什么不是 404/500：条目**在**回收站里（列表仍可见），坏的只是它的载荷或清单；
+ * 404 会让客户端把「条目还在、数据丢了」读成「条目不存在」并隐藏唯一的手工恢复
+ * 入口；500 会被路由层脱敏成「internal error」，用户既不知道是载荷丢了，也不知道
+ * 还能 purge。文案必须说清：条目保留、文件可手工补回、或按 id 永久清理。
+ * @param {string} reason 载荷哪个部分不可用（已脱敏，不含路径）
+ * @returns {OpsError} status=409
+ */
+function corruptPayloadError(reason) {
+  return new OpsError(
+    `trash entry is corrupt (${reason}); the entry was kept so its files can be recovered manually — ` +
+      'put the session log back under the trash entry and retry, or purge the entry by id instead of restoring',
+    409,
+  )
+}
+
+/**
+ * 恢复前校验回收站载荷仍是**这条会话**的目录（0.61.0）。
+ *
+ * 删除是移动而不是复制：唯一的副本在 `trash/<trashId>/data/<slug>/<id>/`。手工
+ * 改动/损坏载荷后（整份 data 被移走、目录被清空、日志换成别的会话）旧实现直接
+ * 搬回 sessions/ 并清掉清单 —— 返回 200 却留下一个没有日志、宿主打不开的会话目录，
+ * 用户既看不到会话也无法再重试（实测把载荷目录清空 → restore 200、清单被删）。
+ *
+ * 判定分三层，互不误伤：
+ *  1. 载荷目录必须在（`restoreTrashUnderLock` 已用 lstat 判过「是目录」）；
+ *  2. 目录里必须有一个会话日志文件 —— 没有就是「文件被移走」，恢复成功只会留下
+ *     空壳，明确 409 并保留条目；
+ *  3. 日志 header **可读**时其 id 必须与清单 sessionId 同会话（防手工互换）。header
+ *     读不出来时**不拒绝**：损坏的日志也应该允许搬回（字节已保留，读侧对坏日志本就
+ *     有 409 + 修复指引），否则「删掉一个坏会话后想找回文件」反而被永久堵死。
+ * @param {string} source 载荷目录（`.../data/<slug>/<id>`）
+ * @param {string} sessionId 清单里的会话 id
+ * @returns {void}
+ * @throws {OpsError} 409 载荷缺日志/日志属于别的会话；403/507 存储权限/磁盘问题
+ */
+function assertRestorablePayload(source, sessionId) {
+  let names
+  try {
+    names = fs.readdirSync(source)
+  } catch (error) {
+    if (error && (error.code === 'EACCES' || error.code === 'EPERM' || error.code === 'EROFS')) {
+      throw storageError('restore session from trash', 'the trash payload', error)
+    }
+    if (error && (error.code === 'ENOSPC' || error.code === 'EDQUOT')) throw storageError('restore session from trash', 'the trash payload', error)
+    throw corruptPayloadError('its payload directory is unreadable')
+  }
+  const logName = SESSION_LOG_NAMES.find(name => {
+    try {
+      const st = fs.lstatSync(path.join(source, name))
+      return st.isFile() && !st.isSymbolicLink()
+    } catch {
+      return false
+    }
+  })
+  if (!logName) throw corruptPayloadError('its payload has no session log file')
+  let header
+  try {
+    header = readSessionHeader(path.join(source, logName))
+  } catch {
+    // 坏日志不拒绝：删除坏会话后仍要能把文件搬回去修（读侧对坏日志有 409 + 指引）。
+    return
+  }
+  const headerId = header && typeof header.id === 'string' ? header.id : ''
+  if (!headerId || !sessionIdVariants(headerId).includes(sessionId)) throw corruptPayloadError('its session log belongs to a different session')
+}
+
 /**
  * Restore one trash entry.
  * @param {object} ctx 插件上下文
@@ -1133,9 +1259,10 @@ async function restoreTrashUnderLock(ctx, trashId, peek) {
   try {
     sourceStat = fs.lstatSync(source)
   } catch {
-    throw new OpsError('trash payload missing', 404)
+    throw corruptPayloadError('its payload directory is missing')
   }
-  if (!sourceStat.isDirectory()) throw new OpsError('trash payload is not a directory', 500)
+  if (!sourceStat.isDirectory()) throw corruptPayloadError('its payload is not a directory')
+  assertRestorablePayload(source, manifest.sessionId)
 
   const warnings = []
   try {

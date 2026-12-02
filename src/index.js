@@ -2413,7 +2413,7 @@ function adoptIncrementalCache(logPath, preEvents, batch, statBefore) {
 async function runDiskWrite({ op, logPath, sessionId, diag, plannedOf, scriptOf, resultOf }) {
   return withWriteLock(logPath, async () => {
     try {
-      return await withXprocLock(logPath, async () => {
+      return await withXprocLock(logPath, async guard => {
         // 0.44.0（D6）：读盘前 stat —— 增量接管缓存时用它证明「缓存派生与本次读到的是
         // 同一文件状态」，否则绝不拿陈旧派生做增量（三铁律之一）。
         const statBefore = await statFile(logPath).catch(() => null)
@@ -2431,6 +2431,10 @@ async function runDiskWrite({ op, logPath, sessionId, diag, plannedOf, scriptOf,
           baseTime: Date.now(),
           version: read.header.version ?? 4,
         })
+        // 慢写保护的自检（0.60.0 对抗性审计）：读盘可能耗时数十秒，跨机时钟超前的
+        // 抢占者或 5min 硬上限会把锁判陈旧抢走；追加前再验一次「锁还是我的」，
+        // 被抢走就在**零字节**处抛 409（XPROC_LOCK_LOST），绝不与抢占者各写一份。
+        guard.assertOwned()
         await diskAppend(logPath, materialized.batch)
         // D6：写后增量更新派生缓存（失败静默退回全量）
         adoptIncrementalCache(logPath, read.events, materialized.batch, statBefore)

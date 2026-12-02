@@ -18,10 +18,15 @@
  * 所以 `session-<uuid>` 与裸 uuid 两种拼写、经符号链接的相对路径都落同一把锁）。
  * 内容是**一次写入、永不原地改**的 JSON：
  *
- *     { "v": 1, "pid": 12345, "host": "wuming", "startedAt": 1790000000000, "token": "a1b2c3d4" }
+ *     { "v": 1, "pid": 12345, "host": "wuming", "startedAt": 1790000000000,
+ *       "token": "a1b2c3d4", "procStart": 30081399 }
  *
  * `pid`/`host` 用于同机死进程判定，`startedAt` 用于租约过期，`token` 是本次持锁的
- * 随机标识（8 hex），释放时用它证明「这把锁还是我建的」。
+ * 随机标识（8 hex），释放时用它证明「这把锁还是我建的」。`procStart` 是持锁进程的
+ * 启动时刻（Linux `/proc/<pid>/stat` 的 boot ticks，**单调整数、不受墙钟回拨影响**）：
+ * 同机 pid 存活时用它区分「真持有者」与「pid 被回收后复用」—— 有它才能在不误抢
+ * 慢写的前提下按 pid 尊重活着的持有者。非 Linux / 读不到 `/proc` 时该字段缺省，
+ * 判定退回纯时间租约。
  *
  * 获取（`withXprocLock`）
  * ----------------------
@@ -29,10 +34,17 @@
  *     首次创建是排他的；文件在「创建成功」与「内容写全」之间有一个极短的空窗，
  *     读取方对「空/半写 JSON」只按 mtime 宽限（`PARTIAL_LOCK_GRACE_MS`）判定，
  *     绝不把刚建出来的锁当陈旧锁抢走。
- *  2. `EEXIST` → 读内容判定是否**陈旧**：
- *       - `startedAt` 距今超过 `DEFAULT_XPROC_LOCK_STALE_MS`（30s；module 常量，见下）；
- *       - 或**同机**且 `pid` 已不存活（`process.kill(pid, 0)` 抛 ESRCH；EPERM 视为存活）。
- *       不同 host 只按时间判定（跨机器时钟/pid 空间都不可信）。
+ *  2. `EEXIST` → 读内容判定是否**陈旧**（顺序是契约，见 `staleReasonOf`）：
+ *       - 同机：`pid` 不合法/已不存活 → 立即陈旧（死进程的锁不必等租约）；
+ *       - 同机：pid 存活且自己的 pid 正是锁里那个、但本进程此刻并未持有它 → 自家残留
+ *         （释放失败留下的锁）→ 立即陈旧；
+ *       - 同机：pid 存活且 `procStart` 与当前进程启动 ticks 不同 → pid 被复用 → 陈旧；
+ *       - 同机：pid 存活且 `procStart` 一致（真持有者）→ **不按 30s 租约抢**；只有超过
+ *         `DEFAULT_XPROC_LOCK_LIVE_HOLDER_MAX_AGE_MS`（5min 硬上限）才回收。一次慢写
+ *         （大日志读盘实测可到 27s 量级）不能被 30s 租约打断，否则两个进程会同时
+ *         进临界区、各追加一帧；
+ *       - 同机 pid 存活但 `procStart` 不可得（老格式 / 非 Linux）→ 退回 30s 租约；
+ *       - 不同 host / host 缺失 → 只按 30s 租约（跨机时钟与 pid 空间都不可信）。
  *  3. 陈旧 → **原子抢占**：`rename(lock, lock + '.stale-' + token)` 把旧锁移走，
  *     校验移走的仍是判定时那个 inode（`dev`+`ino`），再 `unlink` 移走的文件，
  *     然后**重试一次**获取。rename 是原子的：同一把旧锁被两个抢占者同时判定陈旧时，
@@ -46,6 +58,13 @@
  * 锁被别的进程抢占/替换过时什么都不删（否则会删掉抢占者的锁，连锁反应成双持锁）。
  * 释放失败只 `console.warn`，锁会因租约过期被回收。
  *
+ * 临界区内的持有者自检（`guard.assertOwned`）
+ * -------------------------------------------
+ * 慢写仍可能被**跨机时钟超前的抢占者**或硬上限（5min）打断，因此临界区在真正追加
+ * 前必须再验证一次「锁还是我的」（`guard.assertOwned`）。被抢走 → 抛
+ * `errors.xprocLockLostError()`（409），此时**一个字节都还没追加**，不会与抢占者
+ * 各写半份。
+ *
  * 与 0.58.0 的 seq 密度闸的关系
  * ----------------------------
  * 闸（`assertWritableSessionLog`）保持不变，仍在锁内执行：锁是**事前互斥**，闸是
@@ -57,9 +76,9 @@
  * 走旧锁并新建了自己的锁，B 在「再读判定」与 rename 之间被调度器抢占，醒来后
  * rename 到的是 A 的新锁。缓解：抢占前**再读一次内容**且必须与判定时逐字节一致、
  * rename 后**校验 inode**、获取成功后**再读路径确认 token 是自己的**（三步把窗口
- * 压到亚毫秒级）；`staleMs`（30s）远大于一次磁盘写（毫秒级）也意味着正常运行时
- * 根本没有陈旧锁可抢。极端情况下最坏结果是「锁文件被移走」，读侧 409 挡住一次写，
- * 不会静默写坏日志。
+ * 压到亚毫秒级）；正常运行时没有陈旧锁可抢，慢写（同机）由 `procStart` 身份保护
+ * 不被 30s 租约打断。极端情况下最坏结果是「锁文件被移走」：持有者的 `assertOwned`
+ * 自检或读侧 409 挡住一次写，不会静默写坏日志。
  *
  * 观测
  * ----
@@ -72,7 +91,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { xprocLockBusyError } from './errors.js'
+import { xprocLockBusyError, xprocLockLostError } from './errors.js'
 
 /** 锁文件后缀（挂在日志路径后面，与日志同目录）。 */
 export const XPROC_LOCK_SUFFIX = '.mops-write.lock'
@@ -89,6 +108,17 @@ export const XPROC_LOCK_SUFFIX = '.mops-write.lock'
 export const DEFAULT_XPROC_LOCK_STALE_MS = 30_000
 
 /**
+ * 同机**确认真实存活**的持有者最长占用（毫秒）。
+ *
+ * 30s 租约对「同机 + pid 存活 + 启动 ticks 一致」的锁不适用：一次大日志读盘 + 规划
+ * 实测可到 27s 量级（`maxLogBytes` 默认 64MB，上限 1GB 时更长），按 30s 抢走会
+ * 让两个进程同时进临界区。5min 是「慢写绝不打断」与「持有者真的挂死/释放失败时
+ * 仍能自愈」之间的硬上限：超过 5min 的合法写盘极不可能，而挂死的持有者最多再
+ * 卡 5min 就被回收。
+ */
+export const DEFAULT_XPROC_LOCK_LIVE_HOLDER_MAX_AGE_MS = 5 * 60_000
+
+/**
  * 空/半写锁文件的宽限（毫秒）。
  *
  * 创建者 `open(...,'wx')` 与写入内容之间有一个极短空窗（同进程内是同步代码，但
@@ -102,8 +132,42 @@ const HOST = os.hostname()
 /** 当前租约（测试可经 `setXprocLockStaleMsForTests` 改）。 */
 let __staleMs = DEFAULT_XPROC_LOCK_STALE_MS
 
+/** 同机真实持有者的硬上限（测试可经 `setXprocLockLiveHolderMaxAgeMsForTests` 改）。 */
+let __liveHolderMaxAgeMs = DEFAULT_XPROC_LOCK_LIVE_HOLDER_MAX_AGE_MS
+
 /** 观测计数（只累计，不含任何标识）。 */
 const stats = { acquired: 0, contended: 0, staleStolen: 0, released: 0, contentionMs: 0, total: 0 }
+
+/** 本进程此刻持有的锁路径集合（区分「持锁者活着」与「自己的释放残留」）。 */
+const heldLockPaths = new Set()
+
+/**
+ * 读进程启动时刻（boot ticks）。
+ *
+ * `/proc/<pid>/stat` 第 22 个字段是 `starttime`（自开机的 clock ticks，**单调**）；
+ * 同机所有进程共用同一时钟，因此「锁里记录的 ticks == 当前 pid 的 ticks」即证明
+ * 持有者就是当初写锁的那个进程，即使墙钟回拨也不会误判。非 Linux 或读不到
+ * (`hidepid` / 权限) 时返回 null，调用方退回时间租约。
+ * @param {number} pid 进程号
+ * @returns {number|null} 启动 ticks；不可得为 null
+ */
+function readProcStartTicks(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf8')
+    // comm 字段可含空格/括号，必须从**最后**一个 ')' 之后开始数第 3 个字段。
+    const cut = raw.lastIndexOf(')')
+    if (cut < 0) return null
+    const ticks = Number(raw.slice(cut + 2).split(' ')[19])
+    return Number.isSafeInteger(ticks) && ticks > 0 ? ticks : null
+  } catch {
+    /* 非 Linux / 无 /proc / 跨用户不可读：身份不可用，由调用方退回时间租约 */
+    return null
+  }
+}
+
+/** 本进程自身启动 ticks（模块加载时取一次；非 Linux 为 null）。 */
+const SELF_PROC_START_TICKS = readProcStartTicks(process.pid)
 
 /** 8 hex 随机 token（`crypto.randomBytes(4)`）。 */
 function newToken() {
@@ -113,9 +177,9 @@ function newToken() {
 /**
  * 由日志路径派生锁文件路径。
  *
- * 取**真实路径**：目录部分过 `realpathSync`（解析符号链接；日志所在目录必定已存在，
- * 解析失败则退回原样），文件名保持不变。这样两个宿主用不同拼写/不同软链访问同一
- * 份日志时，落的是同一把锁 —— 锁键必须比「sessionId 字符串」更底层。
+ * 取**真实路径**：日志文件存在时解析整个路径（文件本身是符号链接也跟随到目标），
+ * 否则只解析目录部分（磁盘日志尚未创建时的兜底）。这样两个宿主用不同拼写/不同
+ * 软链访问同一份日志时，落的是同一把锁 —— 锁键必须比「sessionId 字符串」更底层。
  * @param {string} logPath 会话日志路径
  * @returns {string} 锁文件绝对路径
  */
@@ -124,12 +188,17 @@ export function xprocLockPathOf(logPath) {
   const dir = path.dirname(absolute)
   const base = path.basename(absolute)
   let realDir = dir
+  let target = null
   try {
-    realDir = fs.realpathSync(dir)
+    target = fs.realpathSync(absolute)
   } catch {
-    /* 目录不存在：保留解析前的路径（创建锁时会以 ENOENT 失败，由调用方映射存储错误） */
+    try {
+      realDir = fs.realpathSync(dir)
+    } catch {
+      /* 目录不存在：保留解析前的路径（创建锁时会以 ENOENT 失败，由调用方映射存储错误） */
+    }
   }
-  return path.join(realDir, base) + XPROC_LOCK_SUFFIX
+  return (target === null ? path.join(realDir, base) : target) + XPROC_LOCK_SUFFIX
 }
 
 /**
@@ -167,11 +236,25 @@ function readLock(lockPath) {
 
 /**
  * 锁内容是否指向一个已不存在的进程（仅同机判定）。
+ *
+ * 僵尸进程（`/proc/<pid>/stat` 状态 `Z`/`X`）也算死：`kill(pid, 0)` 对僵尸**成功**，
+ * 只看信号会把「已退出但父进程尚未 reap」的崩溃残留误判成活持有者，从而白等
+ * 5min 硬上限。能读到 `/proc` 时按状态判定，读不到时退回 `kill` 探测。
  * @param {unknown} pid 锁里记录的 pid
  * @returns {boolean} 已死为 true；EPERM（进程存在但属于别人）算存活
  */
 function pidDead(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return true
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf8')
+    const cut = raw.lastIndexOf(')')
+    if (cut >= 0) {
+      const state = raw.slice(cut + 2, cut + 3)
+      if (state === 'Z' || state === 'X' || state === 'x') return true
+    }
+  } catch {
+    /* 无 /proc / 并发退出 / 权限不足：退回信号探测 */
+  }
   try {
     process.kill(pid, 0)
     return false
@@ -186,24 +269,42 @@ function pidDead(pid) {
  * 判定顺序是契约的一部分：
  *  1. 内容读不出（空文件 / 半写 JSON / 非对象）→ 只按 **mtime 宽限**判死，绝不
  *     把创建者正在写的锁当陈旧锁；
- *  2. `startedAt` 距今超过租约 → 陈旧（**不看 pid 是否存活**：卡死的持锁者同样要
- *     能被回收，否则 30s 租约形同虚设）；
- *  3. 同机（`host` 与 `os.hostname()` 相同）且 pid 已死 → 陈旧；
- *  4. 其它（跨机 / pid 存活 / 未到租约）→ 不陈旧，调用方返回忙。
+ *  2. **同机**（`host` 与 `os.hostname()` 相同）：
+ *     - `pid` 不合法 / 已死 → `'dead-owner'`（崩溃残留立即回收，不必等租约）；
+ *     - `pid` 就是本进程、但本进程此刻并未持有该锁 → `'self-leftover'`（自己释放
+ *       失败留下的锁，立即回收）；
+ *     - `procStart`（锁里的启动 ticks）与当前 pid 的启动 ticks **不同** → `'pid-reused'`
+ *       （pid 被回收复用，立即回收；墙钟回拨也不影响该判定）；
+ *     - `procStart` 一致（真持有者还活着）→ 只有超过 `__liveHolderMaxAgeMs`（5min）
+ *       才 `'expired'`。**慢写不能被 30s 租约打断**：大日志读盘 + 规划实测可达 27s。
+ *     - `procStart` 不可得（老格式 / 非 Linux）→ 退回 `__staleMs`（30s）租约；
+ *  3. **跨机 / host 缺失** → 只按 `__staleMs`（30s）租约：对方时钟与 pid 空间都不可信。
+ * @param {string} lockPath 锁文件路径（用于判断「本进程是否正持有它」）
  * @param {{raw: string, content: object|null, stat: fs.Stats}} info 读到的锁
- * @returns {'expired'|'unreadable'|'dead-owner'|null} 陈旧原因；不陈旧为 null
+ * @returns {'expired'|'unreadable'|'dead-owner'|'self-leftover'|'pid-reused'|null} 陈旧原因；不陈旧为 null
  */
-function staleReasonOf(info) {
+function staleReasonOf(lockPath, info) {
   const now = Date.now()
   if (info.content === null) {
     return now - info.stat.mtimeMs > PARTIAL_LOCK_GRACE_MS ? 'unreadable' : null
   }
-  const startedAt = Number(info.content.startedAt)
+  const content = info.content
+  const startedAt = Number(content.startedAt)
   const age = Number.isFinite(startedAt) ? now - startedAt : now - info.stat.mtimeMs
-  if (age > __staleMs) return 'expired'
-  const sameHost = typeof info.content.host === 'string' && info.content.host === HOST
-  if (sameHost && pidDead(info.content.pid)) return 'dead-owner'
-  return null
+  const sameHost = typeof content.host === 'string' && content.host === HOST
+  if (sameHost) {
+    const pid = content.pid
+    if (!Number.isSafeInteger(pid) || pid <= 0 || pidDead(pid)) return 'dead-owner'
+    if (pid === process.pid && !heldLockPaths.has(lockPath)) return 'self-leftover'
+    const recordedStart = Number.isSafeInteger(content.procStart) && content.procStart > 0 ? content.procStart : null
+    const actualStart = recordedStart === null ? null : readProcStartTicks(pid)
+    if (recordedStart !== null && actualStart !== null) {
+      if (recordedStart !== actualStart) return 'pid-reused'
+      return age > __liveHolderMaxAgeMs ? 'expired' : null
+    }
+    return age > __staleMs ? 'expired' : null
+  }
+  return age > __staleMs ? 'expired' : null
 }
 
 /**
@@ -219,6 +320,7 @@ function staleReasonOf(info) {
 function tryCreate(lockPath) {
   const token = newToken()
   const record = { v: 1, pid: process.pid, host: HOST, startedAt: Date.now(), token }
+  if (SELF_PROC_START_TICKS !== null) record.procStart = SELF_PROC_START_TICKS
   let fd
   try {
     fd = fs.openSync(lockPath, 'wx', 0o644)
@@ -259,6 +361,10 @@ function tryCreate(lockPath) {
  * 返回语义：`'stolen'` = 我们移走了旧锁（可重试获取）；`'retry'` = 旧锁已被别人
  * 移走/消失（重试获取，由 O_EXCL 裁决）；`'blocked'` = 移到的不是判定时的 inode
  * （极端竞态，放弃本次抢占，返回忙）。
+ *
+ * rename 的 `EACCES`/`EPERM` **原样抛出**：那只可能是目录不可写/粘滞位属主限制，
+ * 真正原因是权限，调用方要映射成 403 + 「修权限」指引；早先把它归成「锁忙」会让
+ * 用户在只读目录上收到「另一个实例正在写、请稍后重试」的误导 409（对抗性探针实测）。
  * @param {string} lockPath 锁文件路径
  * @param {{raw: string, content: object|null, stat: fs.Stats}} judged 判定为陈旧时读到的锁
  * @returns {'stolen'|'retry'|'blocked'} 抢占结论
@@ -273,7 +379,7 @@ function stealStale(lockPath, judged) {
     fs.renameSync(lockPath, stalePath)
   } catch (err) {
     if (err && err.code === 'ENOENT') return 'retry'
-    if (err && (err.code === 'EACCES' || err.code === 'EPERM')) return 'blocked'
+    /* EACCES/EPERM：目录不可写（或粘滞位限制）—— 抛给调用方映射成 403 权限错误 */
     throw err
   }
   // 2) inode 校验：rename 走的必须仍是判定时那个文件。
@@ -324,13 +430,34 @@ function acquireLock(lockPath, startedAt) {
     handle = tryCreate(lockPath)
     return { handle, contentionMs: Date.now() - startedAt }
   }
-  const reason = staleReasonOf(judged)
+  const reason = staleReasonOf(lockPath, judged)
   if (reason === null) return { handle: null, contentionMs: Date.now() - startedAt }
   const outcome = stealStale(lockPath, judged)
   if (outcome === 'blocked') return { handle: null, contentionMs: Date.now() - startedAt }
   if (outcome === 'stolen') stats.staleStolen += 1
   handle = tryCreate(lockPath)
   return { handle, contentionMs: Date.now() - startedAt }
+}
+
+/**
+ * 临界区内的持锁自检句柄。
+ *
+ * 慢写（同机由 `procStart` 保护，跨机时钟/5min 硬上限仍可能被抢）与「锁被替换」
+ * 只在真正追加**之前**再读一次锁路径就能发现：token/pid 对不上 → 抛 409
+ * `XPROC_LOCK_LOST`，此时调用方还没写任何字节。释放路径的 token 比对仍保留，
+ * 两者互补：自检防双写，释放比对防误删。
+ * @param {{lockPath: string, token: string}} handle 持锁句柄
+ * @returns {{assertOwned: () => void}} 仅暴露自检函数
+ */
+function createGuard(handle) {
+  return {
+    assertOwned() {
+      const info = readLock(handle.lockPath)
+      const content = info === null ? null : info.content
+      const owned = content !== null && content.v === 1 && content.token === handle.token && content.pid === process.pid
+      if (!owned) throw xprocLockLostError()
+    },
+  }
 }
 
 /**
@@ -372,9 +499,11 @@ function releaseLock(handle) {
  * 任务抛错时锁仍在 `finally` 里释放；锁忙时抛 `xprocLockBusyError()`（409，文案
  * 不含路径），**任务一个字节都还没执行**。
  * @param {string} logPath 会话日志路径（锁文件与它同目录）
- * @param {() => Promise<any>} task 临界区（磁盘写 + 落盘后的缓存更新）
+ * @param {(guard: {assertOwned: () => void}) => Promise<any>} task 临界区；真正追加
+ *   前必须调用 `guard.assertOwned()`（锁已被抢走时抛 409 `XPROC_LOCK_LOST`）
  * @returns {Promise<any>} task 的结果
  * @throws {import('./session-file.js').OpsError} 锁忙（409，`code='XPROC_LOCK_BUSY'`）
+ *   或临界区内发现锁已被抢走（409，`code='XPROC_LOCK_LOST'`）
  */
 export async function withXprocLock(logPath, task) {
   if (typeof task !== 'function') throw new TypeError('xproc lock task must be a function')
@@ -385,9 +514,11 @@ export async function withXprocLock(logPath, task) {
   stats.contentionMs += contentionMs
   if (handle === null) throw xprocLockBusyError()
   stats.acquired += 1
+  heldLockPaths.add(handle.lockPath)
   try {
-    return await task()
+    return await task(createGuard(handle))
   } finally {
+    heldLockPaths.delete(handle.lockPath)
     releaseLock(handle)
   }
 }
@@ -437,4 +568,19 @@ export function setXprocLockStaleMsForTests(ms) {
 /** 恢复默认租约（测试用）。 */
 export function resetXprocLockStaleMsForTests() {
   __staleMs = DEFAULT_XPROC_LOCK_STALE_MS
+}
+
+/**
+ * 测试钩子：改「同机真实持有者」的硬上限（`0 < ms` 的有限整数）。生产不调用。
+ * @param {number} ms 新的硬上限（毫秒）
+ * @returns {void}
+ */
+export function setXprocLockLiveHolderMaxAgeMsForTests(ms) {
+  if (!Number.isSafeInteger(ms) || ms <= 0) throw new TypeError('liveHolderMaxAgeMs must be a positive integer')
+  __liveHolderMaxAgeMs = ms
+}
+
+/** 恢复默认硬上限（测试用）。 */
+export function resetXprocLockLiveHolderMaxAgeMsForTests() {
+  __liveHolderMaxAgeMs = DEFAULT_XPROC_LOCK_LIVE_HOLDER_MAX_AGE_MS
 }

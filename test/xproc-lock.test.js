@@ -39,7 +39,11 @@ const { apply, _internals } = await import('../src/index.js')
 
 const XPROC_LOCK_MODULE = new URL('../src/xproc-lock.js', import.meta.url).href
 const TMP_DIRS = [HOME]
+const LIVE_CHILDREN = new Set()
 after(() => {
+  for (const child of LIVE_CHILDREN) {
+    try { child.kill('SIGKILL') } catch { /* 已退出 */ }
+  }
   for (const dir of TMP_DIRS) fs.rmSync(dir, { recursive: true, force: true })
 })
 
@@ -84,6 +88,23 @@ function exitedChildPid() {
     const pid = child.pid
     child.on('error', reject)
     child.on('close', () => resolve(pid))
+  })
+}
+
+/**
+ * 起一个**活着**的无关子进程，返回它的 pid。
+ *
+ * 用途：构造「同机另一个存活持锁者」的锁文件。不能用 `process.pid` —— 锁里的 pid
+ * 是本进程时语义是「自家残留」（释放失败留下的锁），实现会立即回收它；同机真实
+ * 的另一宿主必然是另一个 pid。
+ */
+function liveChildPid() {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], { stdio: 'ignore' })
+  LIVE_CHILDREN.add(child)
+  child.on('close', () => LIVE_CHILDREN.delete(child))
+  return new Promise((resolve, reject) => {
+    child.on('error', reject)
+    child.on('spawn', () => resolve(child.pid))
   })
 }
 
@@ -274,7 +295,7 @@ test('同机存活进程持锁（未到租约）→ 忙，且不得改动/删除
   const dir = tempDir('mops-xproc-busy-')
   const logPath = logPathIn(dir)
   const lockPath = lockPathOf(logPath)
-  const held = lockRecord({ pid: process.pid, startedAt: Date.now(), token: 'feedface' })
+  const held = lockRecord({ pid: await liveChildPid(), startedAt: Date.now(), token: 'feedface' })
   writeLockFile(lockPath, held)
   const before = fs.readFileSync(lockPath, 'utf8')
   await assert.rejects(
@@ -334,7 +355,11 @@ test('锁文件：名字 = <日志>.mops-write.lock，JSON 形状 v1，token 8he
   assert.equal(snapshot.stat.isFile(), true)
   assert.equal(snapshot.stat.mode & 0o002, 0, '锁文件不得 world-writable')
   const record = JSON.parse(snapshot.text)
-  assert.deepEqual(Object.keys(record).sort(), ['host', 'pid', 'startedAt', 'token', 'v'])
+  const baseKeys = ['host', 'pid', 'startedAt', 'token', 'v']
+  const keys = Object.keys(record).sort()
+  assert.deepEqual(keys, 'procStart' in record ? [...baseKeys, 'procStart'].sort() : baseKeys)
+  // procStart 是 Linux 下可选的持锁身份（见模块头）：有则必须是正整数，无则退回时间租约。
+  if ('procStart' in record) assert.ok(Number.isSafeInteger(record.procStart) && record.procStart > 0)
   assert.equal(record.v, 1)
   assert.equal(record.pid, process.pid)
   assert.equal(record.host, os.hostname())
@@ -396,7 +421,7 @@ test('锁忙 409 文案不含日志路径、目录、文件名或会话内容', 
   const dir = tempDir('mops-xproc-noleak-')
   const logPath = logPathIn(dir, 'session-abcdef12-3456-4789-8abc-def012345678.v4.jsonl.zstd')
   const lockPath = lockPathOf(logPath)
-  writeLockFile(lockPath, lockRecord({ pid: process.pid, startedAt: Date.now(), token: '0f0f0f0f' }))
+  writeLockFile(lockPath, lockRecord({ pid: await liveChildPid(), startedAt: Date.now(), token: '0f0f0f0f' }))
   let message = ''
   try {
     await withXprocLock(logPath, async () => 'must-not-run')
@@ -534,7 +559,7 @@ test('HTTP 面：锁忙 → 409 + Retry-After，日志一字节不变；锁释�
   const lockPath = _internals.xprocLockPathOf(LOG_PATH)
   assert.equal(lockPath, lockPathOf(LOG_PATH), 'index.js 暴露的派生与模块一致')
   const before = sha256(fs.readFileSync(LOG_PATH))
-  writeLockFile(lockPath, lockRecord({ pid: process.pid, startedAt: Date.now(), token: '11112222' }))
+  writeLockFile(lockPath, lockRecord({ pid: await liveChildPid(), startedAt: Date.now(), token: '11112222' }))
   const busy = await callPost('/api/message-ops/revert', { sessionId: SID, seq: 3 })
   assert.equal(busy.status, 409)
   assert.equal(busy.body.ok, false)

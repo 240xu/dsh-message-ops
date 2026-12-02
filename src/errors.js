@@ -412,6 +412,26 @@ export function xprocLockBusyError() {
 }
 
 /**
+ * 临界区在执行途中发现锁已被另一个宿主进程抢走（0.60.0 慢写保护的自检失败）。
+ *
+ * 与 `xprocLockBusyError` 的区别：那个是「一开始就没拿到锁」；这个是「已经拿到、
+ * 读到一半时租约被跨机时钟/5min 硬上限判定陈旧并抢走」。此刻**还没有追加任何
+ * 字节**（自检就在追加之前），所以文案必须说清「什么都没写」并让客户端重试；
+ * 若是追加之后才发现，同一句就不成立 —— 所以自检只能放在写入口之前。
+ * @returns {OpsError} status=409，`code='XPROC_LOCK_LOST'`，带 `retryAfterSeconds`
+ */
+export function xprocLockLostError() {
+  const error = new OpsError(
+    'another DSH instance took over this session\'s write lock while this write was reading the session log: nothing was appended; ' +
+      'retry in a few seconds',
+    409,
+  )
+  error.code = 'XPROC_LOCK_LOST'
+  error.retryAfterSeconds = 1
+  return error
+}
+
+/**
  * 503 的 `Retry-After` 响应头（其余错误没有）。
  * @param {unknown} error 抛出的错误
  * @returns {Record<string, string>|undefined} 响应头；无则 undefined
