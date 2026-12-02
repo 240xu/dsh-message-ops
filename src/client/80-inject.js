@@ -762,6 +762,10 @@
               if (cached && cached.at >= __surfaceChangeAt) {
                 const idx = adoptSurfaceRows(id, cached)
                 applySurfaceVisibility(document, idx)
+                // 广播刷新只更新行表与藏行；按钮打标、就地编辑区的结算都要等 scan。
+                // 不在这里补一拍，被回滚的目标会留下一个藏在 `hidden` 块里的编辑器：
+                // 用户看不到它，改动也不会落草稿，直到下一次滚动/hover 才结算。
+                scan()
                 return
               }
               loadPanelMessages(id, 'full')
@@ -776,6 +780,11 @@
                     partialFromSeq: data && data.partialFromSeq,
                   })
                   applySurfaceVisibility(document, idx)
+                  // 跨标签页写后回调里 onChanged() 已摘掉 data-mops-seq，且
+                  // applySurfaceVisibility 只改 hidden 属性（不在 MutationObserver
+                  // 的 attributeFilter 里）—— 不主动 scan 就没人重新打标，也没人
+                  // 结算就地编辑器。
+                  scan()
                 })
                 .catch(() => {})
             } catch {

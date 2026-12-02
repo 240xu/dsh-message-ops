@@ -20,6 +20,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mountClient } from './_render.js'
+import { userBlock } from './_dom.js'
 import { readSource } from './_source.js'
 import { captureTimers, quarantineTimers, waitFor } from './_timers.js'
 
@@ -822,6 +823,113 @@ test('⑬ 面板+贴条+注入器同页：广播只新增 2 发（compact 增量
     assert.equal(fresh.filter(c => !/view=compact/.test(c.url) && /since=/.test(c.url)).length, 1, '贴条必须走 full 视图增量（注入器复用它）')
     // 注入器侧正向证据：吃到广播后的 full 视图行表并把遮蔽落到 transcript，且没有再发请求。
     assert.equal(rowEl.getAttribute('hidden'), 'until-found', '注入器必须消费广播后的 full 视图行表（零请求复用）')
+  } finally {
+    tab.dispose()
+    timers.restore()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// ⑭ 刷新后选中行消失：面板必须清掉选中与详情，不能留一个「看不见的选中」
+// ---------------------------------------------------------------------------
+test('⑭ 广播刷新把选中行移出可见列表后，面板清掉选中与详情', async () => {
+  const timers = debounceTimers()
+  const server = makeServer({ sid: SID, rows: [row(1, 'user'), row(2, 'assistant'), row(3, 'user')], cursor: 7 })
+  const tab = oneTab(server)
+  try {
+    tab.h.mount(tab.h.component(PANEL_ID), {})
+    await openPanel(tab.h)
+    const rowNode = tab.h.findAll(n => n.props && n.props.id === 'mops-opt-3')[0]
+    assert.ok(rowNode, '面板必须渲染行 #3')
+    tab.h.click(rowNode)
+    await tab.h.settle()
+    assert.ok(tab.h.text().includes('#3'), '选中后详情区必须显示 #3')
+
+    // 其它标签页回滚 #3：默认列表隐藏已回滚行 → 选中的那一行从可见列表消失
+    server.state.mutate([row(1, 'user'), row(2, 'assistant'), row(3, 'user', { visible: false, shadowed: true })])
+    otherTabSender(tab.hub).postMessage({ v: 1, type: 'changed', source: 'tab-c', sessionId: SID, kind: 'revert' })
+    await timers.capture.flush()
+    await tab.h.settle()
+
+    const selected = tab.h.findAll(n => n.props && String(n.props.className || '').includes('mopsRow on'))
+    assert.equal(selected.length, 0, '行已被移出可见列表，不得继续高亮一个不存在的行')
+    assert.ok(/选择一条消息/.test(tab.h.text()), '详情区必须回到「选择一条消息」空态，而不是留着一条幽灵选中消息')
+  } finally {
+    tab.dispose()
+    timers.restore()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// ⑮ 其它标签页删除整个会话：面板必须关闭，不能留下指向已删除会话的旧行
+// ---------------------------------------------------------------------------
+test('⑮ 广播 session-delete 命中本面板会话时，面板关闭且不再重拉', async () => {
+  const timers = debounceTimers()
+  const server = makeServer({ sid: SID, rows: [row(1, 'user'), row(2, 'assistant')], cursor: 5 })
+  const tab = oneTab(server)
+  try {
+    tab.h.mount(tab.h.component(PANEL_ID), {})
+    await openPanel(tab.h)
+    const before = messageCalls(server.calls.B).length
+
+    otherTabSender(tab.hub).postMessage({ v: 1, type: 'changed', source: 'tab-c', sessionId: SID, kind: 'session-delete' })
+    await timers.capture.flush()
+    await tab.h.settle()
+
+    assert.equal(tab.h.findAll(n => n.props && n.props.className === 'mopsPanel').length, 0, '删除广播后不得留下面板浮层')
+    assert.equal(messageCalls(server.calls.B).length, before, '面板已关闭，不得再为已删除会话重拉 /messages')
+  } finally {
+    tab.dispose()
+    timers.restore()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// ⑯ 广播刷新后必须自己跑 scan：被回滚的就地编辑器要当场关闭并保存文本，
+//    不能藏在 hidden 块里等下一次用户滚动/hover 才结算
+// ---------------------------------------------------------------------------
+test('⑯ 跨标签页回滚后，就地编辑器无需用户再触发 scan 即关闭并落草稿', async () => {
+  const timers = debounceTimers()
+  const server = makeServer({ sid: SID, rows: [row(1, 'user'), row(2, 'assistant'), row(3, 'user')], cursor: 7 })
+  const tab = oneTab(server, 'B', { injectChannel: true })
+  const { block, actions } = userBlock(3)
+  tab.h.document.body.appendChild(block)
+  const orig = tab.h.document.querySelectorAll
+  tab.h.document.querySelectorAll = sel =>
+    String(sel) === '[data-chat-node-key]' ? [block] : orig(sel)
+  const notes = []
+  const staged = []
+  try {
+    tab.h.mount(tab.h.component(DOCK_ID), { sessionId: SID })
+    await tab.h.settle()
+
+    const btn = new (block.constructor)('button')
+    btn.className = 'mopsUserEdit'
+    actions.appendChild(btn)
+    tab.h.api.__test.openInlineEdit(btn, block, { seq: 3, fullText: '第二条的完整原文' }, SID, {
+      send: async () => ({ ok: true, submitted: true }),
+      notify: (text, level) => notes.push([text, level]),
+      running: () => false,
+      stageDraft: (sid, text) => {
+        staged.push([sid, text])
+        return true
+      },
+    })
+    const wrap = block.querySelector('.mopsIeWrap')
+    assert.ok(wrap, '前提：编辑器已打开')
+    const ta = wrap.querySelector('.mopsIeText')
+    ta.value = '改了但还没提交的文本'
+
+    // 其它标签页回滚 seq>=3：目标行被遮蔽；本页只收到广播
+    server.state.mutate([row(1, 'user'), row(2, 'assistant'), row(3, 'user', { visible: false, shadowed: true })])
+    otherTabSender(tab.hub).postMessage({ v: 1, type: 'changed', source: 'tab-c', sessionId: SID, kind: 'revert' })
+    await timers.capture.flush()
+    await tab.h.settle()
+
+    assert.equal(block.querySelector('.mopsIeWrap'), null, '广播刷新后编辑器必须被收掉（不能留在 hidden 块里）')
+    assert.ok(notes.some(n => /回滚|roll|删除|gone|closed|edit/i.test(n[0])), '必须提示用户「目标已被回滚/删除，改动已放回输入框」')
+    const draft = tab.h.g.localStorage.getItem('dsh.conversation.' + SID)
+    assert.ok(draft && draft.includes('改了但还没提交的文本'), '未提交的改动必须落回该会话草稿：' + draft)
   } finally {
     tab.dispose()
     timers.restore()

@@ -1645,8 +1645,18 @@ window.__ModuleLoader__.load({
       const trashSeqRef = useRef(0)
       const openRef = useRef(false)
       const sessionRef = useRef(null)
+      /** 外部广播触发的重拉：这次结果要用来纠正选中/详情（本站写操作不纠正）。 */
+      const reconcileRef = useRef(false)
+      const pickedRef = useRef(null)
+      const roleRef = useRef('all')
+      const includeShadowedRef = useRef(false)
+      /** 外部（其它标签页）删除本面板会话时用的关闭出口（见 xtab 订阅）。 */
+      const closeRef = useRef(null)
       openRef.current = open
       sessionRef.current = target && target.sessionId ? target.sessionId : null
+      pickedRef.current = picked
+      roleRef.current = role
+      includeShadowedRef.current = includeShadowed
 
       useEffect(() => {
         ensurePanelStyle()
@@ -1762,6 +1772,29 @@ window.__ModuleLoader__.load({
             const { data, rows } = await loadPanelMessages(requestSid)
             if (requestId !== loadSeqRef.current) return
             setMessages(rows)
+            // 只有外部广播触发的重拉才纠正选中：本站写操作自己的乐观更新保留
+            // 选中与详情（用户点完回滚仍能看到「已回滚」的目标和影响提示）。
+            if (reconcileRef.current) {
+              reconcileRef.current = false
+              const prev = pickedRef.current
+              if (prev) {
+                const live = rows.find(m => m && m.seq === prev.seq)
+                const shown =
+                  !!live &&
+                  live.role !== 'system' &&
+                  (roleRef.current === 'all' || live.role === roleRef.current) &&
+                  (includeShadowedRef.current || !live.shadowed)
+                if (shown) {
+                  if (live !== prev) setPicked(live)
+                } else {
+                  detailReq.current += 1
+                  setPicked(null)
+                  setDetail('')
+                  setDetailState('idle')
+                  setConfirmAction(null)
+                }
+              }
+            }
             // 0.55.0（漂移修复）：服务端 `partial` 有两种语义 ——
             //   ① `partialReason:'log-too-large'`：只读尾窗（写会被 413 拒绝）→ 必须禁用写；
             //   ② 裸 `partial:true`（>500 帧时 `derived.partial`，列表完整、写照常允许）
@@ -1900,8 +1933,19 @@ window.__ModuleLoader__.load({
           const cur = sessionRef.current
           // 广播带了会话维度且不是本面板的会话 → 与已打开的面板无关，不白刷。
           if (want && cur && bareSessionId(want) !== bareSessionId(cur)) return
+          // 其它标签页删除了本面板正在看的会话：宿主会关掉那个会话视图，但面板是
+          // 独立 overlay，不会跟着关 —— 旧实现留下一个仍列出已删除会话旧行、按钮
+          // 指向已不存在 seq 的浮层（它的 scrim 还会挡住回收站胶囊）。与本站删除
+          // 自己时的收尾同口径：关面板。
+          if (change && change.kind === 'session-delete' && cur) {
+            if (closeRef.current) closeRef.current()
+            return
+          }
           if (tab === 'trash') loadTrash()
-          else if (cur) loadMessages(true).catch(() => {})
+          else if (cur) {
+            reconcileRef.current = true
+            loadMessages(true).catch(() => {})
+          }
         })
       }, [open, tab, loadMessages, loadTrash])
 
@@ -1919,6 +1963,7 @@ window.__ModuleLoader__.load({
         setLoadError(null)
         setTrashError(null)
       }, [busy])
+      closeRef.current = close
 
       const closeConfirm = useCallback(() => {
         if (busy === 'session-delete') return
@@ -6036,6 +6081,10 @@ window.__ModuleLoader__.load({
               if (cached && cached.at >= __surfaceChangeAt) {
                 const idx = adoptSurfaceRows(id, cached)
                 applySurfaceVisibility(document, idx)
+                // 广播刷新只更新行表与藏行；按钮打标、就地编辑区的结算都要等 scan。
+                // 不在这里补一拍，被回滚的目标会留下一个藏在 `hidden` 块里的编辑器：
+                // 用户看不到它，改动也不会落草稿，直到下一次滚动/hover 才结算。
+                scan()
                 return
               }
               loadPanelMessages(id, 'full')
@@ -6050,6 +6099,11 @@ window.__ModuleLoader__.load({
                     partialFromSeq: data && data.partialFromSeq,
                   })
                   applySurfaceVisibility(document, idx)
+                  // 跨标签页写后回调里 onChanged() 已摘掉 data-mops-seq，且
+                  // applySurfaceVisibility 只改 hidden 属性（不在 MutationObserver
+                  // 的 attributeFilter 里）—— 不主动 scan 就没人重新打标，也没人
+                  // 结算就地编辑器。
+                  scan()
                 })
                 .catch(() => {})
             } catch {
