@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.65.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.66.0
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -184,7 +184,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.65.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.66.0
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -2289,6 +2289,15 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 冷读 598ms、缓存命中 41/35ms、**写后首读 39ms**（约冷读 1/15）；写后把日志
 `chmod 000` 仍能 200 返回（证明只 stat 不读盘）；重启后全量重建与增量派生结果
 `JSON.stringify` 严格相等。
+
+## 0.66.0 变更摘要
+
+| 项 | 问题 | 改法 |
+| --- | --- | --- |
+| **回撤「秒响应」（opencode 级）** | 每次回撤都要同步读盘+追加（6k 行 354ms、12k 行 552ms、30MB ≈2.3s），界面在等待期被锁 | 对齐 opencode v1：`POST /stage` 只写一小块元数据（实测 p95 0.05ms），界面立刻隐藏行；真正落盘由「立即提交 / 发消息前（`agent/pre-step`）/ 10s 定时」触发。撤销 = `POST /stage/cancel`（删文件，日志零改动，等于 opencode 的 `/redo`） |
+| **seq 撞号根治** | 插件读盘算 max 后，宿主自己的 live flush（如 `session/end-seed`）可能插进来；磁盘直写与 live 写又互不可见 → duplicate seq → 此后该会话消息级写全 409 | 三道防线：磁盘写前校验（size 未变 + 尾部 max == `startSeq-1`，冲突重读重规划，最多 3 次）；live 写前校验「磁盘不领先于宿主内存」；写后完好性自检 |
+| **数据自救** | 已被写坏的日志无法从 UI 恢复 | `scripts/repair-log.mjs`：`--scan` 扫全库；默认 `--mode=renumber` **零内容丢失**（重排 seq + 改写 6 类交叉引用），`--mode=truncate` 可显式截断；写前自动备份 |
+| **兼容** | 旧服务端没有 stage | `/messages` 返回 `stageSupported`；旧服务端 → 客户端仍走原来的直接写路径 |
 
 ## 0.65.0 变更摘要
 
