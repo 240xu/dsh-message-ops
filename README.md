@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.66.4
+dsh plugin --profile web add @240xu/dsh-message-ops@0.67.0
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -184,7 +184,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.66.4
+dsh plugin --profile web add @240xu/dsh-message-ops@0.67.0
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -256,7 +256,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.64.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.67.0
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2299,6 +2299,17 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `lockWaitTimeoutMs` | 10000 | 同会话写排队上限（0–300000；0=不限） |
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.67.0 变更摘要
+
+| 项 | 问题 | 改法 |
+| --- | --- | --- |
+| **删除会话菜单不是红字（且会注入到错的菜单）** | 自绘 `button` 挂在 `[role=menu]` 卡片**外面**（拿不到宿主的行几何/图标尺寸/hover/focus 样式）；先打开别的菜单再右键会话时，项会被注入到**那个**菜单，会话菜单反而没有 | 改用宿主官方 `contextMenus.register({ target:'session', danger:true, separatorBefore:true, afterContent:true })`：红字、危险 hover、`role=separator`、方向键可达、**选中后宿主先关菜单再执行**全部由宿主负责；只有宿主没有该服务（极老版本）才回落到自绘项 |
+| **确认要「把整个会话标题重新输入一遍」** | 长标题/中文输入法下极易输错，且对读屏不友好（期望标题放在 `aria-hidden` 里） | 改为**一个勾选**：`我知道该会话将被移入回收站，7 天后自动清理`；未勾选时删除键 disabled，勾选后才可提交。服务端仍校验 `confirmTitle`（保留「对话框打开后会话被改名/替换」的陈旧目标保护） |
+| **运行中的会话要走到提交才报错** | 对话框不读 `running`，用户抄完标题才吃 409 | 打开即禁用并说明「会话正在运行：先在宿主里停止它」；live 会话额外说明「文件在宿主下次启动时清理」 |
+| **焦点与层级** | Esc 后焦点掉到 `<body>`；遮罩 `z-index` 越过宿主 Modal/Toast | 对话框焦点回会话行（行已卸载则回侧栏）；层级降到与宿主 Toast 同层（1100） |
+| `/redo` 不取消待提交回滚 | opencode 的 `unrevert()` 是免费取消，我们按 `/redo` 什么都不发生 | `/redo` 先看有没有 stage：有则 `POST /stage/cancel`（日志零改动）并提示「已撤销这次回撤」 |
+| 其余 | `kind:'restore'` 的横幅文案/计数错位、`stageSupported` 只置 true 不清零 | 按 kind 区分文案；每次加载按响应重设能力标记 |
 
 ## 0.66.4 变更摘要
 

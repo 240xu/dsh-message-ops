@@ -109,7 +109,7 @@ test('侧栏菜单：只注入「删除会话」，不再有「消息操作」�
   h.dispose()
 })
 
-test('两级确认：第①级只是确认，不产生任何删除请求', async () => {
+test('确认层：打开即「说明 + 一个勾选」，未勾选不产生任何删除请求', async () => {
   const s = server()
   const h = mountWith(s.fetchImpl)
   openSessionMenu(h)
@@ -123,11 +123,16 @@ test('两级确认：第①级只是确认，不产生任何删除请求', async
   assert.equal(dlg.querySelector('.mopsDeleteBox').getAttribute('aria-modal'), 'true')
   const infoReqs = s.calls.filter(c => c.url.includes('/session/info'))
   assert.equal(infoReqs.length, 1, '必须读一次 session/info 拿确认标题')
-  // 第①级只有「继续/取消」，没有输入框，也没有删除请求。
-  assert.equal(btnOf(h, '继续') !== undefined, true, '第①级必须有「继续」')
-  assert.equal(partOf(h, 'mopsDeleteInput').filter(el => el.style.display !== 'none').length, 0, '第①级不得显示输入框')
-  assert.equal(s.calls.filter(c => c.url.includes('/session/delete')).length, 0, '第①级不得提交删除')
-  // 第①级取消 → 关闭且零请求
+  // 0.67.0：不再要求抄标题 —— 只有一个勾选，且未勾选时删除键 disabled。
+  assert.equal(btnOf(h, '继续'), undefined, '不再有「继续」两级')
+  const ack = partOf(h, 'mopsDeleteInput')[0]
+  assert.ok(ack, '必须有一个勾选框')
+  assert.equal(ack.type, 'checkbox', '确认控件必须是勾选，而不是文本输入')
+  assert.ok(partOf(h, 'mopsDeleteAck').length > 0, '勾选必须有可见说明（label）')
+  const submit0 = btnOf(h, '删除会话')
+  assert.equal(submit0.hasAttribute('disabled'), true, '未勾选时删除键必须 disabled')
+  assert.equal(s.calls.filter(c => c.url.includes('/session/delete')).length, 0, '未勾选不得提交删除')
+  // 取消 → 关闭且零请求
   btnOf(h, '取消').dispatch('click')
   await new Promise(r => setTimeout(r, 10))
   assert.equal(dialogOf(h), null, '取消后对话框必须关闭')
@@ -135,29 +140,23 @@ test('两级确认：第①级只是确认，不产生任何删除请求', async
   h.dispose()
 })
 
-test('两级确认：第②级标题不一致时「删除」不可用，零请求；一致后恰好一次 POST', async () => {
+test('勾选后「删除会话」才能提交，恰好一次 POST 且仍带服务端期望标题', async () => {
   const s = server()
   const h = mountWith(s.fetchImpl)
   openSessionMenu(h)
   await new Promise(r => setTimeout(r, 30))
   h.document.body.querySelectorAll('[data-dsh-message-ops-delete]')[0].dispatch('click')
   await new Promise(r => setTimeout(r, 30))
-  btnOf(h, '继续').dispatch('click')
-  await new Promise(r => setTimeout(r, 10))
-  const input = partOf(h, 'mopsDeleteInput')[0]
-  assert.ok(input, '第②级必须出现输入框')
+  const ack = partOf(h, 'mopsDeleteInput')[0]
+  assert.ok(ack, '必须出现勾选框')
   const submit = btnOf(h, '删除会话')
-  assert.ok(submit, '第②级必须有删除按钮')
-  assert.equal(submit.hasAttribute('disabled'), true, '未输入时删除按钮必须 disabled')
-  // 错一个字符也 disabled，且不发请求
-  input.value = TITLE.slice(0, -1)
-  input.dispatch('input')
-  assert.equal(submit.hasAttribute('disabled'), true, '标题不一致必须 disabled')
-  assert.equal(s.calls.filter(c => c.url.includes('/session/delete')).length, 0)
-  // 一致 → 发一次 POST，body 精确
-  input.value = TITLE
-  input.dispatch('input')
-  assert.equal(submit.hasAttribute('disabled'), false, '标题一致后必须可提交')
+  assert.ok(submit, '必须有删除按钮')
+  assert.equal(submit.hasAttribute('disabled'), true, '未勾选时删除按钮必须 disabled')
+  assert.equal(s.calls.filter(c => c.url.includes('/session/delete')).length, 0, '未勾选零请求')
+  // 勾选 → 可提交
+  ack.checked = true
+  ack.dispatch('change')
+  assert.equal(submit.hasAttribute('disabled'), false, '勾选后必须可提交')
   submit.dispatch('click')
   await new Promise(r => setTimeout(r, 30))
   const posts = s.calls.filter(c => c.url.includes('/session/delete'))
@@ -182,11 +181,9 @@ test('会话运行中（409）→ 显示「先停止会话」文案，且不误�
   await new Promise(r => setTimeout(r, 30))
   h.document.body.querySelectorAll('[data-dsh-message-ops-delete]')[0].dispatch('click')
   await new Promise(r => setTimeout(r, 30))
-  btnOf(h, '继续').dispatch('click')
-  await new Promise(r => setTimeout(r, 10))
-  const input = partOf(h, 'mopsDeleteInput')[0]
-  input.value = TITLE
-  input.dispatch('input')
+  const ack = partOf(h, 'mopsDeleteInput')[0]
+  ack.checked = true
+  ack.dispatch('change')
   btnOf(h, '删除会话').dispatch('click')
   await new Promise(r => setTimeout(r, 30))
   const err = partOf(h, 'mopsDeleteErr')[0]
@@ -229,8 +226,6 @@ test('焦点陷阱：Tab 在对话框内循环，不会跑到背景', async () =
   await new Promise(r => setTimeout(r, 30))
   h.document.body.querySelectorAll('[data-dsh-message-ops-delete]')[0].dispatch('click')
   await new Promise(r => setTimeout(r, 30))
-  btnOf(h, '继续').dispatch('click')
-  await new Promise(r => setTimeout(r, 10))
   const input = partOf(h, 'mopsDeleteInput')[0]
   const cancel = btnOf(h, '取消')
   h.document.activeElement = cancel

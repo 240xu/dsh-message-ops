@@ -116,6 +116,42 @@
           TrashSidebarShortcut,
         ),
       )
+      // 0.67.0（删除菜单）：优先用宿主的官方 seam —— `contextMenus.register` 的
+      // `danger:true` 会得到宿主自己的红字 + 危险 hover + `role=separator` + 键盘可达，
+      // 且「选中后宿主先关菜单再执行」；这些都是自绘 DOM 项拿不到的。
+      // 只有宿主没有该服务时（极老版本）才回落到自绘项（兜底路径已修正归属判定）。
+      try {
+        ctx.inject(['contextMenus'], sub => {
+          const menus = sub.contextMenus || sub
+          if (!menus || typeof menus.register !== 'function') return
+          ctx.slots.inject('contextMenu.icon', function* () {
+            yield ctx.slots.register({ name: 'contextMenu.icon', key: 'message-ops.trash' }, TrashIcon)
+          })
+          ctx.effect(
+            () =>
+              menus.register({
+                id: 'message-ops.delete-session',
+                target: 'session',
+                order: 700,
+                resolve: ({ sessionId, displayTitle }) => [
+                  {
+                    id: 'delete-session',
+                    label: __t('menu.deleteSession'),
+                    icon: { key: 'message-ops.trash' },
+                    danger: true,
+                    separatorBefore: true,
+                    afterContent: true,
+                    run: () => openSessionDeleteDialog({ sessionId, title: displayTitle }),
+                  },
+                ],
+              }),
+            'dsh-message-ops: session delete menu action',
+          )
+          setOfficialSessionMenu()
+        })
+      } catch {
+        /* 老宿主没有 contextMenus：继续用自绘兜底 */
+      }
       installSidebarOps()
       installUserRevertInjector()
     }

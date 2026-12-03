@@ -953,9 +953,11 @@ window.__ModuleLoader__.load({
       // 0.64.0：宿主仍加载着会话时的强制删除（危险动作，二次确认）+ 设置页分区。
       'panel.forcePurge': '仍然立即删除',
       'panel.forcePurgeConfirm': '再次点击确认强制删除',
+      'undo.done.rewind': '已撤销这次回撤（日志未改动）',
       'undo.staged': '已回撤 · 尚未写入日志（可随时撤销）',
       'panel.stageGone': '该待提交动作已不存在（可能已在别处提交或撤销）',
       'panel.stageDropped': '该动作已失效：目标已被其它操作遮蔽，未写入日志',
+      'panel.stagePendingRestore': '恢复尚未写入日志（可随时撤销）',
       'panel.stagePendingBare': '回撤中 · 尚未写入日志（可随时撤销）',
       'panel.stagePending': '已回撤 {n} 条 · 尚未写入日志（可随时撤销）',
       'panel.stageCommit': '立即提交',
@@ -984,9 +986,10 @@ window.__ModuleLoader__.load({
       // 0.62.0：侧栏菜单项由「消息操作」换成「删除会话」（两级确认，见 86-session-delete）。
       'menu.deleteSession': '删除会话',
       'delete.confirmBody': '「{title}」将移入回收站，7 天内可恢复；回收站里可随时恢复或永久删除。',
-      'delete.confirmContinue': '继续',
       'delete.confirmCancel': '取消',
-      'delete.typeHint': '请输入会话标题以确认删除：',
+      'delete.ack': '我知道该会话将被移入回收站，7 天后自动清理',
+      'delete.runningBlocked': '会话正在运行：先在宿主里停止它，再删除。',
+      'delete.liveNote': '会话仍在宿主内存中：删除后文件将在宿主下次启动时清理。',
       'delete.submit': '删除会话',
       'delete.running': '会话正在运行，先在宿主里停止它再删除。',
       'delete.notFound': '会话不存在或已被删除。',
@@ -1148,9 +1151,11 @@ window.__ModuleLoader__.load({
       'panel.purged': 'Trash entry permanently deleted',
       'panel.forcePurge': 'Delete now anyway',
       'panel.forcePurgeConfirm': 'Click again to force deletion',
+      'undo.done.rewind': 'Rollback cancelled (the log was not changed)',
       'undo.staged': 'Rolled back · not written yet (you can undo)',
       'panel.stageGone': 'That pending action no longer exists (committed or undone elsewhere)',
       'panel.stageDropped': 'Action expired: the target was already hidden by another operation; nothing was written',
+      'panel.stagePendingRestore': 'Restore not written yet (you can undo)',
       'panel.stagePendingBare': 'Rolling back · not written yet (you can undo)',
       'panel.stagePending': 'Rolled back {n} message(s) · not written yet (you can still undo)',
       'panel.stageCommit': 'Commit now',
@@ -1178,9 +1183,10 @@ window.__ModuleLoader__.load({
       'panel.busy': 'Working…',
       'menu.deleteSession': 'Delete session',
       'delete.confirmBody': '"{title}" will be moved to the trash and can be recovered for 7 days. You can restore or permanently delete it from the trash.',
-      'delete.confirmContinue': 'Continue',
       'delete.confirmCancel': 'Cancel',
-      'delete.typeHint': 'Type the session title to confirm deletion:',
+      'delete.ack': 'I understand this session moves to the trash and is auto-cleaned after 7 days',
+      'delete.runningBlocked': 'The session is running: stop it in the host, then delete.',
+      'delete.liveNote': 'The host still holds this session in memory: its files are cleaned up after the host next starts.',
       'delete.submit': 'Delete session',
       'delete.running': 'The session is running — stop it in the host first.',
       'delete.notFound': 'Session not found or already deleted.',
@@ -1878,7 +1884,9 @@ window.__ModuleLoader__.load({
             const rows = applyStageToRows(rawRows, data && data.stage)
             setMessages(rows)
             // 0.66.0：服务端是否支持 stage（决定走「即时 stage」还是「直接写」）。
-            if (data && data.stageSupported === true) setStageSupported(true)
+            // 0.66.5（F18）：每次加载都**按响应重设**（不只在 true 时置位）——
+            // 切到另一个服务端/另一个宿主时能力标记必须跟着变，否则会一直走 stage 路径。
+            setStageSupported(!!(data && data.stageSupported === true))
             // 每次打开/刷新都向服务端确认一次 stage 状态（`/messages` 里那份可能是
             // 增量响应里省略的，不能只靠它）。
             // 0.66.4（F7）：这次探测的**发起时刻**。若期间用户在本地新建了 stage
@@ -2852,6 +2860,9 @@ window.__ModuleLoader__.load({
       // 增量响应里的计数也只是「本次返回的行」，不可用）。
       const stagedCount = useMemo(() => {
         if (!staged) return 0
+        // 0.66.5（F14）：restore 是「追加内容」，不改任何既有行的可见性 —— 不能
+        // 沿用 revert/delete 的命中规则，否则横幅会说「已回撤 N 条」而界面一条没动。
+        if (staged.kind === 'restore') return 0
         let n = 0
         for (const m of messages) {
           if (!m || m.role === 'system' || !Number.isSafeInteger(m.seq)) continue
@@ -3062,9 +3073,11 @@ window.__ModuleLoader__.load({
                   React.createElement(
                     'span',
                     null,
-                    stagedCount > 0
-                      ? t('panel.stagePending', { n: String(stagedCount) })
-                      : t('panel.stagePendingBare'),
+                    staged.kind === 'restore'
+                      ? t('panel.stagePendingRestore')
+                      : stagedCount > 0
+                        ? t('panel.stagePending', { n: String(stagedCount) })
+                        : t('panel.stagePendingBare'),
                   ),
                   React.createElement(
                     'button',
@@ -6798,7 +6811,30 @@ window.__ModuleLoader__.load({
     // 0.62.0：侧栏菜单项由「消息操作」换成「删除会话」（用户指令）。
     // 面板入口仍在会话头部按钮 + 回收站胶囊，不因替换而丢失。
     // 删除本身走两级确认（86-session-delete 的对话框），这里只负责注入菜单项。
+    /** 官方 contextMenus seam 是否已接管会话删除菜单（由 90-apply 置位）。 */
+    var __officialSessionMenu = false
+    function setOfficialSessionMenu() {
+      __officialSessionMenu = true
+      // 已注入的自绘项要撤掉，避免与官方项并存两份。
+      try {
+        var injected = document.querySelectorAll('[data-dsh-message-ops-delete]')
+        for (var i = 0; i < injected.length; i++) {
+          var node = injected[i]
+          if (node && node.parentNode) node.parentNode.removeChild(node)
+        }
+      } catch {
+        /* 宿主菜单可能已关闭 */
+      }
+    }
+    function __officialSessionMenuInstalled() {
+      return __officialSessionMenu === true
+    }
+
     function ensureSidebarDeleteItem() {
+      // 0.67.0：宿主有自己的 contextMenus 服务时，菜单项走官方 seam（红字/危险 hover/
+      // 分隔符/键盘/点后关菜单/焦点全部由宿主负责）。此时**不再**注入自绘节点 ——
+      // 自绘节点挂不到宿主的 viewport 容器里，且会与官方项并存两份。
+      if (typeof __officialSessionMenuInstalled === 'function' && __officialSessionMenuInstalled()) return
       var menu = document.querySelector('[role=menu]')
       if (!menu) return
       if (menu.querySelector('[data-dsh-message-ops-delete]')) return
@@ -7165,9 +7201,18 @@ window.__ModuleLoader__.load({
       const sid = bareSessionId(rawSid)
       if (!sid) return false
       __redoBusy = true
+      // 0.66.5（G1 / F19，对齐 opencode 的 `unrevert()`）：/redo 的首要语义是
+      // **取消尚未提交的回滚**。stage 还在（尚未写日志）时，取消是免费的；
+      // 旧实现只找「已提交的 marker」，于是「点回撤 → 点 /redo」什么都不发生。
       fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sid))
         .then(d => {
           if (!d || !d.ok) throw new Error((d && d.error) || 'messages unavailable')
+          if (d.stage) {
+            return postStageCancel(sid).then(r => {
+              if (!r.ok) throw opsError(r.status, r.data)
+              afterWrite(rawSid, __t('undo.done.rewind'))
+            })
+          }
           const markers = activeMarkers(d.messages || [])
           if (!markers.length) {
             notifyDone(__t('undo.none.redo') || '没有可恢复的回滚', 'error')
@@ -7286,19 +7331,21 @@ window.__ModuleLoader__.load({
       var tag = document.createElement('style')
       tag.id = DELETE_DIALOG_ID + '-style'
       tag.textContent = [
-        '.mopsDeleteScrim{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:rgba(15,17,21,.32)}',
+        '.mopsDeleteScrim{position:fixed;inset:0;z-index:1100;display:flex;align-items:center;justify-content:center;background:rgba(15,17,21,.32)}',
         '.mopsDeleteBox{width:min(420px,calc(100vw - 32px));box-sizing:border-box;padding:18px;border-radius:12px;background:var(--dsw-alias-bg-raised,var(--dsw-alias-bg-base,#fff));color:var(--dsw-alias-label-primary,#0f1115);box-shadow:0 12px 32px rgba(0,0,0,.24);border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.28))}',
         '.mopsDeleteBox h3{margin:0 0 8px;font-size:15px;line-height:22px;font-weight:600}',
         '.mopsDeleteBody{margin:0 0 12px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary,#61666b);white-space:pre-wrap}',
         '.mopsDeleteExpected{display:block;margin:0 0 10px;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-base,#f6f7f9);border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.24));font-size:13px;line-height:18px;word-break:break-word;user-select:text}',
         '.mopsDeleteHint{display:block;margin:0 0 6px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b)}',
-        '.mopsDeleteInput{width:100%;box-sizing:border-box;padding:7px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.4));background:var(--dsw-alias-bg-base,#fff);color:inherit;font:inherit;font-size:13px}',
-        '.mopsDeleteInput:focus-visible{outline:2px solid var(--dsw-alias-border-l2,#b8b8b8);outline-offset:1px}',
+        '.mopsDeleteAck{display:flex;align-items:flex-start;gap:8px;margin:0 0 4px;font-size:13px;line-height:20px;cursor:pointer}',
+        '.mopsDeleteAck input{margin:2px 0 0;flex:none;width:16px;height:16px;accent-color:var(--dsw-alias-state-error-primary,#ec1313)}',
+        '.mopsDeleteAck:focus-within{outline:2px solid var(--dsw-alias-border-l2,#b8b8b8);outline-offset:2px;border-radius:6px}',
         '.mopsDeleteErr{margin:8px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary,#ec1313)}',
         '.mopsDeleteActions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}',
         '.mopsDeleteBtn{padding:6px 14px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.4));background:transparent;color:inherit;font:inherit;font-size:13px;line-height:20px;cursor:pointer}',
         '.mopsDeleteBtn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14))}',
         '.mopsDeleteBtn[data-primary="1"]{border-color:var(--dsw-alias-state-error-primary,#ec1313);color:var(--dsw-alias-state-error-primary,#ec1313)}',
+        '.mopsDeleteBtn[data-primary="1"]:not([disabled]):hover{background:var(--dsw-alias-interactive-bg-hover-danger,rgba(236,19,19,.08))}',
         '.mopsDeleteBtn[disabled]{opacity:.5;cursor:default}',
       ].join('')
       document.head.appendChild(tag)
@@ -7360,12 +7407,19 @@ window.__ModuleLoader__.load({
       var hint = document.createElement('span')
       hint.className = 'mopsDeleteHint'
 
+      // 0.67.0（用户要求）：确认不再要求「把整个会话标题重新输入一遍」，改成
+      // **一个勾选**。危险动作的安全带仍在：勾选前删除键 disabled，且服务端继续
+      // 校验 `confirmTitle`（保留「对话框打开后会话被改名/替换」的陈旧目标保护）。
+      var ackWrap = document.createElement('label')
+      ackWrap.className = 'mopsDeleteAck'
       var input = document.createElement('input')
-      input.type = 'text'
+      input.type = 'checkbox'
       input.className = 'mopsDeleteInput'
-      input.setAttribute('aria-label', __t('delete.typeHint'))
-      input.autocomplete = 'off'
-      input.spellcheck = false
+      input.id = DELETE_DIALOG_ID + '-ack'
+      var ackText = document.createElement('span')
+      ackText.textContent = __t('delete.ack')
+      ackWrap.appendChild(input)
+      ackWrap.appendChild(ackText)
 
       var errEl = document.createElement('p')
       errEl.className = 'mopsDeleteErr'
@@ -7389,7 +7443,7 @@ window.__ModuleLoader__.load({
       box.appendChild(body)
       box.appendChild(expectedEl)
       box.appendChild(hint)
-      box.appendChild(input)
+      box.appendChild(ackWrap)
       box.appendChild(errEl)
       box.appendChild(actions)
       scrim.appendChild(box)
@@ -7410,40 +7464,30 @@ window.__ModuleLoader__.load({
           body.textContent = __t('panel.loading')
           expectedEl.style.display = 'none'
           hint.style.display = 'none'
-          input.style.display = 'none'
+          ackWrap.style.display = 'none'
           okBtn.style.display = 'none'
           cancelBtn.textContent = __t('delete.confirmCancel')
           return
         }
-        if (step === 'confirm') {
-          body.textContent = __t('delete.confirmBody', { title: expected })
-          expectedEl.style.display = 'none'
-          hint.style.display = 'none'
-          input.style.display = 'none'
-          okBtn.style.display = ''
-          okBtn.textContent = __t('delete.confirmContinue')
-          okBtn.removeAttribute('disabled')
-          cancelBtn.textContent = __t('delete.confirmCancel')
-          return
-        }
-        // typing / busy
-        body.textContent = ''
-        expectedEl.style.display = ''
-        expectedEl.textContent = expected
-        hint.style.display = ''
-        hint.textContent = __t('delete.typeHint')
-        input.style.display = ''
+        // confirm / busy：文案说明后果 + 一个勾选；勾选才允许提交。
+        body.textContent = __t('delete.confirmBody', { title: expected })
+        expectedEl.style.display = 'none'
+        hint.style.display = 'none'
+        ackWrap.style.display = ''
+        var running = !!(info && info.running === true)
+        var live = !!(info && info.live === true)
+        // 运行中 / live 的补充说明（live = 文件要等宿主重启后才清理）
+        hint.style.display = running || live ? '' : 'none'
+        hint.textContent = running ? __t('delete.runningBlocked') : live ? __t('delete.liveNote') : ''
         okBtn.style.display = ''
-        okBtn.textContent = __t('delete.submit')
+        okBtn.textContent = step === 'busy' ? __t('panel.busy') : __t('delete.submit')
         cancelBtn.textContent = __t('delete.confirmCancel')
-        var typed = String(input.value || '').trim()
-        var matched = typed !== '' && typed === expected
-        if (matched) okBtn.removeAttribute('disabled')
+        var acked = input.checked === true
+        if (acked && !running && step !== 'busy') okBtn.removeAttribute('disabled')
         else okBtn.setAttribute('disabled', 'disabled')
-        if (step === 'busy') {
+        if (step === 'busy' || running) {
           input.setAttribute('disabled', 'disabled')
-          okBtn.setAttribute('disabled', 'disabled')
-          cancelBtn.setAttribute('disabled', 'disabled')
+          cancelBtn.setAttribute('disabled', step === 'busy' ? 'disabled' : false)
         } else {
           input.removeAttribute('disabled')
           cancelBtn.removeAttribute('disabled')
@@ -7452,14 +7496,17 @@ window.__ModuleLoader__.load({
 
       async function submit() {
         if (step === 'busy') return
-        if (String(input.value || '').trim() !== expected) return
+        if (!expected) return
+        if (input.checked !== true) return
+        if (info && info.running === true) return
         step = 'busy'
         render()
         try {
           // 写请求统一出口（与面板同一个 postWithLockRetry：503 退避重试 + 超时封装）。
           var r = await postWithLockRetry('/api/message-ops/session/delete', {
             sessionId: sid,
-            confirmTitle: String(input.value || '').trim(),
+            // 勾选只是 UI 环节；服务端仍要求期望标题（陈旧目标保护）。
+            confirmTitle: expected,
           })
           if (!r.ok) {
             // 409 有两种：运行中 / 同 id 多目录（ambiguous）。先判后者，否则会被
@@ -7473,7 +7520,7 @@ window.__ModuleLoader__.load({
                   : r.status === 404
                     ? __t('delete.notFound')
                     : timeoutText(opsError(r.status, r.data), __t('errorPrefix'))
-            step = 'typing'
+            step = 'confirm'
             render()
             setError(errText409Final)
             return
@@ -7485,7 +7532,7 @@ window.__ModuleLoader__.load({
           closeSessionDeleteDialog()
         } catch (reason) {
           var netErr = timeoutText(reason, __t('errorPrefix'))
-          step = 'typing'
+          step = 'confirm'
           render()
           setError(netErr)
         }
@@ -7539,26 +7586,10 @@ window.__ModuleLoader__.load({
         if (step !== 'busy') closeSessionDeleteDialog()
       })
       okBtn.addEventListener('click', function () {
-        if (step === 'confirm') {
-          step = 'typing'
-          render()
-          try {
-            input.focus()
-          } catch {
-            /* 焦点失败不影响输入 */
-          }
-          return
-        }
         submit()
       })
-      input.addEventListener('input', function () {
-        if (step === 'typing') render()
-      })
-      input.addEventListener('keydown', function (event) {
-        if (event.key === 'Enter' && String(input.value || '').trim() === expected) {
-          event.preventDefault()
-          submit()
-        }
+      input.addEventListener('change', function () {
+        if (step === 'confirm') render()
       })
       scrim.addEventListener('mousedown', function (event) {
         if (event.target === scrim && step !== 'busy') closeSessionDeleteDialog()
@@ -7589,7 +7620,7 @@ window.__ModuleLoader__.load({
           step = 'confirm'
           render()
           try {
-            okBtn.focus()
+            input.focus()
           } catch {
             /* 焦点失败不影响后续 */
           }
@@ -8260,6 +8291,42 @@ window.__ModuleLoader__.load({
           TrashSidebarShortcut,
         ),
       )
+      // 0.67.0（删除菜单）：优先用宿主的官方 seam —— `contextMenus.register` 的
+      // `danger:true` 会得到宿主自己的红字 + 危险 hover + `role=separator` + 键盘可达，
+      // 且「选中后宿主先关菜单再执行」；这些都是自绘 DOM 项拿不到的。
+      // 只有宿主没有该服务时（极老版本）才回落到自绘项（兜底路径已修正归属判定）。
+      try {
+        ctx.inject(['contextMenus'], sub => {
+          const menus = sub.contextMenus || sub
+          if (!menus || typeof menus.register !== 'function') return
+          ctx.slots.inject('contextMenu.icon', function* () {
+            yield ctx.slots.register({ name: 'contextMenu.icon', key: 'message-ops.trash' }, TrashIcon)
+          })
+          ctx.effect(
+            () =>
+              menus.register({
+                id: 'message-ops.delete-session',
+                target: 'session',
+                order: 700,
+                resolve: ({ sessionId, displayTitle }) => [
+                  {
+                    id: 'delete-session',
+                    label: __t('menu.deleteSession'),
+                    icon: { key: 'message-ops.trash' },
+                    danger: true,
+                    separatorBefore: true,
+                    afterContent: true,
+                    run: () => openSessionDeleteDialog({ sessionId, title: displayTitle }),
+                  },
+                ],
+              }),
+            'dsh-message-ops: session delete menu action',
+          )
+          setOfficialSessionMenu()
+        })
+      } catch {
+        /* 老宿主没有 contextMenus：继续用自绘兜底 */
+      }
       installSidebarOps()
       installUserRevertInjector()
     }

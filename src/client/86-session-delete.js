@@ -17,19 +17,21 @@
       var tag = document.createElement('style')
       tag.id = DELETE_DIALOG_ID + '-style'
       tag.textContent = [
-        '.mopsDeleteScrim{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:rgba(15,17,21,.32)}',
+        '.mopsDeleteScrim{position:fixed;inset:0;z-index:1100;display:flex;align-items:center;justify-content:center;background:rgba(15,17,21,.32)}',
         '.mopsDeleteBox{width:min(420px,calc(100vw - 32px));box-sizing:border-box;padding:18px;border-radius:12px;background:var(--dsw-alias-bg-raised,var(--dsw-alias-bg-base,#fff));color:var(--dsw-alias-label-primary,#0f1115);box-shadow:0 12px 32px rgba(0,0,0,.24);border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.28))}',
         '.mopsDeleteBox h3{margin:0 0 8px;font-size:15px;line-height:22px;font-weight:600}',
         '.mopsDeleteBody{margin:0 0 12px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary,#61666b);white-space:pre-wrap}',
         '.mopsDeleteExpected{display:block;margin:0 0 10px;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-base,#f6f7f9);border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.24));font-size:13px;line-height:18px;word-break:break-word;user-select:text}',
         '.mopsDeleteHint{display:block;margin:0 0 6px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b)}',
-        '.mopsDeleteInput{width:100%;box-sizing:border-box;padding:7px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.4));background:var(--dsw-alias-bg-base,#fff);color:inherit;font:inherit;font-size:13px}',
-        '.mopsDeleteInput:focus-visible{outline:2px solid var(--dsw-alias-border-l2,#b8b8b8);outline-offset:1px}',
+        '.mopsDeleteAck{display:flex;align-items:flex-start;gap:8px;margin:0 0 4px;font-size:13px;line-height:20px;cursor:pointer}',
+        '.mopsDeleteAck input{margin:2px 0 0;flex:none;width:16px;height:16px;accent-color:var(--dsw-alias-state-error-primary,#ec1313)}',
+        '.mopsDeleteAck:focus-within{outline:2px solid var(--dsw-alias-border-l2,#b8b8b8);outline-offset:2px;border-radius:6px}',
         '.mopsDeleteErr{margin:8px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary,#ec1313)}',
         '.mopsDeleteActions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}',
         '.mopsDeleteBtn{padding:6px 14px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.4));background:transparent;color:inherit;font:inherit;font-size:13px;line-height:20px;cursor:pointer}',
         '.mopsDeleteBtn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14))}',
         '.mopsDeleteBtn[data-primary="1"]{border-color:var(--dsw-alias-state-error-primary,#ec1313);color:var(--dsw-alias-state-error-primary,#ec1313)}',
+        '.mopsDeleteBtn[data-primary="1"]:not([disabled]):hover{background:var(--dsw-alias-interactive-bg-hover-danger,rgba(236,19,19,.08))}',
         '.mopsDeleteBtn[disabled]{opacity:.5;cursor:default}',
       ].join('')
       document.head.appendChild(tag)
@@ -91,12 +93,19 @@
       var hint = document.createElement('span')
       hint.className = 'mopsDeleteHint'
 
+      // 0.67.0（用户要求）：确认不再要求「把整个会话标题重新输入一遍」，改成
+      // **一个勾选**。危险动作的安全带仍在：勾选前删除键 disabled，且服务端继续
+      // 校验 `confirmTitle`（保留「对话框打开后会话被改名/替换」的陈旧目标保护）。
+      var ackWrap = document.createElement('label')
+      ackWrap.className = 'mopsDeleteAck'
       var input = document.createElement('input')
-      input.type = 'text'
+      input.type = 'checkbox'
       input.className = 'mopsDeleteInput'
-      input.setAttribute('aria-label', __t('delete.typeHint'))
-      input.autocomplete = 'off'
-      input.spellcheck = false
+      input.id = DELETE_DIALOG_ID + '-ack'
+      var ackText = document.createElement('span')
+      ackText.textContent = __t('delete.ack')
+      ackWrap.appendChild(input)
+      ackWrap.appendChild(ackText)
 
       var errEl = document.createElement('p')
       errEl.className = 'mopsDeleteErr'
@@ -120,7 +129,7 @@
       box.appendChild(body)
       box.appendChild(expectedEl)
       box.appendChild(hint)
-      box.appendChild(input)
+      box.appendChild(ackWrap)
       box.appendChild(errEl)
       box.appendChild(actions)
       scrim.appendChild(box)
@@ -141,40 +150,30 @@
           body.textContent = __t('panel.loading')
           expectedEl.style.display = 'none'
           hint.style.display = 'none'
-          input.style.display = 'none'
+          ackWrap.style.display = 'none'
           okBtn.style.display = 'none'
           cancelBtn.textContent = __t('delete.confirmCancel')
           return
         }
-        if (step === 'confirm') {
-          body.textContent = __t('delete.confirmBody', { title: expected })
-          expectedEl.style.display = 'none'
-          hint.style.display = 'none'
-          input.style.display = 'none'
-          okBtn.style.display = ''
-          okBtn.textContent = __t('delete.confirmContinue')
-          okBtn.removeAttribute('disabled')
-          cancelBtn.textContent = __t('delete.confirmCancel')
-          return
-        }
-        // typing / busy
-        body.textContent = ''
-        expectedEl.style.display = ''
-        expectedEl.textContent = expected
-        hint.style.display = ''
-        hint.textContent = __t('delete.typeHint')
-        input.style.display = ''
+        // confirm / busy：文案说明后果 + 一个勾选；勾选才允许提交。
+        body.textContent = __t('delete.confirmBody', { title: expected })
+        expectedEl.style.display = 'none'
+        hint.style.display = 'none'
+        ackWrap.style.display = ''
+        var running = !!(info && info.running === true)
+        var live = !!(info && info.live === true)
+        // 运行中 / live 的补充说明（live = 文件要等宿主重启后才清理）
+        hint.style.display = running || live ? '' : 'none'
+        hint.textContent = running ? __t('delete.runningBlocked') : live ? __t('delete.liveNote') : ''
         okBtn.style.display = ''
-        okBtn.textContent = __t('delete.submit')
+        okBtn.textContent = step === 'busy' ? __t('panel.busy') : __t('delete.submit')
         cancelBtn.textContent = __t('delete.confirmCancel')
-        var typed = String(input.value || '').trim()
-        var matched = typed !== '' && typed === expected
-        if (matched) okBtn.removeAttribute('disabled')
+        var acked = input.checked === true
+        if (acked && !running && step !== 'busy') okBtn.removeAttribute('disabled')
         else okBtn.setAttribute('disabled', 'disabled')
-        if (step === 'busy') {
+        if (step === 'busy' || running) {
           input.setAttribute('disabled', 'disabled')
-          okBtn.setAttribute('disabled', 'disabled')
-          cancelBtn.setAttribute('disabled', 'disabled')
+          cancelBtn.setAttribute('disabled', step === 'busy' ? 'disabled' : false)
         } else {
           input.removeAttribute('disabled')
           cancelBtn.removeAttribute('disabled')
@@ -183,14 +182,17 @@
 
       async function submit() {
         if (step === 'busy') return
-        if (String(input.value || '').trim() !== expected) return
+        if (!expected) return
+        if (input.checked !== true) return
+        if (info && info.running === true) return
         step = 'busy'
         render()
         try {
           // 写请求统一出口（与面板同一个 postWithLockRetry：503 退避重试 + 超时封装）。
           var r = await postWithLockRetry('/api/message-ops/session/delete', {
             sessionId: sid,
-            confirmTitle: String(input.value || '').trim(),
+            // 勾选只是 UI 环节；服务端仍要求期望标题（陈旧目标保护）。
+            confirmTitle: expected,
           })
           if (!r.ok) {
             // 409 有两种：运行中 / 同 id 多目录（ambiguous）。先判后者，否则会被
@@ -204,7 +206,7 @@
                   : r.status === 404
                     ? __t('delete.notFound')
                     : timeoutText(opsError(r.status, r.data), __t('errorPrefix'))
-            step = 'typing'
+            step = 'confirm'
             render()
             setError(errText409Final)
             return
@@ -216,7 +218,7 @@
           closeSessionDeleteDialog()
         } catch (reason) {
           var netErr = timeoutText(reason, __t('errorPrefix'))
-          step = 'typing'
+          step = 'confirm'
           render()
           setError(netErr)
         }
@@ -270,26 +272,10 @@
         if (step !== 'busy') closeSessionDeleteDialog()
       })
       okBtn.addEventListener('click', function () {
-        if (step === 'confirm') {
-          step = 'typing'
-          render()
-          try {
-            input.focus()
-          } catch {
-            /* 焦点失败不影响输入 */
-          }
-          return
-        }
         submit()
       })
-      input.addEventListener('input', function () {
-        if (step === 'typing') render()
-      })
-      input.addEventListener('keydown', function (event) {
-        if (event.key === 'Enter' && String(input.value || '').trim() === expected) {
-          event.preventDefault()
-          submit()
-        }
+      input.addEventListener('change', function () {
+        if (step === 'confirm') render()
       })
       scrim.addEventListener('mousedown', function (event) {
         if (event.target === scrim && step !== 'busy') closeSessionDeleteDialog()
@@ -320,7 +306,7 @@
           step = 'confirm'
           render()
           try {
-            okBtn.focus()
+            input.focus()
           } catch {
             /* 焦点失败不影响后续 */
           }

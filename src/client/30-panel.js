@@ -314,7 +314,9 @@
             const rows = applyStageToRows(rawRows, data && data.stage)
             setMessages(rows)
             // 0.66.0：服务端是否支持 stage（决定走「即时 stage」还是「直接写」）。
-            if (data && data.stageSupported === true) setStageSupported(true)
+            // 0.66.5（F18）：每次加载都**按响应重设**（不只在 true 时置位）——
+            // 切到另一个服务端/另一个宿主时能力标记必须跟着变，否则会一直走 stage 路径。
+            setStageSupported(!!(data && data.stageSupported === true))
             // 每次打开/刷新都向服务端确认一次 stage 状态（`/messages` 里那份可能是
             // 增量响应里省略的，不能只靠它）。
             // 0.66.4（F7）：这次探测的**发起时刻**。若期间用户在本地新建了 stage
@@ -1288,6 +1290,9 @@
       // 增量响应里的计数也只是「本次返回的行」，不可用）。
       const stagedCount = useMemo(() => {
         if (!staged) return 0
+        // 0.66.5（F14）：restore 是「追加内容」，不改任何既有行的可见性 —— 不能
+        // 沿用 revert/delete 的命中规则，否则横幅会说「已回撤 N 条」而界面一条没动。
+        if (staged.kind === 'restore') return 0
         let n = 0
         for (const m of messages) {
           if (!m || m.role === 'system' || !Number.isSafeInteger(m.seq)) continue
@@ -1498,9 +1503,11 @@
                   React.createElement(
                     'span',
                     null,
-                    stagedCount > 0
-                      ? t('panel.stagePending', { n: String(stagedCount) })
-                      : t('panel.stagePendingBare'),
+                    staged.kind === 'restore'
+                      ? t('panel.stagePendingRestore')
+                      : stagedCount > 0
+                        ? t('panel.stagePending', { n: String(stagedCount) })
+                        : t('panel.stagePendingBare'),
                   ),
                   React.createElement(
                     'button',

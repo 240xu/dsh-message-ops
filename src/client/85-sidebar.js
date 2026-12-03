@@ -309,9 +309,18 @@
       const sid = bareSessionId(rawSid)
       if (!sid) return false
       __redoBusy = true
+      // 0.66.5（G1 / F19，对齐 opencode 的 `unrevert()`）：/redo 的首要语义是
+      // **取消尚未提交的回滚**。stage 还在（尚未写日志）时，取消是免费的；
+      // 旧实现只找「已提交的 marker」，于是「点回撤 → 点 /redo」什么都不发生。
       fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sid))
         .then(d => {
           if (!d || !d.ok) throw new Error((d && d.error) || 'messages unavailable')
+          if (d.stage) {
+            return postStageCancel(sid).then(r => {
+              if (!r.ok) throw opsError(r.status, r.data)
+              afterWrite(rawSid, __t('undo.done.rewind'))
+            })
+          }
           const markers = activeMarkers(d.messages || [])
           if (!markers.length) {
             notifyDone(__t('undo.none.redo') || '没有可恢复的回滚', 'error')
