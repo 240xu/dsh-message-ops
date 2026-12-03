@@ -175,3 +175,99 @@ test('真实服务端载荷：行上已带 staged（但 shadowed:false）也必�
     timers.restore()
   }
 })
+
+test('F7：迟到的 /stage/state（stage:null）不得擦掉本地刚建立的横幅', async () => {
+  const timers = quarantineTimers()
+  const state = { postCalls: [] }
+  let releaseProbe
+  const probeGate = new Promise(r => { releaseProbe = r })
+  const fetch = async (url, init) => {
+    const s = String(url)
+    const method = (init && init.method) || 'GET'
+    if (s.startsWith('/api/message-ops/messages')) {
+      return res(200, {
+        ok: true,
+        stageSupported: true,
+        stage: null,
+        session: { id: BARE, title: '面板会话', confirmTitle: '面板会话' },
+        running: false,
+        total: 4,
+        visibleCount: 4,
+        shadowedCount: 0,
+        messages: [row(2, 'user'), row(3, 'assistant'), row(4, 'user'), row(5, 'assistant')],
+      })
+    }
+    if (s.startsWith('/api/message-ops/stage/state')) {
+      await probeGate // 故意迟到：等用户已经点了回撤再返回「没有 stage」
+      return res(200, { ok: true, stage: null })
+    }
+    if (s === '/api/message-ops/stage' && method === 'POST') {
+      state.postCalls.push(JSON.parse(init.body))
+      return res(200, { ok: true, stage: { kind: 'revert', seq: 4 } })
+    }
+    return res(200, { ok: true })
+  }
+  const h = mountClient(src, { fetch })
+  try {
+    await openPanel(h)
+    // 探测还挂着 → 用户登记回撤 → 横幅出现
+    h.click(h.findAll(n => n.props && n.props.id === 'mops-opt-4')[0])
+    await h.settle()
+    h.click(h.findAll(n => n.type === 'button' && /回滚到此条/.test(h.textOf(n)))[0])
+    await h.settle()
+    h.click(h.findAll(n => n.type === 'button' && /确认回滚/.test(h.textOf(n)))[0])
+    await h.settle()
+    assert.match(h.text(), /尚未写入日志/, '登记后必须出现待提交横幅')
+    releaseProbe()
+    await h.settle()
+    await h.settle()
+    assert.match(h.text(), /尚未写入日志/, '迟到的「没有 stage」响应不得擦掉横幅')
+    assert.equal(state.postCalls.length, 1)
+  } finally {
+    releaseProbe()
+    h.dispose()
+    timers.restore()
+  }
+})
+
+test('F12：提交返回 404（已提交/已被撤销）→ 当已收尾，不再报错、横幅清除', async () => {
+  const timers = quarantineTimers()
+  const fetch = async (url, init) => {
+    const s = String(url)
+    const method = (init && init.method) || 'GET'
+    if (s.startsWith('/api/message-ops/messages')) {
+      return res(200, {
+        ok: true,
+        stageSupported: true,
+        stage: null,
+        session: { id: BARE, title: '面板会话', confirmTitle: '面板会话' },
+        running: false,
+        total: 4,
+        visibleCount: 4,
+        shadowedCount: 0,
+        messages: [row(2, 'user'), row(3, 'assistant'), row(4, 'user'), row(5, 'assistant')],
+      })
+    }
+    if (s.startsWith('/api/message-ops/stage/state')) return res(200, { ok: true, stage: null })
+    if (s === '/api/message-ops/stage' && method === 'POST') return res(200, { ok: true, stage: { kind: 'revert', seq: 4 } })
+    if (s === '/api/message-ops/stage/commit') return res(404, { ok: false, error: 'no staged action for this session' })
+    return res(200, { ok: true })
+  }
+  const h = mountClient(src, { fetch })
+  try {
+    await openPanel(h)
+    h.click(h.findAll(n => n.props && n.props.id === 'mops-opt-4')[0])
+    await h.settle()
+    h.click(h.findAll(n => n.type === 'button' && /回滚到此条/.test(h.textOf(n)))[0])
+    await h.settle()
+    h.click(h.findAll(n => n.type === 'button' && /确认回滚/.test(h.textOf(n)))[0])
+    await h.settle()
+    h.click(h.findAll(n => n.type === 'button' && /立即提交/.test(h.textOf(n)))[0])
+    await h.settle()
+    assert.match(h.text(), /已不存在/, '404 必须如实说明「已不存在」，而不是错误')
+    assert.doesNotMatch(h.text(), /尚未写入日志/, '横幅必须清除')
+  } finally {
+    h.dispose()
+    timers.restore()
+  }
+})

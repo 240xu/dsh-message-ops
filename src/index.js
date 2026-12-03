@@ -441,32 +441,74 @@ function stageSessionIdOfAgent(agent) {
  */
 async function commitStage(ctx, sessionId, opts = {}) {
   const key = bareStageId(sessionId)
-  // 同一会话同时只跑一次提交：双击「立即提交」、自动提交定时器与 `agent/pre-step`
-  // 完全可能同时触发；两次都写会让第二次撞上「目标已被遮蔽」的 409，用户看到莫名
-  // 失败。这里共享同一个在途 promise（后到者拿到同样的结果）。
-  const inflight = stageCommits.get(key)
+  const stage = readStage(sessionId)
+  if (!stage) throw new OpsError('no staged action for this session', 404)
+  // 0.66.4（F4）：单飞**按代际**（会话 + stage 的 createdAt/seq/kind）。
+  // 旧实现只按会话单飞：A 在途时用户登记了 B，B 的提交请求会拿到 A 的结果（谎报成功），
+  // A 成功后又会把 B 的文件删掉。按代际后，B 必须自己再提交一次；A 也只删自己那份。
+  const generation = `${stage.createdAt}|${stage.seq}|${stage.kind}`
+  const inflightKey = `${key}#${generation}`
+  const inflight = stageCommits.get(inflightKey)
   if (inflight) return inflight
   const run = (async () => {
-    const stage = readStage(sessionId)
-    if (!stage) throw new OpsError('no staged action for this session', 404)
-    const result =
-      stage.kind === 'restore'
-        ? await opsRestore(ctx, sessionId, stage.seq, stage.upToSeq === null ? undefined : stage.upToSeq, false, opts)
-        : await opsCommit(ctx, stage.kind, sessionId, stage.seq, opts)
-    clearStage(sessionId)
-    const timer = stageTimers.get(key)
-    if (timer) {
-      clearTimeout(timer)
-      stageTimers.delete(key)
+    // 0.66.4（F1/F2）：pre-step 提交跳过 busy 闸，且只允许 live 路径。
+    const fromPreStep = opts && opts.reason === 'pre-step'
+    const commitOpts = { ...opts, ...(fromPreStep ? { fromPreStep: true, liveOnly: true } : {}) }
+    let result
+    try {
+      result =
+        stage.kind === 'restore'
+          ? await opsRestore(ctx, sessionId, stage.seq, stage.upToSeq === null ? undefined : stage.upToSeq, false, commitOpts)
+          : await opsCommit(ctx, stage.kind, sessionId, stage.seq, commitOpts)
+    } catch (error) {
+      // 0.66.4（F5）：「目标已被别处遮蔽/已不存在」= 这个动作已经不可能执行（毒丸）。
+      // 继续保留 stage 会让之后每一条消息都被 pre-step 拒绝、用户只能手动撤销。
+      // 统一在这里清掉并返回 `dropped`，由调用方决定是放行（pre-step）还是如实回报（API）。
+      const message = String((error && error.message) || error)
+      const unreachable =
+        (error && error.status === 409 && /not found in surface|not visible on current surface/.test(message)) ||
+        (error && error.status === 404)
+      if (unreachable) {
+        console.warn('[message-ops] staged action is no longer executable; dropping it:', message)
+        try {
+          clearStage(sessionId)
+        } catch {
+          /* 清不掉就交给下次启动清扫 */
+        }
+        const timer = stageTimers.get(key)
+        if (timer) {
+          clearTimeout(timer)
+          stageTimers.delete(key)
+        }
+        return { ok: true, dropped: true, reason: message }
+      }
+      throw error
+    }
+    // 只清掉**本次提交的那一份**：期间可能已经有新的 stage（B），不能连坐删除。
+    const current = readStage(sessionId)
+    if (current && current.createdAt === stage.createdAt && current.seq === stage.seq && current.kind === stage.kind) {
+      clearStage(sessionId)
+      const timer = stageTimers.get(key)
+      if (timer) {
+        clearTimeout(timer)
+        stageTimers.delete(key)
+      }
     }
     return { ...result, staged: true }
   })()
-  stageCommits.set(key, run)
+  stageCommits.set(inflightKey, run)
   try {
     return await run
   } finally {
-    if (stageCommits.get(key) === run) stageCommits.delete(key)
+    if (stageCommits.get(inflightKey) === run) stageCommits.delete(inflightKey)
   }
+}
+
+/** 该会话是否有在途提交（cancel 路由用它拒绝「撤销一份正在写盘的动作」）。 */
+function stageCommitInFlight(sessionId) {
+  const key = `${bareStageId(sessionId)}#`
+  for (const entry of stageCommits.keys()) if (entry.startsWith(key)) return true
+  return false
 }
 
 /**
@@ -502,7 +544,9 @@ function scheduleStageCommit(ctx, stage, delayMs) {
  * @returns {void}
  */
 function sweepStagesOnStart(ctx) {
-  for (const stage of listStages()) {
+  // 0.66.4（F8）：必须带 `includeExpired` —— 否则 `readStage` 已把过期条目过滤掉，
+  // 这个分支永远不命中，过期 stage 文件在磁盘上永久残留。
+  for (const stage of listStages({ includeExpired: true })) {
     if (Date.now() > stage.expiresAt) {
       try {
         clearStage(stage.sessionId)
@@ -512,8 +556,9 @@ function sweepStagesOnStart(ctx) {
       }
       continue
     }
-    // 用**该 stage 自己的 commitAt**（0.66.3）：旧实现按「当前配置」重算延迟，
-    // 换过配置或 stage 由更早版本写入时会误判；commitAt 已过则立即提交。
+    // 0.66.4（F11）：配置 0 = 用户明确关闭自动提交 —— 重启后也不得偷偷提交。
+    if (!(__stageCommitDelayMs > 0)) continue
+    // 用**该 stage 自己的 commitAt**（0.66.3）：commitAt 已过则立即提交。
     const remaining = Math.max(0, stage.commitAt - Date.now())
     scheduleStageCommit(ctx, stage, remaining)
   }
@@ -2781,6 +2826,8 @@ let __stageCommitDelayMs = DEFAULT_STAGE_COMMIT_DELAY_MS
 const stageTimers = new Map()
 /** 会话 id → 在途提交（双击「提交」/ 定时器与 pre-step 撞车时共享同一个结果）。 */
 const stageCommits = new Map()
+/** 闸内部用的 stage 清理（clearStage 的别名，避免与局部变量同名）。 */
+const _internalsClearStage = sessionId => clearStage(sessionId)
 /** 磁盘写「读-规划-追加」冲突时的重试次数（冲突来自宿主自己的 live flush）。 */
 const DISK_WRITE_ATTEMPTS = 3
 /** 0.66.0 测试钩子：在「追加前校验」之前执行（测试用它模拟宿主中途追加）。 */
@@ -2839,6 +2886,7 @@ export const _internals = {
   assertDiskNotAhead,
   clearPendingLiveWrites: () => pendingLiveWrites.clear(),
   stageCommitsForTests: () => stageCommits,
+  sweepStagesOnStartForTests: () => sweepStagesOnStart({ effect: fn => (typeof fn === 'function' ? fn() : fn) }),
   resetCapturedServicesForTests,
   registerToolTolerantly,
   runLiveScript,
@@ -2906,11 +2954,16 @@ async function opsCommit(targetCtx, mode, sessionId, seq, opts) {
   // 0.40.3（srv-audit D7/D8）：与回收站移动/purge 共用的按会话锁 —— 否则 delete 与
   // revert 并发时宿主持有 fd，日志写入丢失；两次 delete 会互相回滚 archive 墓碑。
   // 0.58.0：参数校验在入队**之前** —— 非法 sessionId 必须立刻 400，不能先排队。
-  return withSessionLock(sessionId, () => commitUnderLock(targetCtx, mode, sessionId, seq), opts)
+  return withSessionLock(sessionId, () => commitUnderLock(targetCtx, mode, sessionId, seq, opts), opts)
 }
 
-async function commitUnderLock(targetCtx, mode, sessionId, seq) {
-  if (isRunning(targetCtx, sessionId)) throw new OpsError('session is running; stop it first', 409)
+async function commitUnderLock(targetCtx, mode, sessionId, seq, opts) {
+  // 0.66.4（F1）：`agent/pre-step` 触发的提交**必须**跳过 busy 闸。
+  // opencode 的 `cleanup()` 就发生在 `prompt()` 内部（宿主自己正处于 running phase），
+  // 用「会话运行中禁止回滚」去拦它，等于「有 stage 时用户每发一条消息都被 reject 丢弃」。
+  // 跳过是安全的：pre-step 里宿主尚未冻结本步请求，写 marker 等价于「发送前整理历史」。
+  const fromPreStep = !!(opts && opts.fromPreStep === true)
+  if (!fromPreStep && isRunning(targetCtx, sessionId)) throw new OpsError('session is running; stop it first', 409)
   const { logPath } = pickSessionDir(sessionId)
   // 0.52.0：写路径只在「必须自己读盘」时拒绝超大会话。live 会话的事件本体在宿主
   // 内存里（宿主已付过读盘成本），规划不需要插件读整份日志 → 允许写入；只有磁盘
@@ -2926,6 +2979,17 @@ async function commitUnderLock(targetCtx, mode, sessionId, seq) {
   // 拼进 OpsError（成功路径零字符串开销、也不改变任何控制流）。
   const diag = {}
   const acq = await acquireSession(targetCtx, sessionId, diag)
+  // 0.66.4（F2）：`agent/pre-step` 触发的提交**只允许 live 路径**。
+  // 磁盘路径会直接往日志写字节，但宿主内存里的 session 仍会照常 append（例如
+  // `turn/end`），它按**内存 max+1** 发号 → 与插件刚写进磁盘的 seq 撞号，整份日志
+  // 变 duplicate（0.66.0 真机事故同机制）。所以拿不到 live 面时**一个字节都不写**，
+  // 抛可识别的 409，由闸 reject 这一轮（用户看到「宿主还没加载该会话」）。
+  if (opts && opts.liveOnly === true && (acq === null || acq.session === undefined)) {
+    throw new OpsError(
+      'the host has not loaded this session in memory, so a pre-step commit would bypass it; retry after the session is open',
+      409,
+    )
+  }
   if (logSize > __maxLogBytes && (acq === null || acq.session === undefined)) {
     throw tooLargeLogError(logSize)
   }
@@ -3076,11 +3140,13 @@ async function opsRestore(targetCtx, sessionId, restoreSeq, upToSeq, discard, op
   if (!Number.isSafeInteger(restoreSeq) || restoreSeq < 0) throw new OpsError('invalid seq', 400)
   if (upToSeq !== undefined && (!Number.isSafeInteger(upToSeq) || upToSeq < 0)) throw new OpsError('invalid upToSeq', 400)
   // 0.58.0：同 opsCommit —— 参数校验先于排队。
-  return withSessionLock(sessionId, () => restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, discard), opts)
+  return withSessionLock(sessionId, () => restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, discard, opts), opts)
 }
 
-async function restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, discard) {
-  if (isRunning(targetCtx, sessionId)) throw new OpsError('session is running; stop it first', 409)
+async function restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, discard, opts) {
+  // 0.66.4：与 commitUnderLock 同口径 —— pre-step 提交不受 busy 闸约束。
+  const fromPreStep = !!(opts && opts.fromPreStep === true)
+  if (!fromPreStep && isRunning(targetCtx, sessionId)) throw new OpsError('session is running; stop it first', 409)
   const { logPath } = pickSessionDir(sessionId)
   // 0.52.0：与 opsCommit 同一条写闸 —— 只有「必须自己读盘」时才拒绝超大会话
   // （live 会话事件本体在宿主内存，规划不需要插件读整份日志）。
@@ -3157,6 +3223,12 @@ async function restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, disca
   let win = null
   let plan = null
   const acq = await acquireSession(targetCtx, sessionId, diag)
+  if (opts && opts.liveOnly === true && (acq === null || acq.session === undefined)) {
+    throw new OpsError(
+      'the host has not loaded this session in memory, so a pre-step commit would bypass it; retry after the session is open',
+      409,
+    )
+  }
   if (logSize > __maxLogBytes && (acq === null || acq.session === undefined)) {
     throw tooLargeLogError(logSize)
   }
@@ -3883,7 +3955,7 @@ export function apply(ctx, config) {
               const body = await stageBody(req, res)
               if (body === undefined) return undefined
               try {
-                if (typeof body.sessionId !== 'string' || body.sessionId.length === 0) {
+                if (typeof body.sessionId !== 'string' || body.sessionId.length === 0 || !isSessionId(body.sessionId)) {
                   return sendJson(res, 400, { ok: false, error: 'invalid sessionId' })
                 }
                 // 与 opencode 的 `SessionPrompt.assertNotBusy` 对齐：会话正在跑回合时
@@ -3969,8 +4041,13 @@ export function apply(ctx, config) {
             if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
             const body = await stageBody(req, res)
             if (body === undefined) return undefined
-            if (typeof body.sessionId !== 'string' || body.sessionId.length === 0) {
+            if (typeof body.sessionId !== 'string' || body.sessionId.length === 0 || !isSessionId(body.sessionId)) {
               return sendJson(res, 400, { ok: false, error: 'invalid sessionId' })
+            }
+            if (stageCommitInFlight(body.sessionId)) {
+              // 0.66.4（F3）：提交已经在写日志了，此时「撤销」不可能真的撤销 ——
+              // 旧实现照样返回 cancelled:true，客户端显示「日志未改动」，实际回滚已生效。
+              return sendJson(res, 409, { ok: false, error: 'commit in progress; the rollback is already being written' })
             }
             const key = bareStageId(body.sessionId)
             const timer = stageTimers.get(key)
@@ -4164,15 +4241,14 @@ export function apply(ctx, config) {
         // 若回落到磁盘路径（宿主没加载该会话 / 服务不可见），宿主 surface 还是旧的 ——
         // 这时放行等于让模型看到用户已经回撤的内容（正是用户报的「视觉与实际不符」）。
         // 宁可 reject 这一轮（宿主记为 blocked），也不静默给出错误上下文。
+        if (out && out.dropped === true) return next()
         if (out && out.disk === true) {
           console.warn('[message-ops] staged action committed via the disk path; blocking this step so the model cannot see the rolled-back tail')
           return { kind: 'reject' }
         }
       } catch (error) {
-        console.warn(
-          '[message-ops] staged action could not be committed before the step; rejecting this turn:',
-          String((error && error.message) || error),
-        )
+        const message = String((error && error.message) || error)
+        console.warn('[message-ops] staged action could not be committed before the step; rejecting this turn:', message)
         return { kind: 'reject' }
       }
       return next()

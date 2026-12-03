@@ -16,8 +16,9 @@
  *   `prompt() → cleanup()`）；③ `stageCommitDelayMs` 定时兜底。
  * 撤销 = 删掉这个文件（免费 redo）。
  *
- * 失败/异常：文件损坏 → 视为无 stage 并告警（不阻塞读）；过期（默认 24h）由
- * `sweepExpiredStages` 在启动期提交或清除。
+ * 失败/异常：文件损坏 → 视为无 stage 并告警（不阻塞读）；过期（默认 24h）在启动期
+ * 由 `src/index.js` 的 `sweepStagesOnStart` 删除（它用 `listStages({includeExpired:true})`
+ * 拿到过期文件本身）。
  *
  * 写入口约束（与 `test/write-entry-invariant.test.js` 的元数据写者白名单一致）：
  * 本模块只写 `<DSH_HOME>/message-ops/stage/<id>.json` 与其 tmp 文件，**从不**碰会话
@@ -72,6 +73,9 @@ export function validateStage(input) {
   const now = Date.now()
   const createdAt = Number.isSafeInteger(input.createdAt) ? input.createdAt : now
   const ttlMs = Number.isSafeInteger(input.ttlMs) && input.ttlMs >= 0 ? input.ttlMs : DEFAULT_STAGE_COMMIT_DELAY_MS
+  // 0.66.4（F10）：`ttlMs` 必须落盘。旧实现只存 `commitAt`，读回时用
+  // `input.ttlMs ?? 默认 10s` 重算 —— 非默认配置（或 0=关闭）下 commitAt 会漂移 10s。
+  const persistedCommitAt = Number.isSafeInteger(input.commitAt) ? input.commitAt : createdAt + ttlMs
   return {
     v: 1,
     sessionId: String(input.sessionId || ''),
@@ -80,13 +84,14 @@ export function validateStage(input) {
     upToSeq: Number.isSafeInteger(input.upToSeq) ? input.upToSeq : null,
     opId: typeof input.opId === 'string' && input.opId.length > 0 && input.opId.length <= 128 ? input.opId : null,
     createdAt,
+    ttlMs,
     expiresAt: createdAt + STAGE_MAX_AGE_MS,
-    commitAt: createdAt + ttlMs,
+    commitAt: persistedCommitAt,
   }
 }
 
 /** 读一个会话的 stage（缺失/损坏/已过期都返回 null）。 */
-export function readStage(sessionId) {
+export function readStage(sessionId, options = {}) {
   let file
   try {
     file = stagePath(sessionId)
@@ -104,7 +109,7 @@ export function readStage(sessionId) {
   try {
     const parsed = JSON.parse(raw)
     const stage = validateStage(parsed)
-    if (Date.now() > stage.expiresAt) return null
+    if (Date.now() > stage.expiresAt && !(options && options.allowExpired === true)) return null
     return stage
   } catch (err) {
     console.warn('[message-ops] stage file is corrupt, ignoring:', String((err && err.message) || err))
@@ -127,6 +132,8 @@ export function writeStage(input) {
   tmpSequence = (tmpSequence + 1) % 1_000_000
   const tmp = `${file}.${process.pid}.${Date.now()}.${tmpSequence}.${Math.random().toString(36).slice(2, 8)}.tmp`
   // 先以 `wx` 独占创建（0600）证明路径未被占用，再整体写 tmp，最后原子 rename。
+  // ⚠️ 未做 fsync：进程崩溃可能丢 stage（丢失是**安全**方向：日志未改动），
+  // 崩溃也可能留下 tmp（`listStages` 只认 .json，不会被误读）。要强持久化再加 fsync。
   const fd = fs.openSync(tmp, 'wx', 0o600)
   fs.closeSync(fd)
   try {
@@ -157,7 +164,8 @@ export function clearStage(sessionId) {
 }
 
 /** 列出全部 stage（启动期清扫与设置页诊断用）。 */
-export function listStages() {
+export function listStages(options = {}) {
+  const includeExpired = options && options.includeExpired === true
   let entries = []
   try {
     entries = fs.readdirSync(stageDir(), { withFileTypes: true })
@@ -169,7 +177,7 @@ export function listStages() {
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith('.json')) continue
     const bare = entry.name.slice(0, -'.json'.length)
-    const stage = readStage(bare)
+    const stage = readStage(bare, { allowExpired: includeExpired })
     if (stage) out.push(stage)
   }
   return out

@@ -105,7 +105,9 @@
         // 行表判据单点仍由 adoptSurfaceRows → buildIndex/revertRowsOf 同口径处理。
         const cached = peekPanelMessages(sid, 'full')
         if (cached && cached.at >= __surfaceChangeAt) {
-          adoptSurfaceRows(sid, cached)
+          // 0.66.4（F6）：缓存条目只存 rows/data，没有 stage —— 这里补读一次
+          // stage 状态再并入，否则「缓存命中」路径下 staged 行仍是可点击的目标。
+          adoptSurfaceRows(sid, { ...cached, stage: (cached.data && cached.data.stage) || null })
           return Promise.resolve(rowsCache)
         }
         return loadPanelMessages(sid, 'full')
@@ -763,7 +765,7 @@
               //     （只读尾窗）或前缀变化时才是一次全量。
               const cached = peekPanelMessages(id, 'full')
               if (cached && cached.at >= __surfaceChangeAt) {
-                const idx = adoptSurfaceRows(id, cached)
+                const idx = adoptSurfaceRows(id, { ...cached, stage: (cached.data && cached.data.stage) || null })
                 applySurfaceVisibility(document, idx)
                 // 广播刷新只更新行表与藏行；按钮打标、就地编辑区的结算都要等 scan。
                 // 不在这里补一拍，被回滚的目标会留下一个藏在 `hidden` 块里的编辑器：
@@ -776,6 +778,7 @@
                   if (epoch !== refreshEpoch) return
                   const idx = adoptSurfaceRows(id, {
                     rows,
+                    stage: data && data.stage,
                     turnEndSeq: data && data.turnEndSeq,
                     running: data && data.running,
                     partial: data && data.partial,

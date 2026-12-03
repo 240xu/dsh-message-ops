@@ -317,10 +317,26 @@
             if (data && data.stageSupported === true) setStageSupported(true)
             // 每次打开/刷新都向服务端确认一次 stage 状态（`/messages` 里那份可能是
             // 增量响应里省略的，不能只靠它）。
+            // 0.66.4（F7）：这次探测的**发起时刻**。若期间用户在本地新建了 stage
+            //（`localStageAtRef` 更新），迟到的「没有 stage」响应不得把横幅擦掉 ——
+            // 旧实现无条件 `setStaged(null)`，用户会看到行已隐藏、却没有任何可撤销入口。
+            const probeAt = Date.now()
             void fetchStageState(requestSid)
               .then(r => {
                 if (requestId !== loadSeqRef.current) return
-                if (r && r.ok) setStaged(r.data && r.data.stage ? { ...r.data.stage, fromServer: true } : null)
+                if (!(r && r.ok)) return
+                if (r.data && r.data.stage) {
+                  setStaged(prev => {
+                    // 本地更新的 stage 优先（服务端这份是更早的快照）
+                    if (prev && prev.localAt && prev.localAt > probeAt) return prev
+                    return { ...r.data.stage, fromServer: true }
+                  })
+                } else {
+                  setStaged(prev => {
+                    if (prev && prev.localAt && prev.localAt > probeAt) return prev
+                    return null
+                  })
+                }
               })
               .catch(() => {})
             // 多客户端/刷新后同步：服务端 stage 才是权威，本地按它重建横幅。
@@ -937,7 +953,14 @@
                   (mode === 'delete' ? m.seq === picked.seq : m.seq >= picked.seq) ? { ...m, shadowed: true, visible: false, staged: true } : m,
                 ),
               )
-              setStaged({ kind: mode, seq: picked.seq, upToSeq: null, count: String(count), fromServer: false })
+              setStaged({
+                kind: mode,
+                seq: picked.seq,
+                upToSeq: null,
+                count: String(count),
+                fromServer: false,
+                localAt: Date.now(),
+              })
               // opencode 语义：回滚那一刻就把原文放回输入框（不等提交）。
               if (mode === 'revert' && picked.role === 'user') {
                 try {
@@ -1033,7 +1056,24 @@
         try {
           const r = await postStageCommit(actionSid)
           if (sessionRef.current !== actionSid) return
-          if (!r.ok) throw opsError(r.status, r.data)
+          if (!r.ok) {
+            // 0.66.4（F12）：404 = 服务端没有 stage 了 —— 要么刚才已提交（响应丢失/
+            // 自动提交先到），要么已被别处撤销。不能再当错误：清横幅、重拉、如实提示。
+            if (r.status === 404) {
+              setStaged(null)
+              setDone(t('panel.stageGone'))
+              await loadMessages(true).catch(() => {})
+              return
+            }
+            throw opsError(r.status, r.data)
+          }
+          // F5：动作已不可执行（目标被别处遮蔽）→ 服务端清掉了 stage，如实报告。
+          if (r.data && r.data.dropped === true) {
+            setStaged(null)
+            setDone(t('panel.stageDropped'))
+            await loadMessages(true).catch(() => {})
+            return
+          }
           const exact = Array.isArray(r.data && r.data.shadowedSeqs) ? r.data.shadowedSeqs : null
           setMessages(prev =>
             prev.map(m => (exact ? (exact.includes(m.seq) ? { ...m, shadowed: true, visible: false, staged: false } : m) : { ...m, staged: false })),
@@ -1062,7 +1102,9 @@
           if (sessionRef.current !== actionSid) return
           if (!r.ok) throw opsError(r.status, r.data)
           setStaged(null)
-          setDone(t('panel.stageCanceled'))
+          // 0.66.4（F13）：`cancelled:false` = 已经没有 stage 了（可能已提交/已被撤销），
+          // 不能对用户说「日志未改动」。
+          setDone(r.data && r.data.cancelled === false ? t('panel.stageGone') : t('panel.stageCanceled'))
           // 行状态回滚由一次静默重拉完成（staged 标记是本地视图，服务端从未改过日志）。
           await loadMessages(true)
         } catch (reason) {

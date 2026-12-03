@@ -100,6 +100,21 @@ function bootWith(overrides) {
   return { routes, listeners }
 }
 
+/**
+ * 造一份**全新**的会话日志（前面用例会遮蔽目标，复用同一份会让后续断言莫名 409）。
+ * @param {string} suffix 用于区分 id 的后缀
+ * @returns {{sid:string, file:string, evts:object[], users:number[]}}
+ */
+function freshSession(suffix) {
+  const sid = `session-57a6e000-0000-4000-8000-0000000${String(suffix).padStart(5, '0')}`
+  const dir = path.join(HOME, 'sessions', '--tmp-stage-ep--', sid)
+  fs.mkdirSync(dir, { recursive: true })
+  const file = path.join(dir, 'session.v4.jsonl.zstd')
+  const evts = buildEvents(3)
+  fs.writeFileSync(file, encodeSessionFile({ type: 'session', version: 4, id: sid, createdAt: 1, cwd: CWD, isSeeded: false, delegationDepth: 0 }, evts))
+  return { sid, file, evts, users: evts.filter(e => e.type === 'user/message').map(e => e.seq) }
+}
+
 const { routes, listeners } = boot()
 async function call(method, url, body) {
   const handler = routes.get(url.split('?')[0])
@@ -190,7 +205,9 @@ test('无 stage 提交 → 404；非法 kind/seq → 400 且不写文件', async
     const res = await post('/api/message-ops/stage', { sessionId: SID, ...bad })
     assert.equal(res.status, 400, JSON.stringify(bad) + ' → ' + JSON.stringify(res.body))
   }
-  assert.equal(_internals.listStages().length, 0, '非法请求不得留下 stage 文件')
+  const dir = path.join(HOME, 'message-ops', 'stage')
+  const leftovers = fs.existsSync(dir) ? fs.readdirSync(dir).filter(n => n.includes('not-a-session')) : []
+  assert.deepEqual(leftovers, [], '非法请求不得留下 stage 文件')
 })
 
 test('定时自动提交：stageCommitDelayMs > 0 时到点自动落盘并清 stage', async () => {
@@ -214,13 +231,14 @@ test('定时自动提交：stageCommitDelayMs > 0 时到点自动落盘并清 st
   }
 })
 
-test('agent/pre-step：磁盘路径提交 → reject（宿主 surface 未更新，不能让模型看旧历史）', async () => {
+test('agent/pre-step（store-miss）：liveOnly 拒绝写盘 → reject 且**零字节**，stage 保留', async () => {
   const gate = listeners.get('agent/pre-step')[0]
   assert.ok(gate, 'apply 必须注册 agent/pre-step 闸')
   // 本夹具有 sessions.get()===undefined（等价 store-miss）→ commit 走磁盘路径。
   // 磁盘路径**不更新**宿主内存 surface，放行就等于让模型看到已回撤的尾巴，
   // 所以闸必须 reject 这一轮（0.66.2 新护栏）。
   await post('/api/message-ops/stage', { sessionId: SID, kind: 'delete', seq: userSeqs[0] })
+  const sizeBefore = fs.statSync(file).size
   let stageAtNext = 'unset'
   const decision = await gate(
     { agent: { session: { header: { id: SID } } }, signal: undefined },
@@ -229,11 +247,13 @@ test('agent/pre-step：磁盘路径提交 → reject（宿主 surface 未更新�
       return { kind: 'enter', messages: [] }
     },
   )
-  assert.equal(decision.kind, 'reject', '磁盘路径提交后必须 reject')
+  assert.equal(decision.kind, 'reject', '拿不到宿主内存面时必须 reject')
   assert.equal(stageAtNext, 'unset', 'reject 时不得继续 next()')
-  assert.equal(_internals.readStage(SID), null, '提交本身必须已成功（stage 已清）')
-  const rows = await get(`/api/message-ops/messages?sessionId=${SID}`)
-  assert.equal(rows.body.messages.find(m => m.seq === userSeqs[0]).shadowed, true)
+  assert.ok(_internals.readStage(SID), 'stage 必须保留（用户可重试；不能丢用户的动作）')
+  // 关键：一个字节都不能写 —— 磁盘路径会与宿主内存发号撞 seq（0.66.0 事故同机制）
+  const bytes = fs.readFileSync(file)
+  assert.equal(bytes.length, sizeBefore, '拒绝时不得写任何字节')
+  _internals.clearStage(SID)
 
   // 失败路径：seq 在日志里不存在 → 提交失败 → reject，stage 保留
   await post('/api/message-ops/stage', { sessionId: SID, kind: 'revert', seq: 999999 })
@@ -283,22 +303,123 @@ test('agent/pre-step（live 路径）：提交后 surface 已更新，放行 nex
   )
   assert.equal(decision.kind, 'enter', 'live 路径提交后必须放行')
   assert.equal(stageAtNext, null, 'next() 必须在提交之后执行')
+  // 关键：`apply()` 会把服务捕获到模块级全局（captureServices），不清掉的话
+  // 后续用例会继续用这个「内存 session」，写不进磁盘、断言全乱。
+  _internals.resetCapturedServicesForTests()
+  _internals.clearPendingLiveWrites()
+  _internals.clearStage(SID)
 })
 
 test('并发提交只写一次（双击「立即提交」不会双写）', async () => {
-  const target = userSeqs[1]
-  await post('/api/message-ops/stage', { sessionId: SID, kind: 'delete', seq: target })
-  const before = events.length
+  const fresh = freshSession(901)
+  const target = fresh.users[1]
+  await post('/api/message-ops/stage', { sessionId: fresh.sid, kind: 'delete', seq: target })
+  const markersBefore = readSessionFile(fresh.file).events.filter(e => e.data && e.data.opsMarker === 'message-ops/v1').length
   const [a, b] = await Promise.all([
-    post('/api/message-ops/stage/commit', { sessionId: SID }),
-    post('/api/message-ops/stage/commit', { sessionId: SID }),
+    post('/api/message-ops/stage/commit', { sessionId: fresh.sid }),
+    post('/api/message-ops/stage/commit', { sessionId: fresh.sid }),
   ])
   // 两次都必须成功（共享同一个在途结果），而不是第二次吃 409
   assert.equal(a.status, 200, JSON.stringify(a.body))
   assert.equal(b.status, 200, JSON.stringify(b.body))
   assert.equal(a.body.eventSeq, b.body.eventSeq, '两次返回必须是同一个 marker')
-  assert.equal(_internals.readStage(SID), null)
-  const after = readSessionFile(file)
+  assert.equal(_internals.readStage(fresh.sid), null)
+  const after = readSessionFile(fresh.file)
   const markers = after.events.filter(e => e.data && e.data.opsMarker === 'message-ops/v1')
-  assert.equal(markers.length, 3, '只允许新增一条 marker（前面用例已写 2 条）')
+  assert.equal(markers.length, markersBefore + 1, '只允许新增一条 marker')
+})
+
+test('F3：提交在途时 /stage/cancel 拒绝谎报撤销（409，日志与返回语义一致）', async () => {
+  const fresh = freshSession(902)
+  const target = fresh.users[0]
+  await post('/api/message-ops/stage', { sessionId: fresh.sid, kind: 'delete', seq: target })
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  _internals.setPreAppendHookForTests(async () => { await gate })
+  try {
+    const commit = post('/api/message-ops/stage/commit', { sessionId: fresh.sid })
+    // 等 hook 真正卡住（提交已过 readStage、正在写盘前）
+    await new Promise(r => setTimeout(r, 0))
+    await new Promise(r => setTimeout(r, 0))
+    const cancel = await post('/api/message-ops/stage/cancel', { sessionId: fresh.sid })
+    assert.equal(cancel.status, 409, '在途提交时撤销必须 409（不能谎报「日志未改动」）')
+    release()
+    const done = await commit
+    assert.equal(done.status, 200, JSON.stringify(done.body))
+  } finally {
+    _internals.setPreAppendHookForTests(null)
+    release()
+  }
+})
+
+test('F4：提交 A 在途时登记 B，A 完成后 B 不得被连坐删除', async () => {
+  const fresh = freshSession(903)
+  await post('/api/message-ops/stage', { sessionId: fresh.sid, kind: 'delete', seq: fresh.users[0] })
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  _internals.setPreAppendHookForTests(async () => { await gate })
+  try {
+    const commit = post('/api/message-ops/stage/commit', { sessionId: fresh.sid })
+    await new Promise(r => setTimeout(r, 0))
+    await new Promise(r => setTimeout(r, 0))
+    // 提交在途时用户又登记了新的动作 B
+    const b = await post('/api/message-ops/stage', { sessionId: fresh.sid, kind: 'delete', seq: fresh.users[1] })
+    assert.equal(b.status, 200, JSON.stringify(b.body))
+    release()
+    await commit
+    const after = _internals.readStage(fresh.sid)
+    assert.ok(after, 'A 完成不得删掉 B 的 stage')
+    assert.equal(after.seq, fresh.users[1], '保留下来的必须是 B')
+  } finally {
+    _internals.setPreAppendHookForTests(null)
+    release()
+    _internals.clearStage(fresh.sid)
+  }
+})
+
+test('F5：目标已被别处遮蔽 → 提交报「已失效」并清掉 stage（不再成为毒丸）', async () => {
+  const fresh = freshSession(904)
+  await post('/api/message-ops/stage', { sessionId: fresh.sid, kind: 'delete', seq: fresh.users[0] })
+  // 另一个入口（例如行内按钮 / 另一个标签页）直接把同一目标写进日志
+  const direct = await post('/api/message-ops/delete', { sessionId: fresh.sid, seq: fresh.users[0] })
+  assert.equal(direct.status, 200, JSON.stringify(direct.body))
+  const commit = await post('/api/message-ops/stage/commit', { sessionId: fresh.sid })
+  assert.equal(commit.status, 200, JSON.stringify(commit.body))
+  assert.equal(commit.body.dropped, true, '必须如实报告「动作已失效」，而不是无限 409')
+  assert.equal(_internals.readStage(fresh.sid), null, '失效的 stage 必须清掉')
+  assert.equal(_internals.readStage(fresh.sid), null)
+})
+
+test('F9/F16：三条 stage 路由对非法 sessionId 一律 400（不再 200 落盘 / 500）', async () => {
+  for (const path of ['/api/message-ops/stage', '/api/message-ops/stage/commit', '/api/message-ops/stage/cancel']) {
+    const res = await post(path, { sessionId: 'not-a-session', kind: 'revert', seq: 3 })
+    assert.equal(res.status, 400, path + ' → ' + JSON.stringify(res.body))
+  }
+  assert.equal(_internals.listStages().length, 0, '非法请求不得留下 stage 文件')
+})
+
+test('F10：ttlMs 落盘并读回（commitAt 不再被默认值重算）', async () => {
+  const sid = 'session-57a6e000-0000-4000-8000-000000000905'
+  const stage = _internals.writeStage({ sessionId: sid, kind: 'revert', seq: 3, ttlMs: 0 })
+  const read = _internals.readStage(sid)
+  assert.equal(read.ttlMs, 0, 'ttlMs 必须落盘')
+  assert.equal(read.commitAt, stage.commitAt, '读回的 commitAt 必须与写入一致')
+  assert.equal(read.commitAt, read.createdAt, 'ttl 0 = 立即到期（不自动提交）')
+  _internals.clearStage(sid)
+})
+
+test('F8：启动清扫会删除过期 stage 文件（listStages 带 includeExpired 才能看见）', async () => {
+  const sid = 'session-57a6e000-0000-4000-8000-000000000906'
+  const stage = _internals.writeStage({ sessionId: sid, kind: 'revert', seq: 3, ttlMs: 0 })
+  // 伪造一个 25 小时前的 stage 文件（直接改写 JSON 的 createdAt/expiresAt）
+  const file = path.join(HOME, 'message-ops', 'stage', sid.replace('session-', '') + '.json')
+  const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+  parsed.createdAt = stage.createdAt - 25 * 60 * 60 * 1000
+  parsed.expiresAt = parsed.createdAt + 24 * 60 * 60 * 1000
+  fs.writeFileSync(file, JSON.stringify(parsed))
+  assert.equal(_internals.readStage(sid), null, '过期 stage 对普通读取不可见（安全方向）')
+  assert.equal(_internals.listStages({ includeExpired: true }).some(s => s.sessionId === sid), true, '清扫必须能看见它')
+  const { sweepStagesOnStartForTests } = _internals
+  if (typeof sweepStagesOnStartForTests === 'function') sweepStagesOnStartForTests()
+  assert.equal(fs.existsSync(file), false, '启动清扫必须删掉过期文件')
 })

@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.66.3
+dsh plugin --profile web add @240xu/dsh-message-ops@0.66.4
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -184,7 +184,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.66.3
+dsh plugin --profile web add @240xu/dsh-message-ops@0.66.4
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -2299,6 +2299,17 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `lockWaitTimeoutMs` | 10000 | 同会话写排队上限（0–300000；0=不限） |
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.66.4 变更摘要
+
+| 项 | 问题 | 改法 |
+| --- | --- | --- |
+| **登记回撤后立刻发消息会丢 prompt（P0）** | `agent/pre-step` 提交时宿主正处于 running phase，写路径的 busy 闸 409 → 闸 `reject` → 宿主**丢弃已 claim 的用户消息**（界面表现为「发了没反应、输入框空了」） | pre-step 触发的提交**豁免** busy 闸（opencode 的 `cleanup()` 本就在 `prompt()` 内）；存储/宿主未加载等真失败才 reject |
+| **pre-step 磁盘提交可能写坏日志（P1）** | 拿不到宿主内存面时走磁盘路径，先写字节再 reject，宿主随后按内存 max+1 发号 → duplicate seq | 新增 `liveOnly`：拿不到内存面就**一个字节都不写**，直接 409 |
+| **撤销/新登记被在途提交吃掉（P1）** | 提交在途时 `/stage/cancel` 谎报「日志未改动」；提交成功又无条件删掉期间新登记的 stage | cancel 在途 → 409；单飞按 stage 代际分键，成功后只删本次那份 |
+| **毒丸 stage（P1）** | 目标被别处遮蔽后提交永久 409，此后每条消息都被 pre-step 丢弃 | 「目标不可见/不存在」视为动作已失效：清 stage + 返回 `dropped:true`，如实提示 |
+| **注入器不感知 stage（P1）** | 缓存命中等路径拿不到 stage，staged 行仍可点击、`/undo` 可能再选中它 | 三条刷新路径都并入 stage |
+| P2 一批 | 迟到 `/stage/state` 擦横幅、过期 stage 文件永不清理、`ttlMs` 读回漂移 10s、配置 0 重启仍自动提交、提交 404 当错误、cancel 忽略 `cancelled:false`、非法 sessionId 三条路由不一致 | 逐项修复（详见验证报告） |
 
 ## 0.66.2 变更摘要
 
