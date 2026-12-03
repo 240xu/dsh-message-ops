@@ -68,7 +68,7 @@ test('面板：写请求带超时（后端挂起不能永久锁死弹窗）', ()
   // 入口逐个都经出口」，而不是数 4 处字面 `await fetchWithTimeout('/api/...')`
   // （收敛后计数必然下降，数数会把「收敛」误判成「漏改」，也可能放过真正的绕过）。
   // 0.62.0：出口提升为共享（60-session）。
-  const at = src.indexOf('var postWithLockRetry = async (url, payload) =>')
+  const at = src.indexOf('var postWithLockRetry = async (url, payload, options) =>')
   assert.ok(at > 0, '必须存在写请求统一出口 postWithLockRetry')
   const body = src.slice(at, at + 900)
   assert.match(body, /fetchWithTimeout\(url,/, '统一出口必须用超时封装（挂起不能永久锁死弹窗）')

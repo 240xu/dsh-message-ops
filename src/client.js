@@ -983,6 +983,10 @@ window.__ModuleLoader__.load({
       'settings.batchConfirm': '确认删除 {n} 个会话',
       'settings.batchDone': '已移入回收站 {n} 个（含子代理 {c} 个）；{f} 个失败；{k} 个 fork 未受影响',
       'settings.batchSummary': '{f} 个失败；{k} 个 fork 会话未连带删除（它们仍是独立会话）',
+      'settings.restoreGroup': '「{title}」及其 {n} 个子代理会话（同一次删除）',
+      'settings.restoreGroupAction': '恢复整组',
+      'settings.restoreGroupDone': '已恢复 {n} 条',
+      'settings.restoreGroupPartial': '已恢复 {n} 条，{f} 条失败（条目已保留，可重试）',
       'settings.emptyTrash': '清空回收站',
       'settings.emptyTrashAck': '我知道这 {n} 条记录将被永久删除，无法恢复',
       'settings.emptyTrashConfirm': '确认清空',
@@ -1200,6 +1204,10 @@ window.__ModuleLoader__.load({
       'settings.batchConfirm': 'Delete {n} sessions',
       'settings.batchDone': 'Moved {n} to trash (incl. {c} subagents); {f} failed; {k} forks unaffected',
       'settings.batchSummary': '{f} failed; {k} fork sessions were not deleted (they are independent sessions)',
+      'settings.restoreGroup': '"{title}" and its {n} subagent sessions (one deletion)',
+      'settings.restoreGroupAction': 'Restore group',
+      'settings.restoreGroupDone': 'Restored {n}',
+      'settings.restoreGroupPartial': 'Restored {n}; {f} failed (entries kept, retry)',
       'settings.emptyTrash': 'Empty trash',
       'settings.emptyTrashAck': 'I understand these {n} entries will be deleted permanently',
       'settings.emptyTrashConfirm': 'Empty permanently',
@@ -2572,6 +2580,8 @@ window.__ModuleLoader__.load({
                 count: String(count),
                 fromServer: false,
                 localAt: Date.now(),
+                // 0.68.2：同一次「回滚 → 提交」共用一个 opId；提交重试时服务端返回首次结果。
+                opId: newOpId(),
               })
               // opencode 语义：回滚那一刻就把原文放回输入框（不等提交）。
               if (mode === 'revert' && picked.role === 'user') {
@@ -2666,7 +2676,7 @@ window.__ModuleLoader__.load({
         setBusy('stage-commit')
         setActionError(null)
         try {
-          const r = await postStageCommit(actionSid)
+          const r = await postStageCommit(actionSid, staged.opId || newOpId())
           if (sessionRef.current !== actionSid) return
           if (!r.ok) {
             // 0.66.4（F12）：404 = 服务端没有 stage 了 —— 要么刚才已提交（响应丢失/
@@ -4717,12 +4727,24 @@ window.__ModuleLoader__.load({
      * @param {object} payload JSON 请求体
      * @returns {Promise<object>} readOpsJson 结果；连续两次 503 时抛本地化文案
      */
-    var postWithLockRetry = async (url, payload) => {
+    /**
+     * 为一个用户动作生成 opId（0.68.2）。
+     *
+     * 用途：写操作「已成功但响应丢失」时，用户再点一次会带着**同一个** opId 重试，
+     * 服务端据此返回首次结果而不是再写一遍（`/restore` 重复执行会追加两份重放副本）。
+     * 只要求进程内唯一，不需要密码学强度。
+     * @returns {string} 形如 `mops-<ts>-<rand>` 的动作 id
+     */
+    var newOpId = () => 'mops-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
+
+    var postWithLockRetry = async (url, payload, options) => {
+      // `options.opId`：重试时复用同一个动作 id（见 newOpId）。缺省则不带 —— 旧服务端忽略该字段。
+      const body = options && options.opId ? JSON.stringify({ ...payload, opId: options.opId }) : JSON.stringify(payload)
       const attempt = () =>
         fetchWithTimeout(url, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(payload),
+          body,
         }).then(readOpsJson)
       let r = await attempt()
       if (!r.ok && r.status === 503) {
@@ -4747,13 +4769,17 @@ window.__ModuleLoader__.load({
      @param {number|null} [upToSeq] 仅 restore 用（按轮步进）
      @returns {Promise<object>} readOpsJson 结果
      */
-    var postStage = (sessionId, kind, seq, upToSeq) =>
-      postWithLockRetry('/api/message-ops/stage', {
-        sessionId,
-        kind,
-        seq,
-        ...(upToSeq === undefined || upToSeq === null ? {} : { upToSeq }),
-      })
+    var postStage = (sessionId, kind, seq, upToSeq, opId) =>
+      postWithLockRetry(
+        '/api/message-ops/stage',
+        {
+          sessionId,
+          kind,
+          seq,
+          ...(upToSeq === undefined || upToSeq === null ? {} : { upToSeq }),
+        },
+        opId ? { opId } : undefined,
+      )
 
     /**
      * 把服务端的 `stage` 叠加到行表上（0.66.2）。
@@ -4815,10 +4841,12 @@ window.__ModuleLoader__.load({
      */
     var postStageOrDirect = async (sessionId, seq, kind) => {
       const mode = kind || 'revert'
-      const staged = await postStage(sessionId, mode, seq)
+      // 0.68.2：一次用户动作一个 opId；stage 与（旧服务端的）回退直写共用它。
+      const opId = newOpId()
+      const staged = await postStage(sessionId, mode, seq, undefined, opId)
       if (staged.ok) return { ...staged, staged: true }
       if (staged.status !== 404 && staged.status !== 405) return staged
-      return postWithLockRetry('/api/message-ops/' + mode, { sessionId, seq })
+      return postWithLockRetry('/api/message-ops/' + mode, { sessionId, seq }, { opId })
     }
 
     /**
@@ -4830,7 +4858,9 @@ window.__ModuleLoader__.load({
       fetchWithTimeout('/api/message-ops/stage/state?sessionId=' + encodeURIComponent(sessionId)).then(readOpsJson)
 
     /** 提交该会话的 stage（真正落 marker）；返回与直接写同形（含 shadowedSeqs）。 */
-    var postStageCommit = sessionId => postWithLockRetry('/api/message-ops/stage/commit', { sessionId })
+    // 0.68.2：提交是最需要幂等的动作（提交两遍会写两条 marker），调用方传同一个 opId 即安全重试。
+    var postStageCommit = (sessionId, opId) =>
+      postWithLockRetry('/api/message-ops/stage/commit', { sessionId }, opId ? { opId } : undefined)
 
     /** 撤销该会话的 stage（免费 redo）。 */
     var postStageCancel = sessionId => postWithLockRetry('/api/message-ops/stage/cancel', { sessionId })
@@ -4844,6 +4874,14 @@ window.__ModuleLoader__.load({
      */
     var postDeleteBatch = (items, cascade) =>
       postWithLockRetry('/api/message-ops/session/delete-batch', { items, cascade: cascade !== false })
+
+    /**
+     * 0.68.1（批量还原）：按 `cascadeOf` 成组恢复；逐条部分成功。
+     * @param {string[]} trashIds 要恢复的条目
+     * @returns {Promise<object>} readOpsJson 结果
+     */
+    var postRestoreBatch = trashIds =>
+      postWithLockRetry('/api/message-ops/session/restore-batch', { trashIds })
 
     /**
      * 0.68.0（一键清空回收站）：`confirm` 由服务端强制校验（不可逆动作）。
@@ -8123,6 +8161,32 @@ window.__ModuleLoader__.load({
       }
 
       /**
+       * 恢复一整组（0.68.1）：一次请求恢复「根 + 它的级联子会话」，逐条部分成功。
+       * @param {string[]} trashIds 该组的全部条目
+       */
+      const restoreGroup = async trashIds => {
+        if (busy) return
+        setBusy('restore-group:' + trashIds[0])
+        setNotice(null)
+        try {
+          const r = await postRestoreBatch(trashIds)
+          if (!r.ok) throw opsError(r.status, r.data)
+          const data = r.data || {}
+          const restored = (data.restored || []).length
+          const failed = (data.failed || []).length
+          const text = failed > 0 ? t('settings.restoreGroupPartial', { n: String(restored), f: String(failed) }) : t('settings.restoreGroupDone', { n: String(restored) })
+          notifyDone(text)
+          setNotice({ kind: failed > 0 ? 'err' : 'ok', text })
+          emitChanged({ kind: 'session-restore' })
+          await reload()
+        } catch (reason) {
+          setNotice({ kind: 'err', text: timeoutText(reason, t('errorPrefix')) })
+        } finally {
+          setBusy('')
+        }
+      }
+
+      /**
        * 一键清空回收站（0.68.0）。
        *
        * 不可逆动作用「勾选 + 二次点击」两道门：第一次点击只是展开确认条，
@@ -8361,6 +8425,45 @@ window.__ModuleLoader__.load({
                   onRestore: restoreEntry,
                   onPurge: purgeEntry,
                 }),
+          // 0.68.1：级联删除留下的「父 + 子」在回收站里是分散的条目。给每组一个
+          // 「恢复整组」入口，避免用户逐条点、还要自己判断哪几条属于同一次删除。
+          (function () {
+            const groups = new Map() // rootKey -> { root: entry|null, ids: string[] }
+            for (const entry of entries) {
+              const rootKey = entry.cascadeOf || entry.trashId
+              const g = groups.get(rootKey) || { root: null, ids: [] }
+              g.ids.push(entry.trashId)
+              if (!entry.cascadeOf) g.root = entry
+              groups.set(rootKey, g)
+            }
+            const multi = [...groups.entries()].filter(([, g]) => g.ids.length > 1)
+            if (multi.length === 0) return null
+            return React.createElement(
+              'div',
+              { className: 'mopsBanner', role: 'group' },
+              multi.map(([rootKey, g]) =>
+                React.createElement(
+                  'div',
+                  { key: rootKey, style: { display: 'flex', alignItems: 'center', gap: 8 } },
+                  React.createElement(
+                    'span',
+                    null,
+                    t('settings.restoreGroup', { n: String(g.ids.length), title: (g.root && g.root.title) || rootKey }),
+                  ),
+                  React.createElement(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'mopsAction primary',
+                      disabled: !!busy,
+                      onClick: () => void restoreGroup(g.ids),
+                    },
+                    busy === 'restore-group:' + rootKey ? t('panel.busy') : t('settings.restoreGroupAction'),
+                  ),
+                ),
+              ),
+            )
+          })(),
           emptyArm && entries.length > 0
             ? React.createElement(
                 'div',

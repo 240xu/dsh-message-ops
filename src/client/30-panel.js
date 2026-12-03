@@ -962,6 +962,8 @@
                 count: String(count),
                 fromServer: false,
                 localAt: Date.now(),
+                // 0.68.2：同一次「回滚 → 提交」共用一个 opId；提交重试时服务端返回首次结果。
+                opId: newOpId(),
               })
               // opencode 语义：回滚那一刻就把原文放回输入框（不等提交）。
               if (mode === 'revert' && picked.role === 'user') {
@@ -1056,7 +1058,7 @@
         setBusy('stage-commit')
         setActionError(null)
         try {
-          const r = await postStageCommit(actionSid)
+          const r = await postStageCommit(actionSid, staged.opId || newOpId())
           if (sessionRef.current !== actionSid) return
           if (!r.ok) {
             // 0.66.4（F12）：404 = 服务端没有 stage 了 —— 要么刚才已提交（响应丢失/

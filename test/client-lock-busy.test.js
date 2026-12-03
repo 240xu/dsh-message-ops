@@ -48,7 +48,7 @@ test('面板写入口：503 → 一次 600ms 退避重试，最终用本地化�
   const flatPanel = panelSrc.replace(/\s+/g, ' ')
   const flatBundleFor503 = bundleSrc.replace(/\s+/g, ' ')
   // 0.62.0：helper 从面板内联提升为共享出口（60-session），面板与侧栏删除对话框共用。
-  assert.match(bundleSrc.replace(/\s+/g, ' '), /var postWithLockRetry = async \(url, payload\) =>/, '必须有一个统一的写请求重试 helper')
+  assert.match(bundleSrc.replace(/\s+/g, ' '), /var postWithLockRetry = async \(url, payload, options\) =>/, '必须有一个统一的写请求重试 helper')
   assert.match(flatBundleFor503, /if \(!r\.ok && r\.status === 503\) \{ notifyDone\(__t\('panel\.lockBusyRetrying'\), 'warn'\) await new Promise\(resolve => setTimeout\(resolve, 600\)\) r = await attempt\(\) \}/, '第一次 503 必须退避 600ms 后重试且只重试一次')
   assert.match(flatBundleFor503, /if \(!r\.ok && r\.status === 503\) throw opsError\(503, \{ error: __t\('panel\.lockBusy'\) \}\)/, '两次都 503 时必须用本地化文案')
   // 重试次数是**写死的一次**：attempt 调用点恰好两个（首次 + 一次重试），没有循环。
@@ -62,12 +62,13 @@ test('面板写入口：503 → 一次 600ms 退避重试，最终用本地化�
   // 0.64.0：写入口都收敛到这个共享出口 —— 面板 4、侧栏删除对话框 1、偏好保存 1、
   // 回收站恢复/永久删除（共享动作层）2 = 8。数字变化本身就是“又接了一个写入口”的证据。
   // 0.66.0：+3 stage（落定/提交/撤销）+1 `postStageOrDirect` 的回退写（旧服务端路径）= 12。
-  // 0.68.0：+2 —— 批量删除、一键清空回收站 = 14。
-  assert.equal((flatBundleFor503.match(/postWithLockRetry\(/g) || []).length, 14, '写入口必须全部走 postWithLockRetry（面板 4 + 对话框 1 + 偏好 1 + 回收站 2 + stage 3 + stage 回退 1 + 批量/清空 2）')
+  // 0.68.0：+2 —— 批量删除、一键清空回收站 = 14；0.68.1：+1 批量还原 = 15。
+  assert.equal((flatBundleFor503.match(/postWithLockRetry\(/g) || []).length, 15, '写入口必须全部走 postWithLockRetry（面板 4 + 对话框 1 + 偏好 1 + 回收站 2 + stage 3 + stage 回退 1 + 批量/清空 2）')
+  // 0.68.2：这些出口改成**多行**调用（第三个参数 opId），按 URL 片段断言即可。
   for (const stageUrl of ["'/api/message-ops/stage'", "'/api/message-ops/stage/commit'", "'/api/message-ops/stage/cancel'"]) {
-    assert.ok(flatBundleFor503.includes('postWithLockRetry(' + stageUrl), stageUrl + ' 必须走 postWithLockRetry')
+    assert.ok(flatBundleFor503.includes(stageUrl), stageUrl + ' 必须存在且有写出口')
   }
-  for (const batchUrl of ["'/api/message-ops/session/delete-batch'", "'/api/message-ops/session/purge-all'"]) {
+  for (const batchUrl of ["'/api/message-ops/session/delete-batch'", "'/api/message-ops/session/purge-all'", "'/api/message-ops/session/restore-batch'"]) {
     assert.ok(flatBundleFor503.includes('postWithLockRetry(' + batchUrl), batchUrl + ' 必须走 postWithLockRetry')
   }
 })
@@ -77,7 +78,7 @@ test('面板写入口：503 → 一次 600ms 退避重试，最终用本地化�
 // ═══════════════════════════════════════════════════════════════════════════
 test('构建产物 src/client.js 含同样的 503 处理（build-client 未漂移）', () => {
   const flatBundle = bundleSrc.replace(/\s+/g, ' ')
-  assert.match(flatBundle, /var postWithLockRetry = async \(url, payload\) =>/)
+  assert.match(flatBundle, /var postWithLockRetry = async \(url, payload, options\) =>/)
   assert.match(flatBundle, /setTimeout\(resolve, 600\)/)
   assert.match(flatBundle, /__t\('panel\.lockBusy'\)/)
   assert.ok(bundleSrc.includes(LOCK_BUSY_ZH), '构建产物必须带上 zh 文案')

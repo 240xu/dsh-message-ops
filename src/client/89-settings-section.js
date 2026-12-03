@@ -127,6 +127,32 @@
       }
 
       /**
+       * 恢复一整组（0.68.1）：一次请求恢复「根 + 它的级联子会话」，逐条部分成功。
+       * @param {string[]} trashIds 该组的全部条目
+       */
+      const restoreGroup = async trashIds => {
+        if (busy) return
+        setBusy('restore-group:' + trashIds[0])
+        setNotice(null)
+        try {
+          const r = await postRestoreBatch(trashIds)
+          if (!r.ok) throw opsError(r.status, r.data)
+          const data = r.data || {}
+          const restored = (data.restored || []).length
+          const failed = (data.failed || []).length
+          const text = failed > 0 ? t('settings.restoreGroupPartial', { n: String(restored), f: String(failed) }) : t('settings.restoreGroupDone', { n: String(restored) })
+          notifyDone(text)
+          setNotice({ kind: failed > 0 ? 'err' : 'ok', text })
+          emitChanged({ kind: 'session-restore' })
+          await reload()
+        } catch (reason) {
+          setNotice({ kind: 'err', text: timeoutText(reason, t('errorPrefix')) })
+        } finally {
+          setBusy('')
+        }
+      }
+
+      /**
        * 一键清空回收站（0.68.0）。
        *
        * 不可逆动作用「勾选 + 二次点击」两道门：第一次点击只是展开确认条，
@@ -365,6 +391,45 @@
                   onRestore: restoreEntry,
                   onPurge: purgeEntry,
                 }),
+          // 0.68.1：级联删除留下的「父 + 子」在回收站里是分散的条目。给每组一个
+          // 「恢复整组」入口，避免用户逐条点、还要自己判断哪几条属于同一次删除。
+          (function () {
+            const groups = new Map() // rootKey -> { root: entry|null, ids: string[] }
+            for (const entry of entries) {
+              const rootKey = entry.cascadeOf || entry.trashId
+              const g = groups.get(rootKey) || { root: null, ids: [] }
+              g.ids.push(entry.trashId)
+              if (!entry.cascadeOf) g.root = entry
+              groups.set(rootKey, g)
+            }
+            const multi = [...groups.entries()].filter(([, g]) => g.ids.length > 1)
+            if (multi.length === 0) return null
+            return React.createElement(
+              'div',
+              { className: 'mopsBanner', role: 'group' },
+              multi.map(([rootKey, g]) =>
+                React.createElement(
+                  'div',
+                  { key: rootKey, style: { display: 'flex', alignItems: 'center', gap: 8 } },
+                  React.createElement(
+                    'span',
+                    null,
+                    t('settings.restoreGroup', { n: String(g.ids.length), title: (g.root && g.root.title) || rootKey }),
+                  ),
+                  React.createElement(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'mopsAction primary',
+                      disabled: !!busy,
+                      onClick: () => void restoreGroup(g.ids),
+                    },
+                    busy === 'restore-group:' + rootKey ? t('panel.busy') : t('settings.restoreGroupAction'),
+                  ),
+                ),
+              ),
+            )
+          })(),
           emptyArm && entries.length > 0
             ? React.createElement(
                 'div',

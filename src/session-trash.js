@@ -1523,3 +1523,57 @@ export async function purgeAllTrash(ctx, opts = {}) {
   }
   return { ok: true, total: entries.length, purged, deferred, forced, failed }
 }
+
+/**
+ * 批量还原回收站条目（0.68.1）。
+ *
+ * 用例：级联删除了一个父会话，回收站里是「父 + 若干 `cascadeOf` 指向父的子会话」。
+ * 逐条恢复时要**先父后子**（子会话恢复回 sessions 目录不依赖父，但 UI 上先父后子
+ * 的语义更符合直觉，且父恢复后侧栏行会立刻出现）；每组内部按「根在前、后代在后」排序。
+ *
+ * 与 purge-all 一致：逐条执行、**部分成功**，单条失败只记进 `failed` 并继续。
+ * @param {object} ctx 插件 ctx
+ * @param {{trashIds: string[], signal?: AbortSignal}} body 要恢复的条目
+ * @returns {Promise<{ok: true, restored: string[], failed: object[]}>}
+ */
+export async function restoreTrashBatch(ctx, body, opts = {}) {
+  const raw = body && body.trashIds
+  if (!Array.isArray(raw) || raw.length === 0) throw new OpsError('invalid trashIds (non-empty array expected)', 400)
+  if (raw.length > MAX_PURGE_ALL) throw new OpsError(`too many trash entries (at most ${MAX_PURGE_ALL})`, 413)
+  const ids = []
+  const seen = new Set()
+  for (const id of raw) {
+    if (typeof id !== 'string' || !TRASH_ID_RE.test(id)) throw new OpsError('invalid trashId in trashIds', 400)
+    if (seen.has(id)) continue
+    seen.add(id)
+    ids.push(id)
+  }
+  // 排序：根（无 cascadeOf）在前；同一父的后代之间保持请求顺序（深先由客户端保证）。
+  // ⚠️ 读清单必须**吞掉** 404：不存在的条目要落到下面的逐条 try/catch 里记进 `failed`，
+  // 不能因为它在比较函数里被读到就让整批抛错（实测会把一条坏 id 变成整批失败）。
+  const rankOf = trashId => {
+    let entry
+    try {
+      entry = readManifestEntry(trashId)
+    } catch {
+      return 0
+    }
+    return entry && !entry.corrupt && entry.manifest && entry.manifest.cascadeOf ? 1 : 0
+  }
+  const ordered = ids.slice().sort((a, b) => rankOf(a) - rankOf(b))
+  const restored = []
+  const failed = []
+  for (const trashId of ordered) {
+    try {
+      await restoreTrash(ctx, trashId, opts)
+      restored.push(trashId)
+    } catch (error) {
+      failed.push({
+        trashId,
+        status: error && Number.isSafeInteger(error.status) ? error.status : 500,
+        error: String((error && error.message) || error),
+      })
+    }
+  }
+  return { ok: true, restored, failed }
+}

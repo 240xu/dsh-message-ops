@@ -174,3 +174,40 @@ test('超过上限 → 413，零改动（提示分批）', async () => {
   assert.equal(MAX_PURGE_ALL, 500)
   assert.equal(typeof MAX_PURGE_ALL, 'number')
 })
+
+test('批量还原：父在前、子在后，逐条部分成功（缺失条目只记 failed）', async () => {
+  freshHome()
+  const { restoreTrashBatch } = await import('../src/session-trash.js')
+  const rootTrash = '1797000000009-eeeeeee1'
+  const childTrash = '1797000000009-eeeeeee2'
+  // 父（无 cascadeOf）与子（cascadeOf=父 sessionId）
+  const parentSid = SID(40)
+  const childSid = SID(41)
+  seedTrashed(rootTrash, parentSid)
+  seedTrashed(childTrash, childSid)
+  // 给子条目补 cascadeOf
+  const childManifestPath = path.join(TRASH(), childTrash, 'manifest.json')
+  const childManifest = JSON.parse(fs.readFileSync(childManifestPath, 'utf8'))
+  childManifest.cascadeOf = parentSid
+  fs.writeFileSync(childManifestPath, JSON.stringify(childManifest))
+
+  const missing = '1797000000009-eeeeeee3'
+  const out = await restoreTrashBatch(makeCtx(), { trashIds: [childTrash, missing, rootTrash] })
+  assert.equal(out.ok, true)
+  assert.deepEqual(out.restored, [rootTrash, childTrash], '父必须先恢复，子随后')
+  assert.equal(out.failed.length, 1)
+  assert.equal(out.failed[0].trashId, missing)
+  // 父/子目录都回到 sessions，回收站条目消失
+  assert.equal(fs.existsSync(path.join(SESSIONS(), 'proj', parentSid)), true)
+  assert.equal(fs.existsSync(path.join(SESSIONS(), 'proj', childSid)), true)
+  assert.equal(fs.existsSync(path.join(TRASH(), rootTrash)), false)
+  assert.equal(fs.existsSync(path.join(TRASH(), childTrash)), false)
+})
+
+test('批量还原：入参校验（空/非数组/非法 id/超限）', async () => {
+  freshHome()
+  const { restoreTrashBatch } = await import('../src/session-trash.js')
+  for (const bad of [{}, { trashIds: [] }, { trashIds: 'x' }, { trashIds: ['../etc'] }]) {
+    await assert.rejects(() => restoreTrashBatch(makeCtx(), bad), err => err.status === 400 || err.status === 413, JSON.stringify(bad))
+  }
+})

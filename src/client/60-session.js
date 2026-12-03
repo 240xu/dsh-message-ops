@@ -173,12 +173,24 @@
      * @param {object} payload JSON 请求体
      * @returns {Promise<object>} readOpsJson 结果；连续两次 503 时抛本地化文案
      */
-    var postWithLockRetry = async (url, payload) => {
+    /**
+     * 为一个用户动作生成 opId（0.68.2）。
+     *
+     * 用途：写操作「已成功但响应丢失」时，用户再点一次会带着**同一个** opId 重试，
+     * 服务端据此返回首次结果而不是再写一遍（`/restore` 重复执行会追加两份重放副本）。
+     * 只要求进程内唯一，不需要密码学强度。
+     * @returns {string} 形如 `mops-<ts>-<rand>` 的动作 id
+     */
+    var newOpId = () => 'mops-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
+
+    var postWithLockRetry = async (url, payload, options) => {
+      // `options.opId`：重试时复用同一个动作 id（见 newOpId）。缺省则不带 —— 旧服务端忽略该字段。
+      const body = options && options.opId ? JSON.stringify({ ...payload, opId: options.opId }) : JSON.stringify(payload)
       const attempt = () =>
         fetchWithTimeout(url, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(payload),
+          body,
         }).then(readOpsJson)
       let r = await attempt()
       if (!r.ok && r.status === 503) {
@@ -203,13 +215,17 @@
      @param {number|null} [upToSeq] 仅 restore 用（按轮步进）
      @returns {Promise<object>} readOpsJson 结果
      */
-    var postStage = (sessionId, kind, seq, upToSeq) =>
-      postWithLockRetry('/api/message-ops/stage', {
-        sessionId,
-        kind,
-        seq,
-        ...(upToSeq === undefined || upToSeq === null ? {} : { upToSeq }),
-      })
+    var postStage = (sessionId, kind, seq, upToSeq, opId) =>
+      postWithLockRetry(
+        '/api/message-ops/stage',
+        {
+          sessionId,
+          kind,
+          seq,
+          ...(upToSeq === undefined || upToSeq === null ? {} : { upToSeq }),
+        },
+        opId ? { opId } : undefined,
+      )
 
     /**
      * 把服务端的 `stage` 叠加到行表上（0.66.2）。
@@ -271,10 +287,12 @@
      */
     var postStageOrDirect = async (sessionId, seq, kind) => {
       const mode = kind || 'revert'
-      const staged = await postStage(sessionId, mode, seq)
+      // 0.68.2：一次用户动作一个 opId；stage 与（旧服务端的）回退直写共用它。
+      const opId = newOpId()
+      const staged = await postStage(sessionId, mode, seq, undefined, opId)
       if (staged.ok) return { ...staged, staged: true }
       if (staged.status !== 404 && staged.status !== 405) return staged
-      return postWithLockRetry('/api/message-ops/' + mode, { sessionId, seq })
+      return postWithLockRetry('/api/message-ops/' + mode, { sessionId, seq }, { opId })
     }
 
     /**
@@ -286,7 +304,9 @@
       fetchWithTimeout('/api/message-ops/stage/state?sessionId=' + encodeURIComponent(sessionId)).then(readOpsJson)
 
     /** 提交该会话的 stage（真正落 marker）；返回与直接写同形（含 shadowedSeqs）。 */
-    var postStageCommit = sessionId => postWithLockRetry('/api/message-ops/stage/commit', { sessionId })
+    // 0.68.2：提交是最需要幂等的动作（提交两遍会写两条 marker），调用方传同一个 opId 即安全重试。
+    var postStageCommit = (sessionId, opId) =>
+      postWithLockRetry('/api/message-ops/stage/commit', { sessionId }, opId ? { opId } : undefined)
 
     /** 撤销该会话的 stage（免费 redo）。 */
     var postStageCancel = sessionId => postWithLockRetry('/api/message-ops/stage/cancel', { sessionId })
@@ -300,6 +320,14 @@
      */
     var postDeleteBatch = (items, cascade) =>
       postWithLockRetry('/api/message-ops/session/delete-batch', { items, cascade: cascade !== false })
+
+    /**
+     * 0.68.1（批量还原）：按 `cascadeOf` 成组恢复；逐条部分成功。
+     * @param {string[]} trashIds 要恢复的条目
+     * @returns {Promise<object>} readOpsJson 结果
+     */
+    var postRestoreBatch = trashIds =>
+      postWithLockRetry('/api/message-ops/session/restore-batch', { trashIds })
 
     /**
      * 0.68.0（一键清空回收站）：`confirm` 由服务端强制校验（不可逆动作）。

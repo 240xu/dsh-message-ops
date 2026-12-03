@@ -105,7 +105,7 @@ test('§2.4 `readOpsJson` 单点存在，且写操作 500 不再只报 HTTP xxx'
   const uses = (c.match(/\breadOpsJson\(/g) || []).length
   assert.ok(uses >= 6, `readOpsJson 消费点只有 ${uses} 处（收敛后写请求经 postWithLockRetry，其余同构点不得漏改）`)
   // 0.62.0：出口从面板内联提升为共享（60-session），面板与侧栏删除对话框共用。
-  const helperAt = c.indexOf('var postWithLockRetry = async (url, payload) =>')
+  const helperAt = c.indexOf('var postWithLockRetry = async (url, payload, options) =>')
   assert.ok(helperAt > 0, '写请求统一出口 postWithLockRetry 必须存在（503 退避重试 + 超时的唯一实现）')
   const helperBody = blockAt(c.slice(helperAt), 'var postWithLockRetry = ')
   assert.match(helperBody, /fetchWithTimeout\(/, '统一出口必须走超时封装')

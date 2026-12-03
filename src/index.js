@@ -99,11 +99,14 @@ import {
   resolveSessionTitle,
   resolveDeleteConfirmation,
   purgeAllTrash,
+  restoreTrashBatch,
   sweepDeferredPurges,
 } from './session-trash.js'
 // 0.68.0（批量删除）：级联选择与逐条编排在独立模块里（同样只用主模块已有的
 // deleteSessionToTrash 单条实现，不另写一套删除流水线）。
 import { deleteSessionsBatch } from './session-batch.js'
+// 0.68.2（幂等）：写操作可以安全重试 —— 「已成功但响应丢了」的重试直接返回首次结果。
+import { OpIdStore } from './opid-store.js'
 // 0.57.0（error-surface）：错误映射与文案单点在 errors.js —— 这里不再自己写一套，
 // 否则同一个原因在回收站/写路径/工具面上会长出不同的状态码与措辞。
 import {
@@ -2828,6 +2831,8 @@ const DEFAULT_MAX_LOG_BYTES = 64 * 1024 * 1024
 let __stageCommitDelayMs = DEFAULT_STAGE_COMMIT_DELAY_MS
 /** 会话 id → 自动提交定时器（同一会话重复 stage 时重置）。 */
 const stageTimers = new Map()
+/** 0.68.2：写操作幂等表（进程内，LRU 512 / TTL 10min）。 */
+const opIdStore = new OpIdStore()
 /** 会话 id → 在途提交（双击「提交」/ 定时器与 pre-step 撞车时共享同一个结果）。 */
 const stageCommits = new Map()
 /** 闸内部用的 stage 清理（clearStage 的别名，避免与局部变量同名）。 */
@@ -2890,6 +2895,8 @@ export const _internals = {
   assertDiskNotAhead,
   clearPendingLiveWrites: () => pendingLiveWrites.clear(),
   stageCommitsForTests: () => stageCommits,
+  // 0.68.2（幂等）：观测/清空（测试用）。
+  opIdStore,
   sweepStagesOnStartForTests: () => sweepStagesOnStart({ effect: fn => (typeof fn === 'function' ? fn() : fn) }),
   resetCapturedServicesForTests,
   registerToolTolerantly,
@@ -3846,7 +3853,8 @@ export function apply(ctx, config) {
       // 0.58.0（并发面）：请求方断开 → 排队中的等待者立刻退出（已开始写不放弃）。
       const disconnect = disconnectSignalOf(req, res)
       try {
-        return sendJson(res, 200, await opsCommit(targetCtx, mode, body.sessionId, body.seq, { signal: disconnect.signal }))
+        const out = await withOpId(body, () => opsCommit(targetCtx, mode, body.sessionId, body.seq, { signal: disconnect.signal }))
+        return sendJson(res, 200, out)
       } catch (err) {
         return sendFailure(res, err)
       } finally {
@@ -3909,10 +3917,8 @@ export function apply(ctx, config) {
               // 0.58.0（并发面）：同 revert/delete —— 断连即退出排队。
               const disconnect = disconnectSignalOf(req, res)
               try {
-                return sendJson(
-                  res,
-                  200,
-                  await opsRestore(
+                const out = await withOpId(body, () =>
+                  opsRestore(
                     targetCtx,
                     body.sessionId,
                     body.seq,
@@ -3921,6 +3927,7 @@ export function apply(ctx, config) {
                     { signal: disconnect.signal },
                   ),
                 )
+                return sendJson(res, 200, out)
               } finally {
                 disconnect.release()
               }
@@ -4025,7 +4032,8 @@ export function apply(ctx, config) {
             }
             const disconnect = disconnectSignalOf(req, res)
             try {
-              return sendJson(res, 200, await commitStage(targetCtx, body.sessionId, { signal: disconnect.signal }))
+              const out = await withOpId(body, () => commitStage(targetCtx, body.sessionId, { signal: disconnect.signal }))
+              return sendJson(res, 200, out)
             } catch (err) {
               return sendFailure(res, err)
             } finally {
@@ -4093,6 +4101,26 @@ export function apply(ctx, config) {
       'dsh-message-ops: session trash route',
     )
 
+    /**
+     * 0.68.2（幂等）：把 `body.opId` 变成「可安全重试」。
+     *
+     * 客户端为每个用户动作生成一个 opId，重试复用；服务端命中就返回首次结果，
+     * 不再执行第二遍（`/restore` 重复执行会追加两份重放副本，实测事故的一半原因）。
+     * 只缓存**成功**结果；失败照常抛，让重试真的再试一次。
+     * @param {object} body 已解析的请求体
+     * @param {Function} run 真正的执行函数（返回要回给客户端的对象）
+     * @returns {Promise<object>} 首次结果或缓存结果（附 `idempotent:true`）
+     */
+    const withOpId = async (body, run) => {
+      const opId = body && body.opId
+      if (!OpIdStore.isValid(opId)) return run()
+      const cached = opIdStore.get(opId)
+      if (cached !== undefined) return { ...cached, idempotent: true }
+      const result = await run()
+      opIdStore.set(opId, result)
+      return result
+    }
+
     const sessionAction = (path, action) =>
       targetCtx.effect(
         () =>
@@ -4109,7 +4137,9 @@ export function apply(ctx, config) {
               // 断连同样必须让等待者退出（否则一次误关标签页会占住队列位 10s）。
               const disconnect = disconnectSignalOf(req, res)
               try {
-                return sendJson(res, 200, await action(targetCtx, body, { signal: disconnect.signal }))
+                // 0.68.2：同一 opId 的重试直接返回首次结果（不再执行第二遍）。
+                const out = await withOpId(body, () => action(targetCtx, body, { signal: disconnect.signal }))
+                return sendJson(res, 200, out)
               } catch (err) {
                 return sendFailure(res, err)
               } finally {
@@ -4137,6 +4167,8 @@ export function apply(ctx, config) {
       }
       return deleteSessionsBatch(c, b, opts)
     })
+    // 0.68.1：批量还原（按 cascadeOf 成组恢复；逐条部分成功）。
+    sessionAction('/api/message-ops/session/restore-batch', (c, b, opts) => restoreTrashBatch(c, b, opts))
     // 0.68.0：回收站一键清空。`confirm:true` 是服务端强制的显式确认（不可逆动作）。
     sessionAction('/api/message-ops/session/purge-all', (c, b, opts) => {
       if (b.confirm !== true) throw new OpsError('invalid confirm (true is required to empty the trash)', 400)

@@ -230,7 +230,12 @@ test('/undo 端到端：缓存目标来自当前会话，成功后 POST 裸 uuid
     assert.equal(source.matchEnter(null, '/undo'), 'handled')
     await h.settle()
     assert.equal(posts.length, 1, '/undo 只发一次写请求')
-    assert.deepEqual({ ...posts[0], kind: undefined }, { sessionId: BARE, seq: 13, kind: undefined }, '/undo 选最后一条可见真实用户消息，sessionId 用裸 uuid')
+    // 0.68.2：写请求带 opId（幂等重试用）；断言只关心会话/目标本身。
+    assert.deepEqual(
+      { sessionId: posts[0].sessionId, seq: posts[0].seq },
+      { sessionId: BARE, seq: 13 },
+      '/undo 选最后一条可见真实用户消息，sessionId 用裸 uuid',
+    )
     // 0.66.0：/undo 现在是 stage（未写日志），文案必须如实这么说，而不是「已回滚」。
     assert.equal(toasts.at(-1).msg, '已回撤 · 尚未写入日志（可随时撤销）', 'stage 语义必须在文案上如实反映')
     assert.equal(toasts.at(-1).kind, 'ok')
@@ -241,7 +246,7 @@ test('/undo 端到端：缓存目标来自当前会话，成功后 POST 裸 uuid
     // 本地立刻标遮蔽：第二次 /undo 必须退到上一条，而不是重复打 seq 13
     assert.equal(source.matchEnter(null, '/undo'), 'handled')
     await h.settle()
-    assert.deepEqual({ ...posts[1], kind: undefined }, { sessionId: BARE, seq: 10, kind: undefined }, '被遮蔽的 seq 不得再次成为目标（防 409 重复回撤）')
+    assert.deepEqual({ sessionId: posts[1].sessionId, seq: posts[1].seq }, { sessionId: BARE, seq: 10 }, '被遮蔽的 seq 不得再次成为目标（防 409 重复回撤）')
     assert.equal(JSON.parse(h.g.localStorage.getItem(DRAFT_KEY + SID)).draft, '第一句内容')
   } finally {
     h.dispose()

@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.68.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.68.2
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -184,7 +184,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.68.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.68.2
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -256,7 +256,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.68.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.68.2
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -335,6 +335,7 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.68.0
 | POST | `/api/message-ops/session/delete` | `{sessionId, confirmTitle}` 整会话移入回收站（7 天保留；运行中 409；`confirmTitle` 必须等于 `session/info` 给出的标题） |
 | POST | `/api/message-ops/session/restore` | `{trashId}` 从回收站恢复目录与投影/工作区元数据 |
 | POST | `/api/message-ops/session/purge-all` | `{confirm: true, force?}` **一键清空回收站**：`confirm` 必须为 `true`（缺 → 400）；逐条部分成功，返回 `{total, purged[], deferred[], forced[], failed[]}`；`deferred` = 会话仍被宿主加载、重启后自动删；`force:true` 连这些也立即删；超过 500 条 → 413 |
+| POST | `/api/message-ops/session/restore-batch` | `{trashIds: [...]}` **批量还原**：按 `cascadeOf` 把「根在前、后代在后」排序后逐条恢复，逐条部分成功（缺失/损坏条目只进 `failed`），上限 500 → 413 |
 | POST | `/api/message-ops/session/delete-batch` | `{items: [{sessionId, expectedTitle}], cascade?}` **批量删除**：逐条串行、部分成功（单条失败不影响其它），返回 `{results[], summary}`；`cascade`（默认 true）连带 `origin='subagent'` 后代（深先），fork 会话不连带但会在 `kind:'note'` 里点名；上限 200 条 → 413 |
 | POST | `/api/message-ops/session/purge` | `{trashId}` 永久删除（唯一 destructive 操作） |
 
@@ -2292,6 +2293,19 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 `chmod 000` 仍能 200 返回（证明只 stat 不读盘）；重启后全量重建与增量派生结果
 `JSON.stringify` 严格相等。
 
+### 写操作幂等（`opId`）
+
+所有写端点（`revert` / `delete` / `restore` / `stage/commit` / `session/delete` / `session/restore` /
+`session/purge` / `session/delete-batch` / `session/restore-batch` / `session/purge-all`）都接受一个可选的
+`opId` 字符串：客户端为**每个用户动作**生成一个，重试时复用同一个值。
+
+- 命中（同一 opId 已成功执行过）→ 直接返回首次结果，附 `idempotent: true`，**不再执行第二遍**；
+- 只缓存**成功**结果：失败照常重试（这次可能就好了）；
+- 进程内 LRU（512 条 / TTL 10 分钟）：进程重启后重试会真的再执行一次（安全方向：最坏多写一次，绝不返回错结果）。
+
+用途：「写已成功但响应丢了」（15s 超时 / 断连 / 宿主卡顿）时用户再点一次不会再写一条 marker；
+`/restore` 尤其重要 —— 重复执行会追加两份重放副本。
+
 ### 配置项（cordis.patch.yml 的 plugin 配置）
 
 | 键 | 默认 | 说明 |
@@ -2301,6 +2315,14 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `lockWaitTimeoutMs` | 10000 | 同会话写排队上限（0–300000；0=不限） |
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.68.2 变更摘要
+
+| 项 | 问题 | 改法 |
+| --- | --- | --- |
+| **批量还原（按级联组）** | 级联删除后回收站里是「父 + 若干子」分散条目，只能逐条点恢复 | `POST /session/restore-batch {trashIds}`：按 `cascadeOf` 排序（根在前、后代在后）后逐条恢复、部分成功；设置页给每一组一个「恢复整组」按钮 |
+| **写操作幂等（`opId`）** | 「已成功但响应丢了」的重试会再写一遍；`/restore` 重复执行会追加**两份重放副本** | 客户端为每个用户动作生成 `opId`，重试复用；服务端 LRU（512 / 10min）命中即返回首次结果并标 `idempotent:true`；只缓存成功结果 |
+| 顺带 | 批量还原的排序比较函数里读清单会抛 404，一条坏 id 让整批失败 | 比较函数吞掉读取异常，坏 id 落到逐条 `failed` 里 |
 
 ## 0.68.0 变更摘要
 
