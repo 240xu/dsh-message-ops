@@ -96,7 +96,9 @@ export function readStage(sessionId) {
   let raw
   try {
     raw = fs.readFileSync(file, 'utf8')
-  } catch {
+  } catch (err) {
+    // 没有 stage 是常态；但 EACCES/EIO 之类必须留痕，否则「点回撤毫无反应」无从排查。
+    if (!(err && err.code === 'ENOENT')) console.warn('[message-ops] stage read failed:', String((err && err.message) || err))
     return null
   }
   try {
@@ -111,16 +113,35 @@ export function readStage(sessionId) {
 }
 
 /** 原子写 stage（tmp `wx` + fsync 由 rename 之前的写保证；同目录 rename 是原子的）。 */
+/** 进程内单调序号：保证「同一毫秒两次写入」不会撞同一 tmp 路径。 */
+let tmpSequence = 0
+
 export function writeStage(input) {
   const stage = validateStage(input)
   const file = stagePath(stage.sessionId)
   fs.mkdirSync(stageDir(), { recursive: true, mode: 0o700 })
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
+  // tmp 名必须**进程内唯一且可重入**：旧实现只用 `pid + Date.now()`，
+  // 同一毫秒内两次 stage（两个标签页几乎同时点回滚）会撞同一路径，
+  // 第二个 `open(...,'wx')` 抛 EEXIST —— 表现为随机的 500，且第一次的
+  // 内容还在 tmp 里没被 rename。序号 + 随机后缀同时解决撞名与跨进程同名。
+  tmpSequence = (tmpSequence + 1) % 1_000_000
+  const tmp = `${file}.${process.pid}.${Date.now()}.${tmpSequence}.${Math.random().toString(36).slice(2, 8)}.tmp`
   // 先以 `wx` 独占创建（0600）证明路径未被占用，再整体写 tmp，最后原子 rename。
   const fd = fs.openSync(tmp, 'wx', 0o600)
   fs.closeSync(fd)
-  fs.writeFileSync(tmp, JSON.stringify(stage, null, 2) + '\n')
-  fs.renameSync(tmp, file)
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(stage, null, 2) + '\n')
+    fs.renameSync(tmp, file)
+  } catch (error) {
+    // 失败必须清掉自己创建的 tmp：留着会在 stage 目录里堆积垃圾（`listStages`
+    // 只认 `.json`，不会误读，但磁盘会慢慢变脏）。
+    try {
+      fs.unlinkSync(tmp)
+    } catch {
+      /* tmp 已被 rename 或本就不存在 */
+    }
+    throw error
+  }
   return stage
 }
 
@@ -140,7 +161,8 @@ export function listStages() {
   let entries = []
   try {
     entries = fs.readdirSync(stageDir(), { withFileTypes: true })
-  } catch {
+  } catch (err) {
+    if (!(err && err.code === 'ENOENT')) console.warn('[message-ops] stage dir read failed:', String((err && err.message) || err))
     return []
   }
   const out = []
@@ -151,23 +173,6 @@ export function listStages() {
     if (stage) out.push(stage)
   }
   return out
-}
-
-/**
- * 过期 stage 的处置计划（不落盘，调用方决定提交还是丢弃）。
- * @param {number} [now] 当前时间（测试注入）
- * @returns {{commit: object[], drop: object[]}} 超过 `expiresAt` 的提交；超过 `commitAt` 但未过期的交给定时器
- */
-export function planExpiredStages(now = Date.now()) {
-  const commit = []
-  const drop = []
-  for (const stage of listStages()) {
-    if (now > stage.expiresAt) {
-      // 24h 前点的动作：用户早走了，留在日志里会变成一个没人预期的遮蔽 —— 丢弃并告警。
-      drop.push(stage)
-    }
-  }
-  return { commit, drop }
 }
 
 /** 客户端可见的 stage 摘要（不含内部时间字段之外的东西）。 */

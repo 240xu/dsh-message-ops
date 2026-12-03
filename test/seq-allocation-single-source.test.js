@@ -152,13 +152,19 @@ test('宿主刷盘追上后：写成功且 seq 连续（不撞号）', async () 
   assert.equal(marker.seq, maxSeq + 2, '发号必须排在已落盘的 end-seed 之后')
 })
 
-test('无待写事件：行为不变（正常成功）', async () => {
+test('无待写事件：正常成功（200 + 写后日志仍密集）', async () => {
   _internals.clearPendingLiveWrites()
-  const res = await post('/api/message-ops/delete', { sessionId: SID, seq: userSeq })
-  // 该会话此刻第一条用户消息已被遮蔽（上一条用例回撤过），删除要么 200 要么 409，
-  // 这里只要求「不是撞号类 409」。
-  assert.ok(res.status === 200 || res.status === 409, JSON.stringify(res.body))
-  if (res.status === 409) assert.doesNotMatch(String(res.body.error), /still flushing/)
-  const after = readSessionFile(file)
+  // 用**独立会话**：上面两条用例已经把 SID 的第一条用户消息遮蔽掉了，复用会拿到
+  // 「目标已不可见」的 409 —— 那条断言允许 409，等于这条用例永远无法变红。
+  const SID2 = 'session-5e000000-0000-4000-8000-000000000002'
+  const dir2 = path.join(HOME, 'sessions', SLUG, SID2)
+  fs.mkdirSync(dir2, { recursive: true })
+  const file2 = path.join(dir2, 'session.v4.jsonl.zstd')
+  const ev2 = buildEvents(2)
+  fs.writeFileSync(file2, encodeSessionFile({ type: 'session', version: 4, id: SID2, createdAt: 1, cwd: CWD, isSeeded: false, delegationDepth: 0 }, ev2))
+  const target2 = ev2.find(e => e.type === 'user/message').seq
+  const res = await post('/api/message-ops/delete', { sessionId: SID2, seq: target2 })
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  const after = readSessionFile(file2)
   assert.equal(checkEventSeqDensity(after.events).ok, true)
 })

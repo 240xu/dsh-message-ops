@@ -325,7 +325,12 @@
               .catch(() => {})
             // 多客户端/刷新后同步：服务端 stage 才是权威，本地按它重建横幅。
             if (data && data.stage) {
-              setStaged({ kind: data.stage.kind, seq: data.stage.seq, upToSeq: data.stage.upToSeq, fromServer: true })
+              setStaged({
+                kind: data.stage.kind,
+                seq: data.stage.seq,
+                upToSeq: data.stage.upToSeq,
+                fromServer: true,
+              })
             } else {
               setStaged(prev => (prev && prev.fromServer ? null : prev))
             }
@@ -1237,6 +1242,19 @@
         return [visible, shadowed, total]
       }, [messages])
 
+      // 待提交动作影响多少行：从**本地行表**算（服务端只给摘要，不给计数；
+      // 增量响应里的计数也只是「本次返回的行」，不可用）。
+      const stagedCount = useMemo(() => {
+        if (!staged) return 0
+        let n = 0
+        for (const m of messages) {
+          if (!m || m.role === 'system' || !Number.isSafeInteger(m.seq)) continue
+          const hit = staged.kind === 'delete' ? m.seq === staged.seq : m.seq >= staged.seq
+          if (hit && !m.shadowed) n += 1
+        }
+        return n
+      }, [staged, messages])
+
       if (!open) return null
 
       // 0.54.0：回收站专用入口下 target 为 null，所有渲染期 `target.*` 取值统一走它。
@@ -1435,7 +1453,13 @@
               ? React.createElement(
                   'div',
                   { className: 'mopsBanner warn', role: 'status' },
-                  React.createElement('span', null, t('panel.stagePending', { n: String(staged.count || '') })),
+                  React.createElement(
+                    'span',
+                    null,
+                    stagedCount > 0
+                      ? t('panel.stagePending', { n: String(stagedCount) })
+                      : t('panel.stagePendingBare'),
+                  ),
                   React.createElement(
                     'button',
                     {

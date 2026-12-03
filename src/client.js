@@ -954,6 +954,7 @@ window.__ModuleLoader__.load({
       'panel.forcePurge': '仍然立即删除',
       'panel.forcePurgeConfirm': '再次点击确认强制删除',
       'undo.staged': '已回撤 · 尚未写入日志（可随时撤销）',
+      'panel.stagePendingBare': '回撤中 · 尚未写入日志（可随时撤销）',
       'panel.stagePending': '已回撤 {n} 条 · 尚未写入日志（可随时撤销）',
       'panel.stageCommit': '立即提交',
       'panel.stageCancel': '撤销',
@@ -1146,6 +1147,7 @@ window.__ModuleLoader__.load({
       'panel.forcePurge': 'Delete now anyway',
       'panel.forcePurgeConfirm': 'Click again to force deletion',
       'undo.staged': 'Rolled back · not written yet (you can undo)',
+      'panel.stagePendingBare': 'Rolling back · not written yet (you can undo)',
       'panel.stagePending': 'Rolled back {n} message(s) · not written yet (you can still undo)',
       'panel.stageCommit': 'Commit now',
       'panel.stageCancel': 'Undo',
@@ -1883,7 +1885,12 @@ window.__ModuleLoader__.load({
               .catch(() => {})
             // 多客户端/刷新后同步：服务端 stage 才是权威，本地按它重建横幅。
             if (data && data.stage) {
-              setStaged({ kind: data.stage.kind, seq: data.stage.seq, upToSeq: data.stage.upToSeq, fromServer: true })
+              setStaged({
+                kind: data.stage.kind,
+                seq: data.stage.seq,
+                upToSeq: data.stage.upToSeq,
+                fromServer: true,
+              })
             } else {
               setStaged(prev => (prev && prev.fromServer ? null : prev))
             }
@@ -2795,6 +2802,19 @@ window.__ModuleLoader__.load({
         return [visible, shadowed, total]
       }, [messages])
 
+      // 待提交动作影响多少行：从**本地行表**算（服务端只给摘要，不给计数；
+      // 增量响应里的计数也只是「本次返回的行」，不可用）。
+      const stagedCount = useMemo(() => {
+        if (!staged) return 0
+        let n = 0
+        for (const m of messages) {
+          if (!m || m.role === 'system' || !Number.isSafeInteger(m.seq)) continue
+          const hit = staged.kind === 'delete' ? m.seq === staged.seq : m.seq >= staged.seq
+          if (hit && !m.shadowed) n += 1
+        }
+        return n
+      }, [staged, messages])
+
       if (!open) return null
 
       // 0.54.0：回收站专用入口下 target 为 null，所有渲染期 `target.*` 取值统一走它。
@@ -2993,7 +3013,13 @@ window.__ModuleLoader__.load({
               ? React.createElement(
                   'div',
                   { className: 'mopsBanner warn', role: 'status' },
-                  React.createElement('span', null, t('panel.stagePending', { n: String(staged.count || '') })),
+                  React.createElement(
+                    'span',
+                    null,
+                    stagedCount > 0
+                      ? t('panel.stagePending', { n: String(stagedCount) })
+                      : t('panel.stagePendingBare'),
+                  ),
                   React.createElement(
                     'button',
                     {
@@ -4646,26 +4672,34 @@ window.__ModuleLoader__.load({
      */
     var applyStageToRows = (rows, stage) => {
       if (!Array.isArray(rows)) return rows
-      if (stage && stage.kind === 'restore') return rows
-      const hasStage = !!stage
+      const kind = stage && stage.kind
+      // restore 是「追加内容」，不改变任何既有行的可见性。
+      if (kind === 'restore') return rows
       let touched = false
       const next = rows.map(row => {
         if (!row || !Number.isSafeInteger(row.seq)) return row
-        if (!hasStage) {
-          // stage 消失（撤销 / 提交后服务端已把它写进日志）→ 把纯本地叠加的那部分还原。
-          // 只有「本来没被遮蔽、是被 stage 标上的」才需要还原；`stagedWasShadowed`
-          // 记录了叠加前服务端的真实值，避免把早已遮蔽的行错误地放出来。
-          if (row.staged !== true) return row
+        const hit = kind ? (kind === 'delete' ? row.seq === stage.seq : row.seq >= stage.seq) : false
+        if (hit) {
+          // 服务端在**全量**响应里也会带 `staged:true`（但没有 `shadowed`）——不能
+          // 因为「已经有 staged 标记」就跳过，否则面板的 `!shadowed` 过滤会把它照常显示。
+          // 这里统一归一化成「staged + shadowed + 不可见」，并记住叠加前的真实遮蔽态。
+          if (row.staged === true && row.shadowed === true) return row
           touched = true
-          const restored = { ...row, staged: false, visible: row.stagedWasShadowed !== true }
-          restored.shadowed = row.stagedWasShadowed === true
-          delete restored.stagedWasShadowed
-          return restored
+          return {
+            ...row,
+            staged: true,
+            stagedWasShadowed: row.staged === true ? row.stagedWasShadowed === true : row.shadowed === true,
+            shadowed: true,
+            visible: false,
+          }
         }
-        const hit = stage.kind === 'delete' ? row.seq === stage.seq : row.seq >= stage.seq
-        if (!hit || row.staged === true) return row
+        // stage 已撤销 / 换成了更早的目标：把**不再命中**的行还原。
+        if (row.staged !== true) return row
         touched = true
-        return { ...row, staged: true, stagedWasShadowed: row.shadowed === true, shadowed: true, visible: false }
+        const restored = { ...row, staged: false, visible: row.stagedWasShadowed !== true }
+        restored.shadowed = row.stagedWasShadowed === true
+        delete restored.stagedWasShadowed
+        return restored
       })
       return touched ? next : rows
     }

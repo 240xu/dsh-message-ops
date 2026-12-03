@@ -84,13 +84,11 @@ import {
 import { readPrefs, writePrefs, TRASH_LOCATIONS } from './prefs.js'
 import {
   DEFAULT_STAGE_COMMIT_DELAY_MS,
-  STAGE_KINDS,
   bareStageId,
   clearStage,
   listStages,
   readStage,
   stageSummary,
-  validateStage,
   writeStage,
 } from './stage-store.js'
 import {
@@ -403,31 +401,23 @@ function disconnectSignalOf(req, res) {
 }
 
 /**
- * 0.66.0（opencode 级回撤）：把「待提交动作」叠加到 `/messages` 的响应上。
+ * 0.66.3（opencode 级回撤）：把「待提交动作」摘要叠加到 `/messages` 的响应上。
  *
- * - `kind:'revert'` → `seq >= stage.seq` 的行标记 `staged:true`（尚未写进日志，
- *   所以 `shadowed` 保持原值；客户端据 `staged` 立即隐藏并显示「待提交」）；
- * - `kind:'delete'` → 只有 `seq === stage.seq` 那一行；
- * - `kind:'restore'` → 行不变（恢复是追加内容），只下发 `stage` 供 UI 显示。
- * 返回新对象，不修改传入的 payload。
+ * 只给**摘要**（`stage`），行级标记由客户端 `applyStageToRows` 本地推导 —— 这样
+ * `since` 增量不必因为「有人点了回滚」而降级成全量，撤销时也能按叠加前的真实
+ * 遮蔽态精确还原。返回新对象，不修改传入的 payload。
  * @param {object} payload opsList 的结果
  * @param {object|null} stage 当前 stage（`readStage` 的返回）
- * @returns {object} 叠加后的 payload（附加 `stage` / `stagedCount`）
+ * @returns {object} 叠加后的 payload（附加 `stage`）
  */
 function stageOverlayOf(payload, stage) {
   if (!payload || typeof payload !== 'object') return payload
   if (!stage) return payload
-  const summary = stageSummary(stage)
-  if (stage.kind === 'restore' || !Array.isArray(payload.messages)) return { ...payload, stage: summary }
-  let stagedCount = 0
-  const messages = payload.messages.map(row => {
-    if (!row || !Number.isSafeInteger(row.seq)) return row
-    const hit = stage.kind === 'delete' ? row.seq === stage.seq : row.seq >= stage.seq
-    if (!hit) return row
-    stagedCount += 1
-    return { ...row, staged: true }
-  })
-  return { ...payload, messages, stage: summary, stagedCount }
+  // 0.66.3：**只**下发 stage 摘要，不再往行上打 `staged`。
+  //  - 行级标记会让「撤销后还原」失去叠加前的真实遮蔽态（`stagedWasShadowed` 缺失）
+  //    → 客户端可能把早已遮蔽的行错误放出来；
+  //  - 与 README/客户端注释的约定保持一致（客户端 `applyStageToRows` 本地推导）。
+  return { ...payload, stage: stageSummary(stage) }
 }
 
 /** 从 `agent/pre-step` 的 payload 取会话 id（宿主 0.2.2/0.2.3 都是 `agent.session.header.id`）。 */
@@ -450,19 +440,33 @@ function stageSessionIdOfAgent(agent) {
  * @returns {Promise<object>} 写路径的结果（附加 `staged:true`）
  */
 async function commitStage(ctx, sessionId, opts = {}) {
-  const stage = readStage(sessionId)
-  if (!stage) throw new OpsError('no staged action for this session', 404)
-  const result =
-    stage.kind === 'restore'
-      ? await opsRestore(ctx, sessionId, stage.seq, stage.upToSeq === null ? undefined : stage.upToSeq, false, opts)
-      : await opsCommit(ctx, stage.kind, sessionId, stage.seq, opts)
-  clearStage(sessionId)
-  const timer = stageTimers.get(bareStageId(sessionId))
-  if (timer) {
-    clearTimeout(timer)
-    stageTimers.delete(bareStageId(sessionId))
+  const key = bareStageId(sessionId)
+  // 同一会话同时只跑一次提交：双击「立即提交」、自动提交定时器与 `agent/pre-step`
+  // 完全可能同时触发；两次都写会让第二次撞上「目标已被遮蔽」的 409，用户看到莫名
+  // 失败。这里共享同一个在途 promise（后到者拿到同样的结果）。
+  const inflight = stageCommits.get(key)
+  if (inflight) return inflight
+  const run = (async () => {
+    const stage = readStage(sessionId)
+    if (!stage) throw new OpsError('no staged action for this session', 404)
+    const result =
+      stage.kind === 'restore'
+        ? await opsRestore(ctx, sessionId, stage.seq, stage.upToSeq === null ? undefined : stage.upToSeq, false, opts)
+        : await opsCommit(ctx, stage.kind, sessionId, stage.seq, opts)
+    clearStage(sessionId)
+    const timer = stageTimers.get(key)
+    if (timer) {
+      clearTimeout(timer)
+      stageTimers.delete(key)
+    }
+    return { ...result, staged: true }
+  })()
+  stageCommits.set(key, run)
+  try {
+    return await run
+  } finally {
+    if (stageCommits.get(key) === run) stageCommits.delete(key)
   }
-  return { ...result, staged: true }
 }
 
 /**
@@ -472,16 +476,18 @@ async function commitStage(ctx, sessionId, opts = {}) {
  * @param {object} stage 刚写入的 stage
  * @returns {void}
  */
-function scheduleStageCommit(ctx, stage) {
+function scheduleStageCommit(ctx, stage, delayMs) {
   const key = bareStageId(stage.sessionId)
   const existing = stageTimers.get(key)
   if (existing) clearTimeout(existing)
   stageTimers.delete(key)
-  if (!(__stageCommitDelayMs > 0)) return
-  const delay = Math.max(0, stage.createdAt + __stageCommitDelayMs - Date.now())
+  if (!(__stageCommitDelayMs > 0) && delayMs === undefined) return
+  const delay = Number.isSafeInteger(delayMs) && delayMs >= 0 ? delayMs : Math.max(0, stage.createdAt + __stageCommitDelayMs - Date.now())
   const timer = setTimeout(() => {
     stageTimers.delete(key)
     commitStage(ctx, stage.sessionId, { reason: 'auto' }).catch(error => {
+      // 404 = 用户在定时器到点前已经撤销/提交了，属正常竞态，不打警告。
+      if (error && error.status === 404) return
       console.warn('[message-ops] staged action auto-commit failed:', String((error && error.message) || error))
     })
   }, delay)
@@ -506,7 +512,10 @@ function sweepStagesOnStart(ctx) {
       }
       continue
     }
-    scheduleStageCommit(ctx, stage)
+    // 用**该 stage 自己的 commitAt**（0.66.3）：旧实现按「当前配置」重算延迟，
+    // 换过配置或 stage 由更早版本写入时会误判；commitAt 已过则立即提交。
+    const remaining = Math.max(0, stage.commitAt - Date.now())
+    scheduleStageCommit(ctx, stage, remaining)
   }
 }
 
@@ -2770,6 +2779,8 @@ const DEFAULT_MAX_LOG_BYTES = 64 * 1024 * 1024
 let __stageCommitDelayMs = DEFAULT_STAGE_COMMIT_DELAY_MS
 /** 会话 id → 自动提交定时器（同一会话重复 stage 时重置）。 */
 const stageTimers = new Map()
+/** 会话 id → 在途提交（双击「提交」/ 定时器与 pre-step 撞车时共享同一个结果）。 */
+const stageCommits = new Map()
 /** 磁盘写「读-规划-追加」冲突时的重试次数（冲突来自宿主自己的 live flush）。 */
 const DISK_WRITE_ATTEMPTS = 3
 /** 0.66.0 测试钩子：在「追加前校验」之前执行（测试用它模拟宿主中途追加）。 */
@@ -2827,6 +2838,7 @@ export const _internals = {
   diskTailMaxSeq,
   assertDiskNotAhead,
   clearPendingLiveWrites: () => pendingLiveWrites.clear(),
+  stageCommitsForTests: () => stageCommits,
   resetCapturedServicesForTests,
   registerToolTolerantly,
   runLiveScript,
@@ -3507,7 +3519,8 @@ function registerToolTolerantly(ctx, loadDefineTool) {
  * 让经 `--trusted-host` 暴露的站点仍可用 —— 与宿主判定同条件（同源 + BrowserAuth cookie）。
  *
  * @param {unknown} config cordis 传入的插件配置
- * @returns {{trustedHosts: string[], maxLogBytes: number, lockWaitTimeoutMs: number}} 规范化后的配置
+ * @returns {{trustedHosts: string[], maxLogBytes: number, lockWaitTimeoutMs: number,
+ *   exposeAgentTool: boolean, stageCommitDelayMs: number}} 规范化后的配置
  * @throws {Error} 配置形状非法时 fail loud（不静默忽略）
  */
 export function validateConfig(config) {
@@ -3876,7 +3889,7 @@ export function apply(ctx, config) {
                 // 与 opencode 的 `SessionPrompt.assertNotBusy` 对齐：会话正在跑回合时
                 // 不允许登记待提交动作 —— 否则提交会在回合中途改 surface，宿主拒绝整份日志。
                 if (isRunning(targetCtx, body.sessionId)) {
-                  return sendJson(res, 409, { ok: false, error: 'session is running; stop it before staging a rollback' })
+                  return sendJson(res, 409, { ok: false, error: 'session is running; stop it first' })
                 }
                 const stage = writeStage({
                   sessionId: body.sessionId,
@@ -3909,9 +3922,14 @@ export function apply(ctx, config) {
           handler: async (req, res) => {
             if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
             if (!(await fence(targetCtx, req, res))) return
-            const url = new URL(req.url, 'http://localhost')
-            const sid = url.searchParams.get('sessionId') || ''
-            return sendJson(res, 200, { ok: true, stage: stageSummary(readStage(sid)) })
+            try {
+              const url = new URL(req.url, 'http://localhost')
+              const sid = url.searchParams.get('sessionId') || ''
+              return sendJson(res, 200, { ok: true, stage: stageSummary(readStage(sid)) })
+            } catch (err) {
+              const pub = publicErrorOf(err, errorStatusOf(err))
+              return sendJson(res, pub.status, { ok: false, error: pub.error })
+            }
           },
         }),
       'dsh-message-ops: stage state route',
@@ -3926,7 +3944,7 @@ export function apply(ctx, config) {
             if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
             const body = await stageBody(req, res)
             if (body === undefined) return undefined
-            if (typeof body.sessionId !== 'string' || body.sessionId.length === 0) {
+            if (typeof body.sessionId !== 'string' || body.sessionId.length === 0 || !isSessionId(body.sessionId)) {
               return sendJson(res, 400, { ok: false, error: 'invalid sessionId' })
             }
             const disconnect = disconnectSignalOf(req, res)
@@ -4141,7 +4159,15 @@ export function apply(ctx, config) {
       if (!readStage(sid)) return next()
       if (payload && payload.signal && payload.signal.aborted) return next()
       try {
-        await commitStage(ctx, sid, { signal: payload && payload.signal, reason: 'pre-step' })
+        const out = await commitStage(ctx, sid, { signal: payload && payload.signal, reason: 'pre-step' })
+        // live 路径提交会**同步**更新宿主 surface，因此本轮请求看到的是截断后的历史。
+        // 若回落到磁盘路径（宿主没加载该会话 / 服务不可见），宿主 surface 还是旧的 ——
+        // 这时放行等于让模型看到用户已经回撤的内容（正是用户报的「视觉与实际不符」）。
+        // 宁可 reject 这一轮（宿主记为 blocked），也不静默给出错误上下文。
+        if (out && out.disk === true) {
+          console.warn('[message-ops] staged action committed via the disk path; blocking this step so the model cannot see the rolled-back tail')
+          return { kind: 'reject' }
+        }
       } catch (error) {
         console.warn(
           '[message-ops] staged action could not be committed before the step; rejecting this turn:',

@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.66.2
+dsh plugin --profile web add @240xu/dsh-message-ops@0.66.3
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -184,7 +184,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.66.2
+dsh plugin --profile web add @240xu/dsh-message-ops@0.66.3
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -325,7 +325,7 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.64.0
 | POST | `/api/message-ops/revert`  | `{sessionId, seq}` 回滚到该条（含） |
 | POST | `/api/message-ops/delete`  | `{sessionId, seq}` 仅遮蔽该条 |
 | POST | `/api/message-ops/restore` | `{sessionId, seq, upToSeq?}` 回滚恢复：`seq` 为某次 revert/delete **标记事件**的 seq（不是消息 seq）；`upToSeq` 指定只恢复到某一轮（贴条按轮恢复用它），省略=恢复该标记下所有待恢复轮 |
-| POST | `/api/message-ops/stage` | `{sessionId, kind: revert\|delete\|restore, seq, upToSeq?, opId?}` 只写**待提交动作**元数据（`<DSH_HOME>/message-ops/stage/<id>.json`，不读日志、~1ms）；界面据此立即隐藏行。已有 stage 时覆盖 |
+| POST | `/api/message-ops/stage` | `{sessionId, kind: revert\|delete\|restore, seq, upToSeq?}` 只写**待提交动作**元数据（`<DSH_HOME>/message-ops/stage/<id>.json`，不读日志、~1ms）；界面据此立即隐藏行。已有 stage 时覆盖 |
 | GET | `/api/message-ops/stage/state` | `?sessionId=` 只读：当前待提交动作摘要（`kind/seq/upToSeq/createdAt/commitAt/expiresAt`），无则 `stage:null` |
 | POST | `/api/message-ops/stage/commit` | `{sessionId}` 提交：真正写 marker/replay，返回与 `/revert`、`/delete`、`/restore` 同形（含 `shadowedSeqs`/`cursor`）；成功后清除 stage，失败保留以便重试（404 = 没有 stage） |
 | POST | `/api/message-ops/stage/cancel` | `{sessionId}` 撤销（= opencode 的 `/redo`）：只删 stage 文件，日志零改动；返回 `{cancelled}`（无 stage 时 `false`） |
@@ -2290,12 +2290,22 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 `chmod 000` 仍能 200 返回（证明只 stat 不读盘）；重启后全量重建与增量派生结果
 `JSON.stringify` 严格相等。
 
+### 配置项（cordis.patch.yml 的 plugin 配置）
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `trustedHosts` | `[]` | 反代/`--trusted-host` 部署时放宽来源判定（0.61.0 起只作记录，宿主负责准入） |
+| `maxLogBytes` | 64MB | 全量读盘上限（1MB–1GB）；超限的会话走只读尾窗 |
+| `lockWaitTimeoutMs` | 10000 | 同会话写排队上限（0–300000；0=不限） |
+| `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
+| `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
 ## 0.66.2 变更摘要
 
 | 项 | 问题 | 改法 |
 | --- | --- | --- |
 | **回滚标记会逼宿主重写系统提示** | marker 的 `source` 只有 `kind:'system-prompt'`；宿主 `dsh-system-prompt` 投影对 `sections === undefined` 会置 `sections:[] + needsRebuild:true`，下一轮**重写整个系统提示节点**（头部 replace），一旦任何 section 变化就打掉模型侧前缀缓存 | marker/notice 的 `source` 显式带 `sections: []`（宿主投影据此 `return state` 零改动）；用宿主源码直测新旧两种写法的投影结果，并入回归锁 |
-| **stage 让增量缓存全部失效** | 有 stage 时 `/messages` 强制 `full:true` → 一个人点回滚，所有客户端的 `since` 缓存作废 | 服务端只下发 `stage` 摘要，客户端 `applyStageToRows` 本地推导；撤销时按 `stagedWasShadowed` 精确还原 |
+| **stage 让增量缓存全部失效** | 有 stage 时 `/messages` 强制 `full:true` → 一个人点回滚，所有客户端的 `since` 缓存作废 | 服务端只下发 `stage` 摘要（**不再**在行上打 `staged`），客户端 `applyStageToRows` 本地推导；撤销时按 `stagedWasShadowed` 精确还原 |
 | 实测 | — | 6001 行夹具：全量 3.69MB/509ms；增量 36.8KB/14ms；**有 stage 时仍 36.8KB/14ms（`full=false`）** |
 
 ## 0.66.1 变更摘要

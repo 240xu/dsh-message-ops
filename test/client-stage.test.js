@@ -135,3 +135,43 @@ test('提交：POST /stage/commit，按服务端精确集合落定，横幅换�
     timers.restore()
   }
 })
+
+test('真实服务端载荷：行上已带 staged（但 shadowed:false）也必须被隐藏', async () => {
+  const timers = quarantineTimers()
+  // 模拟 0.66 服务端：stage 存在时行带 `staged:true`，但**不设** shadowed。
+  const stagedRows = [
+    { seq: 2, role: 'user', visible: true, shadowed: false, snippet: '问2', fullText: '问2' },
+    { seq: 3, role: 'assistant', visible: true, shadowed: false, snippet: '答3' },
+    { seq: 4, role: 'user', visible: true, shadowed: false, snippet: '问4', fullText: '问4', staged: true },
+    { seq: 5, role: 'assistant', visible: true, shadowed: false, snippet: '答5', staged: true },
+  ]
+  const fetch = async url => {
+    const s = String(url)
+    if (s.startsWith('/api/message-ops/messages')) {
+      return res(200, {
+        ok: true,
+        stageSupported: true,
+        stage: { kind: 'revert', seq: 4, upToSeq: null, createdAt: 1, commitAt: 2, expiresAt: 3 },
+        session: { id: BARE, title: '面板会话', confirmTitle: '面板会话' },
+        running: false,
+        total: 4,
+        visibleCount: 4,
+        shadowedCount: 0,
+        messages: stagedRows,
+      })
+    }
+    if (s.startsWith('/api/message-ops/stage/state')) return res(200, { ok: true, stage: { kind: 'revert', seq: 4 } })
+    return res(200, { ok: true })
+  }
+  const h = mountClient(src, { fetch })
+  try {
+    await openPanel(h)
+    assert.match(h.text(), /问2/, '目标之前的行必须可见')
+    assert.doesNotMatch(h.text(), /问4/, '带 staged 标记的行必须按截断语义隐藏')
+    assert.doesNotMatch(h.text(), /答5/)
+    assert.match(h.text(), /尚未写入日志/, '必须显示待提交横幅')
+  } finally {
+    h.dispose()
+    timers.restore()
+  }
+})

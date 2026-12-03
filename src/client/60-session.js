@@ -227,26 +227,34 @@
      */
     var applyStageToRows = (rows, stage) => {
       if (!Array.isArray(rows)) return rows
-      if (stage && stage.kind === 'restore') return rows
-      const hasStage = !!stage
+      const kind = stage && stage.kind
+      // restore 是「追加内容」，不改变任何既有行的可见性。
+      if (kind === 'restore') return rows
       let touched = false
       const next = rows.map(row => {
         if (!row || !Number.isSafeInteger(row.seq)) return row
-        if (!hasStage) {
-          // stage 消失（撤销 / 提交后服务端已把它写进日志）→ 把纯本地叠加的那部分还原。
-          // 只有「本来没被遮蔽、是被 stage 标上的」才需要还原；`stagedWasShadowed`
-          // 记录了叠加前服务端的真实值，避免把早已遮蔽的行错误地放出来。
-          if (row.staged !== true) return row
+        const hit = kind ? (kind === 'delete' ? row.seq === stage.seq : row.seq >= stage.seq) : false
+        if (hit) {
+          // 服务端在**全量**响应里也会带 `staged:true`（但没有 `shadowed`）——不能
+          // 因为「已经有 staged 标记」就跳过，否则面板的 `!shadowed` 过滤会把它照常显示。
+          // 这里统一归一化成「staged + shadowed + 不可见」，并记住叠加前的真实遮蔽态。
+          if (row.staged === true && row.shadowed === true) return row
           touched = true
-          const restored = { ...row, staged: false, visible: row.stagedWasShadowed !== true }
-          restored.shadowed = row.stagedWasShadowed === true
-          delete restored.stagedWasShadowed
-          return restored
+          return {
+            ...row,
+            staged: true,
+            stagedWasShadowed: row.staged === true ? row.stagedWasShadowed === true : row.shadowed === true,
+            shadowed: true,
+            visible: false,
+          }
         }
-        const hit = stage.kind === 'delete' ? row.seq === stage.seq : row.seq >= stage.seq
-        if (!hit || row.staged === true) return row
+        // stage 已撤销 / 换成了更早的目标：把**不再命中**的行还原。
+        if (row.staged !== true) return row
         touched = true
-        return { ...row, staged: true, stagedWasShadowed: row.shadowed === true, shadowed: true, visible: false }
+        const restored = { ...row, staged: false, visible: row.stagedWasShadowed !== true }
+        restored.shadowed = row.stagedWasShadowed === true
+        delete restored.stagedWasShadowed
+        return restored
       })
       return touched ? next : rows
     }

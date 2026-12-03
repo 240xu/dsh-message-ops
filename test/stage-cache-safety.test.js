@@ -20,7 +20,6 @@ process.env.DSH_HOME = HOME
 
 const { encodeSessionFile, checkEventSeqDensity } = await import('../src/session-file.js')
 const { apply, _internals } = await import('../src/index.js')
-const { messageSource } = await import('../src/ops-core.js')
 
 const SID = 'session-7d000000-0000-4000-8000-000000000001'
 const BASE = 1799000000000
@@ -105,14 +104,6 @@ async function call(method, url, body) {
 const get = url => call('GET', url)
 const post = (p, b) => call('POST', p, JSON.stringify(b))
 
-test('① 系统标记的 source 必带 sections: []（否则宿主会重写系统提示）', () => {
-  const source = messageSource('system', 4)
-  assert.equal(source.kind, 'system-prompt')
-  assert.deepEqual(source.sections, [], '必须显式空数组：`undefined` 会让宿主置 needsRebuild')
-  // 用宿主投影的等价判据：sections === [] 且无 reset → 状态不变
-  assert.equal(source.reset, undefined, '不得带 reset（reset 会触发重建）')
-})
-
 test('①b 回滚 marker 落盘后仍满足格式闸（密度 + system-prompt source + 合法 sections）', async () => {
   const users = events(30).filter(e => e.type === 'user/message').map(e => e.seq)
   const target = users[0]
@@ -154,4 +145,21 @@ test('② 有 stage 时 /messages?since= 仍是增量（不强制全量）', asy
   const fullBytes = JSON.stringify(full.body).length
   assert.ok(bytes < fullBytes / 4, `有 stage 的增量响应不得接近全量：${bytes}B vs 全量 ${fullBytes}B`)
   await post('/api/message-ops/stage/cancel', { sessionId: SID2 })
+})
+
+test('③ stage 写入可重入：同一毫秒内连续两次写入都不失败（tmp 名唯一）', async () => {
+  const { writeStage, stagePath, clearStage } = await import('../src/stage-store.js')
+  const ids = ['session-7d000000-0000-4000-8000-00000000000a', 'session-7d000000-0000-4000-8000-00000000000b']
+  const results = []
+  for (const [i, id] of ids.entries()) {
+    results.push(writeStage({ sessionId: id, kind: 'revert', seq: 5 + i, ttlMs: 0 }))
+  }
+  // 同一会话再写一次（覆盖）：仍必须成功
+  results.push(writeStage({ sessionId: ids[0], kind: 'delete', seq: 7, ttlMs: 0 }))
+  assert.equal(results.length, 3)
+  for (const id of ids) clearStage(id)
+  // 目录里不得留下任何 tmp 垃圾
+  const { stageDir } = await import('../src/stage-store.js')
+  const leftovers = fs.readdirSync(stageDir()).filter(n => n.endsWith('.tmp'))
+  assert.deepEqual(leftovers, [], '不得留下 tmp 文件')
 })

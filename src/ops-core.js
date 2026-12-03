@@ -181,7 +181,7 @@ const PRODUCER_KIND = `plugin:${PLUGIN_NAME}` // 迁移后的 v4 形态
  *
  * @param {number|undefined} version 目标日志的 header.version（4 = v4；其余按 v3 形状）
  */
-export function messageSource(role, version) {
+function messageSource(role, version) {
   const r = role ?? 'system'
   // ⚠️ role=system 只能写 "system-prompt"：Session 运行时层（dsh-session/lib/index.js:1206）
   // 对 `system/message` 要求 kind **严格等于** "system-prompt"，比 v4 格式闸更严，

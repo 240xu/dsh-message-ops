@@ -10,8 +10,10 @@
 | --- | --- | --- |
 | 0.65.0 | 已发布 | 精确遮蔽集、免重拉、seq 撞号「第一半」、离线修复工具 |
 | 0.66.0 | 已发布 | 服务端 stage（opencode 级回撤）、seq 撞号三道防线、`agent/pre-step` 闸 |
-| 0.66.x（本轮） | 工作树 | running 闸、回填前移、`/undo` 走 stage、精确集合、文档与真机语义校验 |
-| 0.67.0 | 待做 | 删除 UX（官方 danger seam + 勾选确认）、批量删除 + 子代理级联、一键清空回收站、`/redo` 取消 stage、`view=rows`、增量日志索引 |
+| 0.66.1 | 已发布 | running 闸、回填前移、`/undo` 走 stage、opencode 语义审计 |
+| 0.66.2 | 已发布 | marker 带 `sections:[]`（系统提示零改动）、stage 不再打断增量缓存 |
+| 0.66.3（本轮） | 工作树 | 规范审计整改：服务端不再打行级 `staged`、撤销精确还原、stage 计数本地推导、tmp 撞名/清理、提交单飞、pre-step 磁盘路径 reject、测试去假绿 |
+| 0.67.0 | 待做 | 删除 UX（官方 danger seam + 勾选确认）、批量删除 + 子代理级联、一键清空回收站、`/redo` 取消 stage、`view=rows`、增量日志索引、`opId` 幂等表 |
 | 0.68.0 | 待做 | 批量还原、持久 seq 索引、R9 遮蔽口径、可观测性 |
 
 测试基线：**1267 tests / 1263 pass / 4 skip / 0 fail**；三闸 PASS；client 构建字节可复现。
