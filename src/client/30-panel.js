@@ -931,6 +931,14 @@
                 ),
               )
               setStaged({ kind: mode, seq: picked.seq, upToSeq: null, count: String(count), fromServer: false })
+              // opencode 语义：回滚那一刻就把原文放回输入框（不等提交）。
+              if (mode === 'revert' && picked.role === 'user') {
+                try {
+                  refillComposer(actionSid, picked.seq)
+                } catch {
+                  /* non-blocking */
+                }
+              }
               setConfirmAction(null)
               setDone('')
               setBusy('')
@@ -1023,13 +1031,7 @@
           setMessages(prev =>
             prev.map(m => (exact ? (exact.includes(m.seq) ? { ...m, shadowed: true, visible: false, staged: false } : m) : { ...m, staged: false })),
           )
-          if (staged.kind === 'revert' && staged.role === 'user') {
-            try {
-              refillComposer(actionSid, staged.seq)
-            } catch {
-              /* non-blocking */
-            }
-          }
+
           setStaged(null)
           const msg = t('panel.stageCommitted')
           setDone(msg)

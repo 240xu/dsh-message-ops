@@ -212,6 +212,24 @@
       })
 
     /**
+     * 「优先 stage，旧服务端则直接写」的统一出口（0.66.0）。
+     *
+     * 先用 `POST /stage`：命中 → 返回 `{ok, staged:true, stage}`，调用方据此做即时截断；
+     * 旧服务端会 404/405 → 退回 `POST /revert`（旧行为，同步写）。
+     * @param {string} sessionId 会话 id
+     * @param {number} seq 目标 seq
+     * @param {'revert'|'delete'} [kind] 动作类型（缺省 revert）
+     * @returns {Promise<object>} readOpsJson 结果（含 `staged` 标记）
+     */
+    var postStageOrDirect = async (sessionId, seq, kind) => {
+      const mode = kind || 'revert'
+      const staged = await postStage(sessionId, mode, seq)
+      if (staged.ok) return { ...staged, staged: true }
+      if (staged.status !== 404 && staged.status !== 405) return staged
+      return postWithLockRetry('/api/message-ops/' + mode, { sessionId, seq })
+    }
+
+    /**
      * 读该会话当前的 stage（多客户端/刷新后同步用；`stage:null` = 没有待提交动作）。
      * @param {string} sessionId 会话 id
      * @returns {Promise<object>} readOpsJson 结果

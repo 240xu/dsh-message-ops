@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.66.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.66.1
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -184,7 +184,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.66.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.66.1
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -2289,6 +2289,14 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 冷读 598ms、缓存命中 41/35ms、**写后首读 39ms**（约冷读 1/15）；写后把日志
 `chmod 000` 仍能 200 返回（证明只 stat 不读盘）；重启后全量重建与增量派生结果
 `JSON.stringify` 严格相等。
+
+## 0.66.1 变更摘要
+
+| 项 | 问题 | 改法 |
+| --- | --- | --- |
+| **对齐 opencode 的三个语义偏差** | ① stage 未校验「会话正在跑回合」（opencode 是 `assertNotBusy`）；② 原文回填发生在提交时（opencode 在回滚那一刻就回填）；③ `/undo` 仍走同步直写，比按钮慢一个数量级 | ① `POST /stage` 增加 `isRunning` → 409；② 回填前移到 stage 时刻；③ `/undo` 改走 `postStageOrDirect`（stage 优先，旧服务端自动退回直写），文案如实写「已回撤 · 尚未写入日志」 |
+| **`/undo` 用精确遮蔽集** | `/undo` 仍按 `seq >= 目标` 猜遮蔽（0.65.0 只改了面板与行内按钮） | 传入响应里的 `shadowedSeqs`，与服务端逐 seq 一致 |
+| 文档 | — | 新增 [opencode 语义对齐审计](docs/verification/2026-12-03-opencode-semantic-parity.md)（15 项对照、真机 9/9、不可消除差异 3 处、待补缺口 5 个）与[完整计划](docs/plans/2026-12-03-complete-plan.md) |
 
 ## 0.66.0 变更摘要
 

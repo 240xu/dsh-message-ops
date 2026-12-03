@@ -953,6 +953,7 @@ window.__ModuleLoader__.load({
       // 0.64.0：宿主仍加载着会话时的强制删除（危险动作，二次确认）+ 设置页分区。
       'panel.forcePurge': '仍然立即删除',
       'panel.forcePurgeConfirm': '再次点击确认强制删除',
+      'undo.staged': '已回撤 · 尚未写入日志（可随时撤销）',
       'panel.stagePending': '已回撤 {n} 条 · 尚未写入日志（可随时撤销）',
       'panel.stageCommit': '立即提交',
       'panel.stageCancel': '撤销',
@@ -1144,6 +1145,7 @@ window.__ModuleLoader__.load({
       'panel.purged': 'Trash entry permanently deleted',
       'panel.forcePurge': 'Delete now anyway',
       'panel.forcePurgeConfirm': 'Click again to force deletion',
+      'undo.staged': 'Rolled back · not written yet (you can undo)',
       'panel.stagePending': 'Rolled back {n} message(s) · not written yet (you can still undo)',
       'panel.stageCommit': 'Commit now',
       'panel.stageCancel': 'Undo',
@@ -2487,6 +2489,14 @@ window.__ModuleLoader__.load({
                 ),
               )
               setStaged({ kind: mode, seq: picked.seq, upToSeq: null, count: String(count), fromServer: false })
+              // opencode 语义：回滚那一刻就把原文放回输入框（不等提交）。
+              if (mode === 'revert' && picked.role === 'user') {
+                try {
+                  refillComposer(actionSid, picked.seq)
+                } catch {
+                  /* non-blocking */
+                }
+              }
               setConfirmAction(null)
               setDone('')
               setBusy('')
@@ -2579,13 +2589,7 @@ window.__ModuleLoader__.load({
           setMessages(prev =>
             prev.map(m => (exact ? (exact.includes(m.seq) ? { ...m, shadowed: true, visible: false, staged: false } : m) : { ...m, staged: false })),
           )
-          if (staged.kind === 'revert' && staged.role === 'user') {
-            try {
-              refillComposer(actionSid, staged.seq)
-            } catch {
-              /* non-blocking */
-            }
-          }
+
           setStaged(null)
           const msg = t('panel.stageCommitted')
           setDone(msg)
@@ -4623,6 +4627,24 @@ window.__ModuleLoader__.load({
         seq,
         ...(upToSeq === undefined || upToSeq === null ? {} : { upToSeq }),
       })
+
+    /**
+     * 「优先 stage，旧服务端则直接写」的统一出口（0.66.0）。
+     *
+     * 先用 `POST /stage`：命中 → 返回 `{ok, staged:true, stage}`，调用方据此做即时截断；
+     * 旧服务端会 404/405 → 退回 `POST /revert`（旧行为，同步写）。
+     * @param {string} sessionId 会话 id
+     * @param {number} seq 目标 seq
+     * @param {'revert'|'delete'} [kind] 动作类型（缺省 revert）
+     * @returns {Promise<object>} readOpsJson 结果（含 `staged` 标记）
+     */
+    var postStageOrDirect = async (sessionId, seq, kind) => {
+      const mode = kind || 'revert'
+      const staged = await postStage(sessionId, mode, seq)
+      if (staged.ok) return { ...staged, staged: true }
+      if (staged.status !== 404 && staged.status !== 405) return staged
+      return postWithLockRetry('/api/message-ops/' + mode, { sessionId, seq })
+    }
 
     /**
      * 读该会话当前的 stage（多客户端/刷新后同步用；`stage:null` = 没有待提交动作）。
@@ -6974,22 +6996,22 @@ window.__ModuleLoader__.load({
         notifyDone(__t('undo.none') || '没有可回滚的消息', 'error')
         return false
       }
-      fetchWithTimeout('/api/message-ops/revert', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: sid, seq: target.seq }),
-      })
-        .then(async res => {
-          const r = await readOpsJson(res)
+      // 0.66.0（opencode 对齐）：/undo 与按钮路径同一语义 —— 先 stage（~5ms 返回），
+      // 界面立刻截断；提交由「发消息前（agent/pre-step）/ 定时器」或显式提交触发。
+      // 旧服务端没有 stage 能力时（404/405）退回直接写，行为与 0.65.0 完全一致。
+      postStageOrDirect(sid, target.seq)
+        .then(async r => {
+          // postStageOrDirect 已返回解析后的结果（不是 Response），不要再 readOpsJson。
           if (!r.ok) throw opsError(r.status, r.data)
           // 0.11.3：立刻把本行标成已遮蔽，否则 afterWrite 的异步刷新窗里
           // 再点一次 /undo 仍会选中同一个 seq → 409。
-          markRowsShadowedFrom(target.seq)
-          // 与按钮路径同一收尾：先回填再重建视图；回填失败必须说出来（旧实现静默）。
+          markRowsShadowedFrom(target.seq, r.data && r.data.shadowedSeqs)
+          // 与 opencode 的 `/undo` 一致：回滚那一刻就把原文放回输入框（而不是等提交）。
+          // 撤销（stage/cancel）后文本留在编辑器里 —— opencode 的 `/redo` 同样不清空。
           const filled = refillComposer(rawSid, target.seq)
-          // 0.48.3：与行内回滚同一收尾 —— 回填成功就把焦点送回输入框。
           if (filled) focusComposerAfterWrite(rawSid)
-          afterWrite(rawSid, filled ? __t('undo.done.undo') : __t('done.revertNoRefill'), filled ? undefined : 'warn')
+          const stagedNote = r.data && r.data.staged === true ? __t('undo.staged') : ''
+          afterWrite(rawSid, stagedNote || (filled ? __t('undo.done.undo') : __t('done.revertNoRefill')), filled ? undefined : 'warn')
         })
         .catch(reason => notifyDone(errText(reason, __t('errorPrefix')), 'error'))
       return true

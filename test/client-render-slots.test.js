@@ -199,11 +199,13 @@ test('/undo 端到端：缓存目标来自当前会话，成功后 POST 裸 uuid
       ]
       return okRes({ session: { id: BARE }, running: false, messages: rows })
     }
-    if (url === '/api/message-ops/revert') {
+    // 0.66.0（opencode 对齐）：/undo 先发 /stage（只写元数据），旧服务端才退回 /revert。
+    // 这里两条都记进 posts —— 断言的是「目标 seq / 裸 uuid / 首次提交」这些语义。
+    if (url === '/api/message-ops/stage' || url === '/api/message-ops/revert') {
       const body = JSON.parse(init.body)
       posts.push(body)
       shadowedFrom = body.seq
-      return okRes({})
+      return okRes({ ok: true, staged: url.endsWith('/stage') })
     }
     return okRes({})
   }
@@ -227,8 +229,10 @@ test('/undo 端到端：缓存目标来自当前会话，成功后 POST 裸 uuid
 
     assert.equal(source.matchEnter(null, '/undo'), 'handled')
     await h.settle()
-    assert.deepEqual(posts, [{ sessionId: BARE, seq: 13 }], '/undo 选最后一条可见真实用户消息，sessionId 用裸 uuid')
-    assert.equal(toasts.at(-1).msg, '已回滚上一条消息', '回填成功时文案不降级')
+    assert.equal(posts.length, 1, '/undo 只发一次写请求')
+    assert.deepEqual({ ...posts[0], kind: undefined }, { sessionId: BARE, seq: 13, kind: undefined }, '/undo 选最后一条可见真实用户消息，sessionId 用裸 uuid')
+    // 0.66.0：/undo 现在是 stage（未写日志），文案必须如实这么说，而不是「已回滚」。
+    assert.equal(toasts.at(-1).msg, '已回撤 · 尚未写入日志（可随时撤销）', 'stage 语义必须在文案上如实反映')
     assert.equal(toasts.at(-1).kind, 'ok')
     const raw = h.g.localStorage.getItem(DRAFT_KEY + SID)
     assert.ok(raw, '必须写宿主草稿键 dsh.conversation.<sessionId>')
@@ -237,7 +241,7 @@ test('/undo 端到端：缓存目标来自当前会话，成功后 POST 裸 uuid
     // 本地立刻标遮蔽：第二次 /undo 必须退到上一条，而不是重复打 seq 13
     assert.equal(source.matchEnter(null, '/undo'), 'handled')
     await h.settle()
-    assert.deepEqual(posts[1], { sessionId: BARE, seq: 10 }, '被遮蔽的 seq 不得再次成为目标（防 409 重复回撤）')
+    assert.deepEqual({ ...posts[1], kind: undefined }, { sessionId: BARE, seq: 10, kind: undefined }, '被遮蔽的 seq 不得再次成为目标（防 409 重复回撤）')
     assert.equal(JSON.parse(h.g.localStorage.getItem(DRAFT_KEY + SID)).draft, '第一句内容')
   } finally {
     h.dispose()
@@ -257,9 +261,11 @@ test('/undo 会话守卫：切到会话 B 后不得拿 A 缓存的 seq 发 /reve
       const sid = new URL('http://x' + url).searchParams.get('sessionId')
       return okRes({ session: { id: sid }, running: false, messages: sessionRows(sid, rowsByBare) })
     }
-    if (url === '/api/message-ops/revert') {
-      posts.push(JSON.parse(init.body))
-      return okRes({})
+    if (url === '/api/message-ops/stage' || url === '/api/message-ops/revert') {
+      const body = JSON.parse(init.body)
+      // 会话守卫：stage 也必须带对会话（裸 uuid），否则同样会写错会话。
+      posts.push({ ...body, sessionId: body.sessionId })
+      return okRes({ ok: true, staged: url.endsWith('/stage') })
     }
     return okRes({})
   }
@@ -285,7 +291,7 @@ test('/undo 会话守卫：切到会话 B 后不得拿 A 缓存的 seq 发 /reve
     await primeRowsCache(h, BARE_B)
     assert.equal(source.matchEnter(null, '/undo'), 'handled')
     await h.settle()
-    assert.deepEqual(posts, [{ sessionId: BARE_B, seq: 9 }])
+    assert.deepEqual(posts.map(p => ({ sessionId: p.sessionId, seq: p.seq })), [{ sessionId: BARE_B, seq: 9 }])
   } finally {
     h.dispose()
     timers.restore()
@@ -371,9 +377,9 @@ test('慢机不假红：/messages 延迟 200ms 时「滚动 → rowsCache → /u
       messageDelays.push(Date.now() - startedAt)
       return okRes({ session: { id: BARE }, running: false, messages: [userMsg(10, '慢机下的唯一一句')] })
     }
-    if (url === '/api/message-ops/revert') {
+    if (url === '/api/message-ops/stage' || url === '/api/message-ops/revert') {
       posts.push(JSON.parse(init.body))
-      return okRes({})
+      return okRes({ ok: true, staged: url.endsWith('/stage') })
     }
     return okRes({})
   }
@@ -393,8 +399,8 @@ test('慢机不假红：/messages 延迟 200ms 时「滚动 → rowsCache → /u
 
     assert.equal(source.matchEnter(null, '/undo'), 'handled')
     await h.settle()
-    assert.deepEqual(posts, [{ sessionId: BARE, seq: 10 }], '慢机下 /undo 仍取到滚动后落地的缓存目标')
-    assert.equal(toasts.at(-1).msg, '已回滚上一条消息')
+    assert.deepEqual(posts.map(p => ({ sessionId: p.sessionId, seq: p.seq })), [{ sessionId: BARE, seq: 10 }], '慢机下 /undo 仍取到滚动后落地的缓存目标')
+    assert.equal(toasts.at(-1).msg, '已回撤 · 尚未写入日志（可随时撤销）')
     assert.equal(toasts.at(-1).kind, 'ok')
     assert.equal(JSON.parse(h.g.localStorage.getItem(DRAFT_KEY + SID)).draft, '慢机下的唯一一句')
   } finally {

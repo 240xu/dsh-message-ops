@@ -268,22 +268,22 @@
         notifyDone(__t('undo.none') || '没有可回滚的消息', 'error')
         return false
       }
-      fetchWithTimeout('/api/message-ops/revert', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: sid, seq: target.seq }),
-      })
-        .then(async res => {
-          const r = await readOpsJson(res)
+      // 0.66.0（opencode 对齐）：/undo 与按钮路径同一语义 —— 先 stage（~5ms 返回），
+      // 界面立刻截断；提交由「发消息前（agent/pre-step）/ 定时器」或显式提交触发。
+      // 旧服务端没有 stage 能力时（404/405）退回直接写，行为与 0.65.0 完全一致。
+      postStageOrDirect(sid, target.seq)
+        .then(async r => {
+          // postStageOrDirect 已返回解析后的结果（不是 Response），不要再 readOpsJson。
           if (!r.ok) throw opsError(r.status, r.data)
           // 0.11.3：立刻把本行标成已遮蔽，否则 afterWrite 的异步刷新窗里
           // 再点一次 /undo 仍会选中同一个 seq → 409。
-          markRowsShadowedFrom(target.seq)
-          // 与按钮路径同一收尾：先回填再重建视图；回填失败必须说出来（旧实现静默）。
+          markRowsShadowedFrom(target.seq, r.data && r.data.shadowedSeqs)
+          // 与 opencode 的 `/undo` 一致：回滚那一刻就把原文放回输入框（而不是等提交）。
+          // 撤销（stage/cancel）后文本留在编辑器里 —— opencode 的 `/redo` 同样不清空。
           const filled = refillComposer(rawSid, target.seq)
-          // 0.48.3：与行内回滚同一收尾 —— 回填成功就把焦点送回输入框。
           if (filled) focusComposerAfterWrite(rawSid)
-          afterWrite(rawSid, filled ? __t('undo.done.undo') : __t('done.revertNoRefill'), filled ? undefined : 'warn')
+          const stagedNote = r.data && r.data.staged === true ? __t('undo.staged') : ''
+          afterWrite(rawSid, stagedNote || (filled ? __t('undo.done.undo') : __t('done.revertNoRefill')), filled ? undefined : 'warn')
         })
         .catch(reason => notifyDone(errText(reason, __t('errorPrefix')), 'error'))
       return true

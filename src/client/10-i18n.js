@@ -165,6 +165,7 @@
       // 0.64.0：宿主仍加载着会话时的强制删除（危险动作，二次确认）+ 设置页分区。
       'panel.forcePurge': '仍然立即删除',
       'panel.forcePurgeConfirm': '再次点击确认强制删除',
+      'undo.staged': '已回撤 · 尚未写入日志（可随时撤销）',
       'panel.stagePending': '已回撤 {n} 条 · 尚未写入日志（可随时撤销）',
       'panel.stageCommit': '立即提交',
       'panel.stageCancel': '撤销',
@@ -356,6 +357,7 @@
       'panel.purged': 'Trash entry permanently deleted',
       'panel.forcePurge': 'Delete now anyway',
       'panel.forcePurgeConfirm': 'Click again to force deletion',
+      'undo.staged': 'Rolled back · not written yet (you can undo)',
       'panel.stagePending': 'Rolled back {n} message(s) · not written yet (you can still undo)',
       'panel.stageCommit': 'Commit now',
       'panel.stageCancel': 'Undo',

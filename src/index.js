@@ -3870,6 +3870,11 @@ export function apply(ctx, config) {
                 if (typeof body.sessionId !== 'string' || body.sessionId.length === 0) {
                   return sendJson(res, 400, { ok: false, error: 'invalid sessionId' })
                 }
+                // 与 opencode 的 `SessionPrompt.assertNotBusy` 对齐：会话正在跑回合时
+                // 不允许登记待提交动作 —— 否则提交会在回合中途改 surface，宿主拒绝整份日志。
+                if (isRunning(targetCtx, body.sessionId)) {
+                  return sendJson(res, 409, { ok: false, error: 'session is running; stop it before staging a rollback' })
+                }
                 const stage = writeStage({
                   sessionId: body.sessionId,
                   kind: body.kind,
