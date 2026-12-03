@@ -953,6 +953,11 @@ window.__ModuleLoader__.load({
       // 0.64.0：宿主仍加载着会话时的强制删除（危险动作，二次确认）+ 设置页分区。
       'panel.forcePurge': '仍然立即删除',
       'panel.forcePurgeConfirm': '再次点击确认强制删除',
+      'panel.stagePending': '已回撤 {n} 条 · 尚未写入日志（可随时撤销）',
+      'panel.stageCommit': '立即提交',
+      'panel.stageCancel': '撤销',
+      'panel.stageCommitted': '已提交（写入会话日志）',
+      'panel.stageCanceled': '已撤销（日志未改动）',
       'panel.forcePurgeHint': '文件仍被宿主占用；强制删除会立即移除整个会话目录，不可撤销。',
       'panel.purgedForced': '已强制删除（无需重启宿主）',
       'settings.nav': '消息操作',
@@ -1139,6 +1144,11 @@ window.__ModuleLoader__.load({
       'panel.purged': 'Trash entry permanently deleted',
       'panel.forcePurge': 'Delete now anyway',
       'panel.forcePurgeConfirm': 'Click again to force deletion',
+      'panel.stagePending': 'Rolled back {n} message(s) · not written yet (you can still undo)',
+      'panel.stageCommit': 'Commit now',
+      'panel.stageCancel': 'Undo',
+      'panel.stageCommitted': 'Committed to the session log',
+      'panel.stageCanceled': 'Undone (the log was not changed)',
       'panel.forcePurgeHint': 'The files are still held by the host; forcing removes the whole session directory now and cannot be undone.',
       'panel.purgedForced': 'Force-deleted (no host restart needed)',
       'settings.nav': 'Message ops',
@@ -1694,6 +1704,10 @@ window.__ModuleLoader__.load({
       const [confirmTitle, setConfirmTitle] = useState('')
       const [deleteError, setDeleteError] = useState(null)
       const [confirmAction, setConfirmAction] = useState(null)
+      // 0.66.0（opencode 级回撤）：服务端 stage 支持与当前待提交动作。
+      // `stageSupported` 由 `/messages` 响应探测（旧服务端没有该字段 → 走原有直接写路径）。
+      const [stageSupported, setStageSupported] = useState(false)
+      const [staged, setStaged] = useState(null)
       const [purgeId, setPurgeId] = useState(null)
       // 0.64.0：回收站「延后删除」后的强制出口 —— 记住是哪一条 + 是否已进入确认态。
       const [deferredPurge, setDeferredPurge] = useState(null)
@@ -1853,6 +1867,22 @@ window.__ModuleLoader__.load({
             const { data, rows } = await loadPanelMessages(requestSid)
             if (requestId !== loadSeqRef.current) return
             setMessages(rows)
+            // 0.66.0：服务端是否支持 stage（决定走「即时 stage」还是「直接写」）。
+            if (data && data.stageSupported === true) setStageSupported(true)
+            // 每次打开/刷新都向服务端确认一次 stage 状态（`/messages` 里那份可能是
+            // 增量响应里省略的，不能只靠它）。
+            void fetchStageState(requestSid)
+              .then(r => {
+                if (requestId !== loadSeqRef.current) return
+                if (r && r.ok) setStaged(r.data && r.data.stage ? { ...r.data.stage, fromServer: true } : null)
+              })
+              .catch(() => {})
+            // 多客户端/刷新后同步：服务端 stage 才是权威，本地按它重建横幅。
+            if (data && data.stage) {
+              setStaged({ kind: data.stage.kind, seq: data.stage.seq, upToSeq: data.stage.upToSeq, fromServer: true })
+            } else {
+              setStaged(prev => (prev && prev.fromServer ? null : prev))
+            }
             // 只有外部广播触发的重拉才纠正选中：本站写操作自己的乐观更新保留
             // 选中与详情（用户点完回滚仍能看到「已回滚」的目标和影响提示）。
             if (reconcileRef.current) {
@@ -2441,6 +2471,27 @@ window.__ModuleLoader__.load({
               notifyDone(t('panel.branchDone', { id: String(created || '') }))
               return
             }
+            // 0.66.0（opencode 级回撤）：服务端支持 stage 时**只写元数据**（~1ms），
+            // 立刻按返回值隐藏行并显示「待提交」横幅；真正的日志写在提交时才发生。
+            // 这等价于 opencode 的 `session.revert` + `prompt() → cleanup()`：
+            // 交互路径不再等 0.35–2.3s 的读盘/追加。
+            if (stageSupported) {
+              const sr = await postStage(actionSid, mode, picked.seq)
+              if (sessionRef.current !== actionSid) return
+              setChildId(null)
+              if (!sr.ok) throw opsError(sr.status, sr.data)
+              const count = messages.filter(m => m && m.role !== 'system' && !m.shadowed && (mode === 'delete' ? m.seq === picked.seq : m.seq >= picked.seq)).length
+              setMessages(prev =>
+                prev.map(m =>
+                  (mode === 'delete' ? m.seq === picked.seq : m.seq >= picked.seq) ? { ...m, shadowed: true, visible: false, staged: true } : m,
+                ),
+              )
+              setStaged({ kind: mode, seq: picked.seq, upToSeq: null, count: String(count), fromServer: false })
+              setConfirmAction(null)
+              setDone('')
+              setBusy('')
+              return
+            }
             const r = await postWithLockRetry('/api/message-ops/' + mode, { sessionId: target.sessionId, seq: picked.seq })
             if (sessionRef.current !== actionSid) return
             // 非 branch 动作不得复用上一轮 branch 留下的「打开新会话」按钮。
@@ -2513,6 +2564,61 @@ window.__ModuleLoader__.load({
         },
         [target, picked, busy, t, loadMessages],
       )
+
+      // 0.66.0：提交 / 撤销待提交动作（提交才真正写日志；撤销是免费的 redo）。
+      const commitStaged = useCallback(async () => {
+        if (!target || !staged || busy) return
+        const actionSid = target.sessionId
+        setBusy('stage-commit')
+        setActionError(null)
+        try {
+          const r = await postStageCommit(actionSid)
+          if (sessionRef.current !== actionSid) return
+          if (!r.ok) throw opsError(r.status, r.data)
+          const exact = Array.isArray(r.data && r.data.shadowedSeqs) ? r.data.shadowedSeqs : null
+          setMessages(prev =>
+            prev.map(m => (exact ? (exact.includes(m.seq) ? { ...m, shadowed: true, visible: false, staged: false } : m) : { ...m, staged: false })),
+          )
+          if (staged.kind === 'revert' && staged.role === 'user') {
+            try {
+              refillComposer(actionSid, staged.seq)
+            } catch {
+              /* non-blocking */
+            }
+          }
+          setStaged(null)
+          const msg = t('panel.stageCommitted')
+          setDone(msg)
+          notifyDone(msg)
+          emitChanged({ sessionId: actionSid, kind: staged.kind })
+        } catch (reason) {
+          if (sessionRef.current !== actionSid) return
+          setActionError(timeoutText(reason, t('errorPrefix')))
+        } finally {
+          setBusy('')
+        }
+      }, [target, staged, busy, t, notifyDone])
+
+      const cancelStaged = useCallback(async () => {
+        if (!target || !staged || busy) return
+        const actionSid = target.sessionId
+        setBusy('stage-cancel')
+        setActionError(null)
+        try {
+          const r = await postStageCancel(actionSid)
+          if (sessionRef.current !== actionSid) return
+          if (!r.ok) throw opsError(r.status, r.data)
+          setStaged(null)
+          setDone(t('panel.stageCanceled'))
+          // 行状态回滚由一次静默重拉完成（staged 标记是本地视图，服务端从未改过日志）。
+          await loadMessages(true)
+        } catch (reason) {
+          if (sessionRef.current !== actionSid) return
+          setActionError(timeoutText(reason, t('errorPrefix')))
+        } finally {
+          setBusy('')
+        }
+      }, [target, staged, busy, t, loadMessages])
 
       const deleteSession = useCallback(async () => {
         if (!target || busy || target.running) return
@@ -2876,6 +2982,35 @@ window.__ModuleLoader__.load({
               : null,
             (actionError || error) && !confirmAction
               ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, actionError || error)
+              : null,
+            staged && !confirmAction
+              ? React.createElement(
+                  'div',
+                  { className: 'mopsBanner warn', role: 'status' },
+                  React.createElement('span', null, t('panel.stagePending', { n: String(staged.count || '') })),
+                  React.createElement(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'mopsAction primary',
+                      style: { marginLeft: 10 },
+                      disabled: !!busy,
+                      onClick: () => void commitStaged(),
+                    },
+                    busy === 'stage-commit' ? t('panel.busy') : t('panel.stageCommit'),
+                  ),
+                  React.createElement(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'mopsAction',
+                      style: { marginLeft: 6 },
+                      disabled: !!busy,
+                      onClick: () => void cancelStaged(),
+                    },
+                    busy === 'stage-cancel' ? t('panel.busy') : t('panel.stageCancel'),
+                  ),
+                )
               : null,
             deferredPurge && !confirmAction
               ? React.createElement(
@@ -4467,6 +4602,41 @@ window.__ModuleLoader__.load({
       if (!r.ok && r.status === 503) throw opsError(503, { error: __t('panel.lockBusy') })
       return r
     }
+
+    /**
+     * 0.66.0（opencode 级回撤）：**先 stage、后提交**的三个客户端出口。
+     *
+     * `postStage` 只写服务端的一小块元数据（实测 p95 < 0.1ms），界面拿到 200 就
+     * 立刻按返回值隐藏行 —— 日志写（0.3–2.3s）被移到后台，由提交按钮、
+     * `agent/pre-step`（发消息前）或服务端定时器驱动。
+     * `postStageCancel` 是免费的「撤销」（删掉那个文件）。
+     @param {string} sessionId 会话 id
+     @param {'revert'|'delete'|'restore'} kind 动作类型
+     @param {number} seq 目标 seq
+     @param {number|null} [upToSeq] 仅 restore 用（按轮步进）
+     @returns {Promise<object>} readOpsJson 结果
+     */
+    var postStage = (sessionId, kind, seq, upToSeq) =>
+      postWithLockRetry('/api/message-ops/stage', {
+        sessionId,
+        kind,
+        seq,
+        ...(upToSeq === undefined || upToSeq === null ? {} : { upToSeq }),
+      })
+
+    /**
+     * 读该会话当前的 stage（多客户端/刷新后同步用；`stage:null` = 没有待提交动作）。
+     * @param {string} sessionId 会话 id
+     * @returns {Promise<object>} readOpsJson 结果
+     */
+    var fetchStageState = sessionId =>
+      fetchWithTimeout('/api/message-ops/stage/state?sessionId=' + encodeURIComponent(sessionId)).then(readOpsJson)
+
+    /** 提交该会话的 stage（真正落 marker）；返回与直接写同形（含 shadowedSeqs）。 */
+    var postStageCommit = sessionId => postWithLockRetry('/api/message-ops/stage/commit', { sessionId })
+
+    /** 撤销该会话的 stage（免费 redo）。 */
+    var postStageCancel = sessionId => postWithLockRetry('/api/message-ops/stage/cancel', { sessionId })
 
     /** 把超时/中止错误转成可读文案（其它错误原样交给 errText）。 */
     function timeoutText(reason, prefix) {

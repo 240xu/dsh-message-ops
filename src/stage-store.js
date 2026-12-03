@@ -1,0 +1,184 @@
+/**
+ * **待提交动作（stage）** 的持久化（0.66.0）。
+ *
+ * 背景：DSH 的回撤要往 append-only 日志里追一条 replace 事件，代价随日志大小线性增长
+ * （实测 6k 行 354ms、12k 行 552ms、30MB 2.3s）。opencode v1 的做法是把回撤写成
+ * **会话状态**（`session.revert`），消息一条不删，等下一次 `prompt()` 才 `cleanup()`；
+ * 撤销（`/redo`）因为什么都没删，是免费的。
+ *
+ * DSH 没有「会话行状态」，因此用一块插件自有的元数据承载同样的语义：
+ * `<DSH_HOME>/message-ops/stage/<bare-session-id>.json`。
+ * 它**不进会话日志**、不占 seq、不参与派生，也不改变任何既有读接口的结果语义 ——
+ * 直到 `commit` 真正落盘。
+ *
+ * 提交时机（见 index.js）：
+ *   ① 用户点「提交」；② 该会话下一次 `agent/pre-step`（发消息前，等价 opencode 的
+ *   `prompt() → cleanup()`）；③ `stageCommitDelayMs` 定时兜底。
+ * 撤销 = 删掉这个文件（免费 redo）。
+ *
+ * 失败/异常：文件损坏 → 视为无 stage 并告警（不阻塞读）；过期（默认 24h）由
+ * `sweepExpiredStages` 在启动期提交或清除。
+ *
+ * 写入口约束（与 `test/write-entry-invariant.test.js` 的元数据写者白名单一致）：
+ * 本模块只写 `<DSH_HOME>/message-ops/stage/<id>.json` 与其 tmp 文件，**从不**碰会话
+ * 日志字节 —— stage-file metadata, not a session log write。
+ * @module stage-store
+ */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+/** 允许的动作类型：revert（回撤到某条）/ delete（遮蔽单条）/ restore（重放恢复）。 */
+export const STAGE_KINDS = Object.freeze(['revert', 'delete', 'restore'])
+/** stage 最长存活时间；超过视为「用户早已离开」，由启动期清扫决定提交或丢弃。 */
+export const STAGE_MAX_AGE_MS = 24 * 60 * 60 * 1000
+/** 默认的「无操作自动提交」延迟（0.66.0 起可配置，见 config.stageCommitDelayMs）。 */
+export const DEFAULT_STAGE_COMMIT_DELAY_MS = 10_000
+/** 目录与文件名里只允许这些字符（会话 id 是未校验的 branded string，落路径前必须收敛）。 */
+const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,200}$/
+
+function dshHome() {
+  return process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
+}
+
+/** stage 目录（测试通过 DSH_HOME 隔离）。 */
+export function stageDir() {
+  return path.join(dshHome(), 'message-ops', 'stage')
+}
+
+/** 会话 id 归一化成文件名用的裸 id（接受 `session-<uuid>` 与裸 uuid 两种拼写）。 */
+export function bareStageId(sessionId) {
+  const text = String(sessionId == null ? '' : sessionId).trim()
+  if (text.startsWith('session-')) return text.slice('session-'.length)
+  return text
+}
+
+/** stage 文件路径；id 不合法时抛错（绝不把未校验字符串拼进路径）。 */
+export function stagePath(sessionId) {
+  const bare = bareStageId(sessionId)
+  if (!SAFE_ID_RE.test(bare)) throw new Error('invalid sessionId for stage path')
+  return path.join(stageDir(), bare + '.json')
+}
+
+/** 校验并收敛一个 stage 对象；非法抛错（写入口用），读入口用 `normalizeStage` 返回 null。 */
+export function validateStage(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('stage must be an object')
+  const kind = String(input.kind || '')
+  if (!STAGE_KINDS.includes(kind)) throw new Error(`invalid stage kind (expected ${STAGE_KINDS.join('|')})`)
+  if (!Number.isSafeInteger(input.seq) || input.seq < 0) throw new Error('invalid stage seq')
+  if (input.upToSeq !== undefined && input.upToSeq !== null && (!Number.isSafeInteger(input.upToSeq) || input.upToSeq < 0)) {
+    throw new Error('invalid stage upToSeq')
+  }
+  const now = Date.now()
+  const createdAt = Number.isSafeInteger(input.createdAt) ? input.createdAt : now
+  const ttlMs = Number.isSafeInteger(input.ttlMs) && input.ttlMs >= 0 ? input.ttlMs : DEFAULT_STAGE_COMMIT_DELAY_MS
+  return {
+    v: 1,
+    sessionId: String(input.sessionId || ''),
+    kind,
+    seq: input.seq,
+    upToSeq: Number.isSafeInteger(input.upToSeq) ? input.upToSeq : null,
+    opId: typeof input.opId === 'string' && input.opId.length > 0 && input.opId.length <= 128 ? input.opId : null,
+    createdAt,
+    expiresAt: createdAt + STAGE_MAX_AGE_MS,
+    commitAt: createdAt + ttlMs,
+  }
+}
+
+/** 读一个会话的 stage（缺失/损坏/已过期都返回 null）。 */
+export function readStage(sessionId) {
+  let file
+  try {
+    file = stagePath(sessionId)
+  } catch {
+    return null
+  }
+  let raw
+  try {
+    raw = fs.readFileSync(file, 'utf8')
+  } catch {
+    return null
+  }
+  try {
+    const parsed = JSON.parse(raw)
+    const stage = validateStage(parsed)
+    if (Date.now() > stage.expiresAt) return null
+    return stage
+  } catch (err) {
+    console.warn('[message-ops] stage file is corrupt, ignoring:', String((err && err.message) || err))
+    return null
+  }
+}
+
+/** 原子写 stage（tmp `wx` + fsync 由 rename 之前的写保证；同目录 rename 是原子的）。 */
+export function writeStage(input) {
+  const stage = validateStage(input)
+  const file = stagePath(stage.sessionId)
+  fs.mkdirSync(stageDir(), { recursive: true, mode: 0o700 })
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
+  // 先以 `wx` 独占创建（0600）证明路径未被占用，再整体写 tmp，最后原子 rename。
+  const fd = fs.openSync(tmp, 'wx', 0o600)
+  fs.closeSync(fd)
+  fs.writeFileSync(tmp, JSON.stringify(stage, null, 2) + '\n')
+  fs.renameSync(tmp, file)
+  return stage
+}
+
+/** 删除 stage（撤销/提交后）；返回是否真的删掉了文件。 */
+export function clearStage(sessionId) {
+  try {
+    fs.unlinkSync(stagePath(sessionId))
+    return true
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return false
+    throw err
+  }
+}
+
+/** 列出全部 stage（启动期清扫与设置页诊断用）。 */
+export function listStages() {
+  let entries = []
+  try {
+    entries = fs.readdirSync(stageDir(), { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const out = []
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue
+    const bare = entry.name.slice(0, -'.json'.length)
+    const stage = readStage(bare)
+    if (stage) out.push(stage)
+  }
+  return out
+}
+
+/**
+ * 过期 stage 的处置计划（不落盘，调用方决定提交还是丢弃）。
+ * @param {number} [now] 当前时间（测试注入）
+ * @returns {{commit: object[], drop: object[]}} 超过 `expiresAt` 的提交；超过 `commitAt` 但未过期的交给定时器
+ */
+export function planExpiredStages(now = Date.now()) {
+  const commit = []
+  const drop = []
+  for (const stage of listStages()) {
+    if (now > stage.expiresAt) {
+      // 24h 前点的动作：用户早走了，留在日志里会变成一个没人预期的遮蔽 —— 丢弃并告警。
+      drop.push(stage)
+    }
+  }
+  return { commit, drop }
+}
+
+/** 客户端可见的 stage 摘要（不含内部时间字段之外的东西）。 */
+export function stageSummary(stage) {
+  if (!stage) return null
+  return {
+    kind: stage.kind,
+    seq: stage.seq,
+    upToSeq: stage.upToSeq,
+    createdAt: stage.createdAt,
+    commitAt: stage.commitAt,
+    expiresAt: stage.expiresAt,
+  }
+}

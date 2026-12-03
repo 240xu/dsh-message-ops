@@ -199,7 +199,11 @@ test('读路径一致：工具 list 的数字/seq 集/snippet 与 GET /messages 
   assert.equal(http.status, 200)
   // 路由必须是共用函数的薄壳：同参数下与 opsList 逐字节等价（除 JSON 序列化外同构）。
   const shared = await _internals.opsList(ctx, SID, { compact: false, tailWindow: true })
-  assert.deepEqual(http.payload, JSON.parse(JSON.stringify(shared)), 'GET /messages 不得在 opsList 结果之外增删字段')
+  // 0.66.0：`stageSupported` 是**传输层能力标记**（客户端据此决定走 stage 还是直接写），
+  // 不属于派生内容；除它之外仍必须与 opsList 逐字段相同。
+  const { stageSupported, ...payloadWithoutCapability } = http.payload
+  assert.equal(stageSupported, true, '服务端必须声明支持 stage')
+  assert.deepEqual(payloadWithoutCapability, JSON.parse(JSON.stringify(shared)), 'GET /messages 不得在 opsList 结果之外增删内容字段')
 
   const toolText = textOf(await spec.execute({ action: 'list', sessionId: SID }, exec))
   const head = toolHeader(toolText)

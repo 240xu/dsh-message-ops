@@ -147,6 +147,9 @@ test('损坏 marker 的大区间：restoreProgress 受 MAX_SPAN 约束，快速�
 })
 
 test('live 路径：宿主 compaction checkpoint（user/message + replace）不得作为删除目标', async () => {
+  // 0.66.0：live 写前会校验「磁盘不领先于宿主内存」。本文件默认把 baseEvents()
+  // 写进磁盘，而这里的宿主内存只有 7 条 —— 属于夹具不一致，先把磁盘对齐到同一份
+  // 事件流，再验证真正的断言（compaction checkpoint 不能当删除目标）。
   const log = [
     ev(0, 'turn/start', { turn: 1 }),
     ev(1, 'step/start', { turn: 1, step: 1 }),
@@ -156,6 +159,10 @@ test('live 路径：宿主 compaction checkpoint（user/message + replace）不�
     ev(5, 'step/end', { turn: 1, step: 1 }),
     ev(6, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
   ]
+  fs.writeFileSync(
+    path.join(LOG_DIR, 'session.v4.jsonl.zstd'),
+    encodeSessionFile({ type: 'session', version: 4, id: SID, createdAt: 1, cwd: '/tmp/edge', delegationDepth: 0 }, log),
+  )
   const { ctx } = ctxFor(log)
   await assert.rejects(
     () => opsCommit(ctx, 'delete', SID, 4),

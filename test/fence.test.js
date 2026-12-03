@@ -388,30 +388,39 @@ test('validateConfig：形状非法 fail loud，合法配置规范化（含端�
   // 0.58.0：配置增加 lockWaitTimeoutMs（同会话写排队上限），归一化结果同样带默认值。
   const DEFAULT_LOCK = 10000
   // 0.62.0：新增 exposeAgentTool（agent 工具默认关闭）。
+  // 0.66.0：新增 stageCommitDelayMs（待提交动作的自动提交延迟，默认 10s）。
+  const DEFAULT_STAGE_DELAY = 10000
   assert.deepEqual(validateConfig(undefined), {
     trustedHosts: [],
     maxLogBytes: DEFAULT_MAX,
     lockWaitTimeoutMs: DEFAULT_LOCK,
     exposeAgentTool: false,
+    stageCommitDelayMs: DEFAULT_STAGE_DELAY,
   })
   assert.deepEqual(validateConfig({ trustedHosts: ['Ops.Example.COM', 'a.example'] }), {
     trustedHosts: ['ops.example.com', 'a.example'],
     maxLogBytes: DEFAULT_MAX,
     lockWaitTimeoutMs: DEFAULT_LOCK,
     exposeAgentTool: false,
+    stageCommitDelayMs: DEFAULT_STAGE_DELAY,
   })
   assert.deepEqual(validateConfig({ maxLogBytes: 2 * 1024 * 1024 }), {
     trustedHosts: [],
     maxLogBytes: 2 * 1024 * 1024,
     lockWaitTimeoutMs: DEFAULT_LOCK,
     exposeAgentTool: false,
+    stageCommitDelayMs: DEFAULT_STAGE_DELAY,
   })
   assert.deepEqual(validateConfig({ exposeAgentTool: true }), {
     trustedHosts: [],
     maxLogBytes: DEFAULT_MAX,
     lockWaitTimeoutMs: DEFAULT_LOCK,
     exposeAgentTool: true,
+    stageCommitDelayMs: DEFAULT_STAGE_DELAY,
   })
+  assert.equal(validateConfig({ stageCommitDelayMs: 0 }).stageCommitDelayMs, 0, '0 = 不自动提交')
+  assert.throws(() => validateConfig({ stageCommitDelayMs: -1 }), /stageCommitDelayMs must be an integer/)
+  assert.throws(() => validateConfig({ stageCommitDelayMs: 120001 }), /stageCommitDelayMs must be an integer/)
   assert.throws(() => validateConfig({ exposeAgentTool: 'yes' }), /exposeAgentTool must be a boolean/)
   assert.throws(() => validateConfig({ trustedHosts: 'ops.example.com' }), /must be an array/)
   assert.throws(() => validateConfig({ trustedHosts: [''] }), /non-empty/)

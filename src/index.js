@@ -83,6 +83,17 @@ import {
 } from './xproc-lock.js'
 import { readPrefs, writePrefs, TRASH_LOCATIONS } from './prefs.js'
 import {
+  DEFAULT_STAGE_COMMIT_DELAY_MS,
+  STAGE_KINDS,
+  bareStageId,
+  clearStage,
+  listStages,
+  readStage,
+  stageSummary,
+  validateStage,
+  writeStage,
+} from './stage-store.js'
+import {
   deleteSessionToTrash,
   listTrash,
   restoreTrash,
@@ -389,6 +400,114 @@ function disconnectSignalOf(req, res) {
     if (req && typeof req.removeListener === 'function') req.removeListener('aborted', onAborted)
   }
   return { signal: controller.signal, release }
+}
+
+/**
+ * 0.66.0（opencode 级回撤）：把「待提交动作」叠加到 `/messages` 的响应上。
+ *
+ * - `kind:'revert'` → `seq >= stage.seq` 的行标记 `staged:true`（尚未写进日志，
+ *   所以 `shadowed` 保持原值；客户端据 `staged` 立即隐藏并显示「待提交」）；
+ * - `kind:'delete'` → 只有 `seq === stage.seq` 那一行；
+ * - `kind:'restore'` → 行不变（恢复是追加内容），只下发 `stage` 供 UI 显示。
+ * 返回新对象，不修改传入的 payload。
+ * @param {object} payload opsList 的结果
+ * @param {object|null} stage 当前 stage（`readStage` 的返回）
+ * @returns {object} 叠加后的 payload（附加 `stage` / `stagedCount`）
+ */
+function stageOverlayOf(payload, stage) {
+  if (!payload || typeof payload !== 'object') return payload
+  if (!stage) return payload
+  const summary = stageSummary(stage)
+  if (stage.kind === 'restore' || !Array.isArray(payload.messages)) return { ...payload, stage: summary }
+  let stagedCount = 0
+  const messages = payload.messages.map(row => {
+    if (!row || !Number.isSafeInteger(row.seq)) return row
+    const hit = stage.kind === 'delete' ? row.seq === stage.seq : row.seq >= stage.seq
+    if (!hit) return row
+    stagedCount += 1
+    return { ...row, staged: true }
+  })
+  return { ...payload, messages, stage: summary, stagedCount }
+}
+
+/** 从 `agent/pre-step` 的 payload 取会话 id（宿主 0.2.2/0.2.3 都是 `agent.session.header.id`）。 */
+function stageSessionIdOfAgent(agent) {
+  const session = agent && agent.session
+  const header = session && session.header
+  const id = (header && header.id) || (session && session.id) || null
+  return typeof id === 'string' && id.length > 0 ? id : null
+}
+
+/**
+ * 提交一个会话的 stage：读 stage → 走既有写路径（revert/delete=opsCommit、
+ * restore=opsRestore）→ 成功后删除 stage。
+ *
+ * 失败时**保留** stage（用户可重试；`agent/pre-step` 会 reject 该轮，
+ * 模型不会看到未提交的回撤）。`opId` 透传以复用服务端幂等。
+ * @param {object} ctx 插件 ctx
+ * @param {string} sessionId 会话 id（两种拼写都接受）
+ * @param {{signal?: AbortSignal, reason?: string}} [opts] 透传给写路径的选项
+ * @returns {Promise<object>} 写路径的结果（附加 `staged:true`）
+ */
+async function commitStage(ctx, sessionId, opts = {}) {
+  const stage = readStage(sessionId)
+  if (!stage) throw new OpsError('no staged action for this session', 404)
+  const result =
+    stage.kind === 'restore'
+      ? await opsRestore(ctx, sessionId, stage.seq, stage.upToSeq === null ? undefined : stage.upToSeq, false, opts)
+      : await opsCommit(ctx, stage.kind, sessionId, stage.seq, opts)
+  clearStage(sessionId)
+  const timer = stageTimers.get(bareStageId(sessionId))
+  if (timer) {
+    clearTimeout(timer)
+    stageTimers.delete(bareStageId(sessionId))
+  }
+  return { ...result, staged: true }
+}
+
+/**
+ * 预约「无操作自动提交」。0 表示关闭（只靠提交按钮与 `agent/pre-step`）。
+ * 同一会话重复 stage 会重置定时器（用户还在操作，不要抢跑）。
+ * @param {object} ctx 插件 ctx
+ * @param {object} stage 刚写入的 stage
+ * @returns {void}
+ */
+function scheduleStageCommit(ctx, stage) {
+  const key = bareStageId(stage.sessionId)
+  const existing = stageTimers.get(key)
+  if (existing) clearTimeout(existing)
+  stageTimers.delete(key)
+  if (!(__stageCommitDelayMs > 0)) return
+  const delay = Math.max(0, stage.createdAt + __stageCommitDelayMs - Date.now())
+  const timer = setTimeout(() => {
+    stageTimers.delete(key)
+    commitStage(ctx, stage.sessionId, { reason: 'auto' }).catch(error => {
+      console.warn('[message-ops] staged action auto-commit failed:', String((error && error.message) || error))
+    })
+  }, delay)
+  if (timer && typeof timer.unref === 'function') timer.unref()
+  stageTimers.set(key, timer)
+}
+
+/**
+ * 启动期清扫：过期（>24h）的 stage 直接丢弃；未过期的按 `commitAt` 预约提交
+ * （`commitAt` 通常已过 → 立即提交）。
+ * @param {object} ctx 插件 ctx
+ * @returns {void}
+ */
+function sweepStagesOnStart(ctx) {
+  for (const stage of listStages()) {
+    if (Date.now() > stage.expiresAt) {
+      try {
+        clearStage(stage.sessionId)
+        console.warn('[message-ops] dropped an expired staged action (older than 24h):', bareStageId(stage.sessionId))
+      } catch (error) {
+        console.warn('[message-ops] failed to drop expired staged action:', String((error && error.message) || error))
+      }
+      continue
+    }
+    scheduleStageCommit(ctx, stage)
+  }
 }
 
 /**
@@ -2466,50 +2585,168 @@ function adoptIncrementalCache(logPath, preEvents, batch, statBefore) {
  *   resultOf:Function}} spec 写入计划
  * @returns {Promise<object>} resultOf 的返回值
  */
+/**
+ * 磁盘日志**尾部**的最大 seq（只解压最后一两帧，比全量读便宜约两个数量级）。
+ *
+ * 用途：写前校验「磁盘是否已经比我们规划时看到的更新」。这条判据专门对付
+ * **插件与宿主各自写同一份日志**的形态 —— 宿主的 live flush（例如
+ * `session/end-seed`）不参与插件的进程内/跨进程锁，读盘算 max 之后、append 之前
+ * 完全可能被插入一批事件（0.66.0 真机事故：插件按 max=24058 发号，宿主的
+ * end-seed 已占 24059，于是写出 duplicate seq 的日志）。
+ *
+ * 读不到（空文件/无完整帧）返回 null —— 调用方按「无法校验」处理，不做升级判定。
+ * @param {string} logPath 会话日志绝对路径
+ * @returns {Promise<number|null>} 尾部最大 seq，或 null
+ */
+async function diskTailMaxSeq(logPath) {
+  try {
+    const tail = await readSessionTail(logPath, { minWindowBytes: 4096, maxWindowBytes: 65536, minMessages: 0 })
+    if (!tail || tail.unavailable) return null
+    let max = -1
+    for (const e of tail.events || []) {
+      if (e && Number.isSafeInteger(e.seq) && e.seq > max) max = e.seq
+    }
+    return max < 0 ? null : max
+  } catch {
+    return null
+  }
+}
+
+/** 测试钩子执行点（生产中立刻返回；不引入任何可观测行为）。 */
+async function runPreAppendHookForTests(info) {
+  if (typeof __preAppendHook === 'function') await __preAppendHook(info)
+}
+
+/**
+ * 追加之后的完好性自检（0.66.0）。
+ *
+ * 只有「文件恰好长在我们这一帧」时才可能安全回滚；若长度不符，说明有并发写者
+ * 在我们之后追加过字节，此时**不做截断**（会伤别人的数据），改为读一遍判密度：
+ * 密度坏了就带上修复指引抛 409，让用户先修日志再继续。
+ * @param {string} logPath 会话日志
+ * @param {object|null} statBefore 追加前 stat
+ * @param {{batch:Array, markerSeq?:number}} materialized 物化批次
+ * @returns {Promise<void>} 校验失败抛错
+ */
+async function assertAppendIntact(logPath, statBefore, materialized) {
+  const after = await statFile(logPath).catch(() => null)
+  if (!statBefore || !after) return
+  const tailMax = await diskTailMaxSeq(logPath)
+  const batchMax = materialized && Array.isArray(materialized.batch) && materialized.batch.length > 0
+    ? materialized.batch[materialized.batch.length - 1].seq
+    : null
+  if (tailMax === null || batchMax === null || tailMax >= batchMax) return
+  // 尾部没有我们的最后一条 → 有并发写者覆盖了尾部；密度是唯一可靠判据。
+  const read = await readSessionLog(logPath, 'verify the append').catch(() => null)
+  const density = read ? checkEventSeqDensity(read.events) : null
+  if (density && density.ok) return
+  throw new OpsError(
+    'this write may have collided with another writer; the session log failed its seq check. ' +
+      'Run `node scripts/repair-log.mjs <log> --write` (with the host stopped) and retry.',
+    409,
+  )
+}
+
+/**
+ * live 写之前校验「磁盘没有领先于宿主内存」。
+ *
+ * 判据：磁盘尾部最大 seq >= 引擎将要使用的下一个 seq ⇒ 磁盘上已有引擎不知道的
+ * 事件（通常是插件自己早先的磁盘写，或另一个宿主进程）。此时：
+ *   · 磁盘**领先**（diskMax >= nextFromMemory）→ 409，绝不写（否则必然撞号）；
+ *   · 磁盘落后或相等（正常：内存更新，批窗还没落盘）→ 放行。
+ * 读不到尾部（空日志/无完整帧）时放行：没有可校验的对象。
+ * @param {string} logPath 会话日志
+ * @param {Array} memoryEvents 宿主内存里的事件流
+ * @returns {Promise<void>} 冲突时抛 409
+ */
+async function assertDiskNotAhead(logPath, memoryEvents) {
+  const diskMax = await diskTailMaxSeq(logPath)
+  if (diskMax === null) return
+  const nextFromMemory = nextSeqFrom(memoryEvents)
+  if (diskMax < nextFromMemory) return
+  throw new OpsError(
+    `the session log on disk is ahead of the host's in-memory log (disk seq ${diskMax}, ` +
+      `next from memory ${nextFromMemory}); another writer appended to this log. ` +
+      `Retry after the host reloads this session (or run scripts/repair-log.mjs if the log is already damaged).`,
+    409,
+  )
+}
+
 async function runDiskWrite({ op, logPath, sessionId, diag, plannedOf, scriptOf, resultOf }) {
   return withWriteLock(logPath, async () => {
     try {
       return await withXprocLock(logPath, async guard => {
-        // 0.44.0（D6）：读盘前 stat —— 增量接管缓存时用它证明「缓存派生与本次读到的是
-        // 同一文件状态」，否则绝不拿陈旧派生做增量（三铁律之一）。
-        const statBefore = await statFile(logPath).catch(() => null)
-        // 0.65.0（R1 单写者基准）：宿主对 live append 有异步批窗，磁盘可能落后于
-        // 引擎已分配的 seq。此时按文件 max+1 发号会与「已分配但未落盘」的事件撞号，
-        // 写出同一 seq 两条事件的日志（宿主判 duplicate，此后该会话消息级写永久 409）。
-        // 这里先等宿主把批窗刷下来（短暂轮询），拿不到就 409 让用户重试 ——
-        // 宁可失败，绝不写坏日志。
-        let read = await readSessionLog(logPath, op)
-        const pendingMax = pendingLiveMaxSeq(logPath)
-        if (pendingMax !== null && maxSeqOfEvents(read.events) < pendingMax) {
-          read = await waitForHostFlush(logPath, read, pendingMax, statFile)
+
+        // 0.66.0（seq 单基准 2.0）：读盘规划 → append 之间**校验磁盘没被别人追加**。
+        //
+        // 0.65.0 只处理了「本进程 live 写未落盘」这一种；0.66.0 真机事故暴露了另一半：
+        // **宿主自己**的 live flush 不参与任何插件锁。真机证据（session-9e58e4b7，
+        // 20:01:12 宿主写 session/end-seed seq 24059，20:01:20 插件按 max=24058 发号
+        // 写出 turn/start seq 24059）—— 读盘时看到的 max 早已过期，于是整份日志
+        // duplicate seq，宿主此后对该会话的消息级写永久 409。
+        //
+        // 现在每次写都做两段校验，冲突就**重新读盘重规划**（最多 3 次）：
+        //   ① 文件大小与我们读到的 stat 一致（任何 append 都会改 size）；
+        //   ② 尾部最大 seq 恰好等于 startSeq-1（tail 只解一两帧，成本 ~1ms）。
+        // 仍冲突 → 409 让用户重试，宁可不写也不写坏。
+        let attempt = 0
+        for (;;) {
+          attempt += 1
+          // 0.44.0（D6）：读盘前 stat —— 增量接管缓存时用它证明「缓存派生与本次读到的是
+          // 同一文件状态」，否则绝不拿陈旧派生做增量（三铁律之一）。
+          // 0.66.0：每次重试都重新 stat（否则「重读重规划」永远比对的还是第一次的尺寸）。
+          const statBefore = await statFile(logPath).catch(() => null)
+          let read = await readSessionLog(logPath, op)
+          const pendingMax = pendingLiveMaxSeq(logPath)
+          if (pendingMax !== null && maxSeqOfEvents(read.events) < pendingMax) {
+            read = await waitForHostFlush(logPath, read, pendingMax, statFile)
+          }
+          assertWritableSessionLog(read, logPath, { sessionId })
+          let planned
+          try {
+            planned = plannedOf(read.events)
+          } catch (err) {
+            throw withResolveDiag(err, diag)
+          }
+          const script = scriptOf(planned)
+          const startSeq = nextSeqFrom(read.events)
+          // 发号自检：合并后仍必须严格大于日志 max（否则说明合并把 seq 排错，
+          // 宁可 409 也不能写出撞号日志 —— 撞号会让该会话的消息级写永久失效）。
+          if (read.events.some(e => e && Number.isSafeInteger(e.seq) && e.seq >= startSeq)) {
+            throw new OpsError(`write aborted: seq ${startSeq} is already allocated in this log`, 409)
+          }
+          const materialized = materializeDisk(script, {
+            startSeq,
+            baseTime: Date.now(),
+            version: read.header.version ?? 4,
+          })
+          // 慢写保护的自检（0.60.0 对抗性审计）：读盘可能耗时数十秒，跨机时钟超前的
+          // 抢占者或 5min 硬上限会把锁判陈旧抢走；追加前再验一次「锁还是我的」，
+          // 被抢走就在**零字节**处抛 409（XPROC_LOCK_LOST），绝不与抢占者各写一份。
+          guard.assertOwned()
+          await runPreAppendHookForTests({ logPath, startSeq, attempt })
+          const nowStat = await statFile(logPath).catch(() => null)
+          const sizeChanged = !!(statBefore && nowStat && nowStat.size !== statBefore.size)
+          const tailMax = await diskTailMaxSeq(logPath)
+          const tailMismatch = tailMax !== null && tailMax !== startSeq - 1
+          if (sizeChanged || tailMismatch) {
+            if (attempt >= DISK_WRITE_ATTEMPTS) {
+              throw new OpsError(
+                `the session log changed while planning this write` +
+                  ` (expected next seq ${startSeq}, ` +
+                  (tailMismatch ? `tail is at ${tailMax}` : `size ${nowStat && nowStat.size}`) +
+                  `); retry the action`,
+                409,
+              )
+            }
+            continue
+          }
+          await diskAppend(logPath, materialized.batch)
+          await assertAppendIntact(logPath, statBefore, materialized)
+          // D6：写后增量更新派生缓存（失败静默退回全量）
+          adoptIncrementalCache(logPath, read.events, materialized.batch, statBefore)
+          return resultOf(planned, materialized, read)
         }
-        assertWritableSessionLog(read, logPath, { sessionId })
-        let planned
-        try {
-          planned = plannedOf(read.events)
-        } catch (err) {
-          throw withResolveDiag(err, diag)
-        }
-        const script = scriptOf(planned)
-        const startSeq = nextSeqFrom(read.events)
-        // 发号自检：合并后仍必须严格大于日志 max（否则说明合并把 seq 排错，
-        // 宁可 409 也不能写出撞号日志 —— 撞号会让该会话的消息级写永久失效）。
-        if (read.events.some(e => e && Number.isSafeInteger(e.seq) && e.seq >= startSeq)) {
-          throw new OpsError(`write aborted: seq ${startSeq} is already allocated in this log`, 409)
-        }
-        const materialized = materializeDisk(script, {
-          startSeq,
-          baseTime: Date.now(),
-          version: read.header.version ?? 4,
-        })
-        // 慢写保护的自检（0.60.0 对抗性审计）：读盘可能耗时数十秒，跨机时钟超前的
-        // 抢占者或 5min 硬上限会把锁判陈旧抢走；追加前再验一次「锁还是我的」，
-        // 被抢走就在**零字节**处抛 409（XPROC_LOCK_LOST），绝不与抢占者各写一份。
-        guard.assertOwned()
-        await diskAppend(logPath, materialized.batch)
-        // D6：写后增量更新派生缓存（失败静默退回全量）
-        adoptIncrementalCache(logPath, read.events, materialized.batch, statBefore)
-        return resultOf(planned, materialized, read)
       })
     } catch (err) {
       throw writeFailureError(op, err)
@@ -2529,6 +2766,14 @@ async function runDiskWrite({ op, logPath, sessionId, diag, plannedOf, scriptOf,
  * 注意：常量必须在 `_internals` 之前求值（后者是模块级对象字面量，引用即取值）。
  */
 const DEFAULT_MAX_LOG_BYTES = 64 * 1024 * 1024
+/** 0.66.0：stage 无操作自动提交延迟（config.stageCommitDelayMs，0 = 不自动）。 */
+let __stageCommitDelayMs = DEFAULT_STAGE_COMMIT_DELAY_MS
+/** 会话 id → 自动提交定时器（同一会话重复 stage 时重置）。 */
+const stageTimers = new Map()
+/** 磁盘写「读-规划-追加」冲突时的重试次数（冲突来自宿主自己的 live flush）。 */
+const DISK_WRITE_ATTEMPTS = 3
+/** 0.66.0 测试钩子：在「追加前校验」之前执行（测试用它模拟宿主中途追加）。 */
+let __preAppendHook = null
 let __maxLogBytes = DEFAULT_MAX_LOG_BYTES
 
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
@@ -2564,7 +2809,23 @@ export const _internals = {
   setHostFlushWaitMs: ms => {
     __hostFlushWaitMs = Number.isFinite(ms) && ms >= 0 ? ms : HOST_FLUSH_WAIT_MS
   },
+  // 0.66.0（opencode 级回撤）：stage 读写与提交的测试钩子（非公开 API）。
+  readStage,
+  writeStage,
+  clearStage,
+  listStages,
+  commitStage,
+  stageOverlayForTests: (payload, stage) => stageOverlayOf(payload, stage),
+  setStageCommitDelayMsForTests: ms => {
+    __stageCommitDelayMs = Number.isSafeInteger(ms) && ms >= 0 ? ms : DEFAULT_STAGE_COMMIT_DELAY_MS
+  },
   notePendingLiveWriteForTests: (logPath, events) => notePendingLiveWrite(logPath, events),
+  // 0.66.0（seq 单基准 2.0）：模拟「宿主在插件读盘之后追加了一批事件」。
+  setPreAppendHookForTests: hook => {
+    __preAppendHook = typeof hook === 'function' ? hook : null
+  },
+  diskTailMaxSeq,
+  assertDiskNotAhead,
   clearPendingLiveWrites: () => pendingLiveWrites.clear(),
   resetCapturedServicesForTests,
   registerToolTolerantly,
@@ -2668,6 +2929,11 @@ async function commitUnderLock(targetCtx, mode, sessionId, seq) {
       // 0.33.1：live 面是权威；只有拿不到事件本体时才读盘做规划兜底（store 命中时
       // 磁盘可能落后于落盘批窗，先读盘会把「已存在的 marker」判成不存在）。
       const sourceEvents = liveEvents || mergePendingLiveWrites(logPath, (await readSessionLog(logPath, mode)).events)
+      // 0.66.0（seq 单基准 2.0）：live 写用的是**宿主内存**里的日志，而磁盘上可能有
+      // 插件之前用磁盘路径直写的事件（宿主内存看不见它们）。若磁盘已经领先于引擎
+      // 将要发号的位置，这一写必然撞号（真机事故的第二半：插件 A 走磁盘路径写了
+      // 24059..24064，B 走 live 路径按引擎 max=24059 发号又写一遍）。
+      await assertDiskNotAhead(logPath, sourceEvents)
       win = planNoticeWindow(sourceEvents)
       const turnStep = { turn: win.turn, step: win.step }
       // 0.5.4（P0）：v4 准入要求 system/message 带正 turn/step——缺字段时持久层
@@ -2906,6 +3172,7 @@ async function restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, disca
       const liveEvents = sessionLogOf(acq.session)
       // 0.33.1：live 面是权威；拿不到事件本体才读盘兜底。
       const sourceEvents = liveEvents || mergePendingLiveWrites(logPath, (await readSessionLog(logPath, 'restore')).events)
+      await assertDiskNotAhead(logPath, sourceEvents)
       ;({ win, plan } = buildPlan(sourceEvents))
       // 0.33.10：agents 缺失只告警，不阻断。
       agentsServiceVisible(targetCtx, acq.session, win)
@@ -3250,11 +3517,17 @@ export function validateConfig(config) {
       maxLogBytes: DEFAULT_MAX_LOG_BYTES,
       lockWaitTimeoutMs: DEFAULT_LOCK_WAIT_TIMEOUT_MS,
       exposeAgentTool: false,
+      stageCommitDelayMs: DEFAULT_STAGE_COMMIT_DELAY_MS,
     }
   }
   if (typeof config !== 'object' || Array.isArray(config)) throw new Error('dsh-message-ops: config must be an object')
   const unknown = Object.keys(config).filter(
-    key => key !== 'trustedHosts' && key !== 'maxLogBytes' && key !== 'lockWaitTimeoutMs' && key !== 'exposeAgentTool',
+    key =>
+      key !== 'trustedHosts' &&
+      key !== 'maxLogBytes' &&
+      key !== 'lockWaitTimeoutMs' &&
+      key !== 'exposeAgentTool' &&
+      key !== 'stageCommitDelayMs',
   )
   if (unknown.length > 0) throw new Error(`dsh-message-ops: unknown config key "${unknown[0]}"`)
   let maxLogBytes = DEFAULT_MAX_LOG_BYTES
@@ -3275,6 +3548,16 @@ export function validateConfig(config) {
     }
     lockWaitTimeoutMs = v
   }
+  // 0.66.0（opencode 级回撤）：stage 之后的「无操作自动提交」延迟。0 = 不自动提交
+  // （只靠提交按钮与 `agent/pre-step`）；上限 2 分钟。
+  let stageCommitDelayMs = DEFAULT_STAGE_COMMIT_DELAY_MS
+  if (config.stageCommitDelayMs !== undefined) {
+    const v = config.stageCommitDelayMs
+    if (!Number.isSafeInteger(v) || v < 0 || v > 120000) {
+      throw new Error('dsh-message-ops: stageCommitDelayMs must be an integer between 0 (never) and 120000 (2 minutes)')
+    }
+    stageCommitDelayMs = v
+  }
   // 0.62.0：agent 工具默认**不注册**（用户要求）——模型侧不该默认获得改写会话历史的能力；
   // 需要时显式 `config.exposeAgentTool: true` 打开（代码路径与 0.61.0 完全一致）。
   let exposeAgentTool = false
@@ -3283,7 +3566,7 @@ export function validateConfig(config) {
     exposeAgentTool = config.exposeAgentTool
   }
   const raw = config.trustedHosts
-  if (raw === undefined) return { trustedHosts: [], maxLogBytes, lockWaitTimeoutMs, exposeAgentTool }
+  if (raw === undefined) return { trustedHosts: [], maxLogBytes, lockWaitTimeoutMs, exposeAgentTool, stageCommitDelayMs }
   if (!Array.isArray(raw)) throw new Error('dsh-message-ops: trustedHosts must be an array of host names')
   const hosts = []
   for (const item of raw) {
@@ -3291,7 +3574,7 @@ export function validateConfig(config) {
     if (/^[^:/]*:/.test(item) || item.includes('/')) throw new Error(`dsh-message-ops: trustedHosts entry "${item}" must be a bare host name (no port, no scheme)`)
     hosts.push(item.trim().toLowerCase())
   }
-  return { trustedHosts: hosts, maxLogBytes, lockWaitTimeoutMs, exposeAgentTool }
+  return { trustedHosts: hosts, maxLogBytes, lockWaitTimeoutMs, exposeAgentTool, stageCommitDelayMs }
 }
 
 
@@ -3304,6 +3587,7 @@ export function apply(ctx, config) {
   __trustedHosts = __cfg.trustedHosts
   __maxLogBytes = __cfg.maxLogBytes
   setLockWaitTimeoutMs(__cfg.lockWaitTimeoutMs)
+  __stageCommitDelayMs = __cfg.stageCommitDelayMs
   // 诊断（0.5.4 调试）：会话状态服务解析情况
   try {
     const names = ['sessions', 'agents', 'sessionController', 'sessionList', 'session-manager']
@@ -3358,20 +3642,26 @@ export function apply(ctx, config) {
                 }
                 throw parseError
               }
-              return sendJson(
-                res,
-                200,
-                await opsList(targetCtx, url.searchParams.get('sessionId') || '', {
-                  // 0.50.0：`view` 大小写不敏感（旧实现只认全小写 `compact`，
-                  // `view=COMPACT` 会静默退回全量视图 —— 客户端拿到的载荷差异巨大，
-                  // 排查时极易误判）。未知值仍按全量处理。
-                  compact: String(url.searchParams.get('view') || '').trim().toLowerCase() === 'compact',
-                  // 0.52.0：GET /messages 是唯一允许在超大会话上降级为只读尾窗的
-                  // 接口（磁盘路径 413 的替代）；其他读接口与写接口保持 413。
-                  tailWindow: true,
-                  ...(cursorParam.present ? { since: cursorParam.since } : {}),
-                }),
-              )
+              const listSid = url.searchParams.get('sessionId') || ''
+              // 0.66.0（opencode 级回撤）：有未提交 stage 时，行状态由 stage 决定，
+              // 增量前缀可能已经「看起来」不一样（staged 标记）—— 直接回全量，
+              // 避免客户端把两个版本的前缀混在一起（安全方向）。
+              const pendingStage = readStage(listSid)
+              const forceFull = !!pendingStage && pendingStage.kind !== 'restore'
+              const payload = stageOverlayOf(
+                  await opsList(targetCtx, listSid, {
+                    // 0.50.0：`view` 大小写不敏感（旧实现只认全小写 `compact`，
+                    // `view=COMPACT` 会静默退回全量视图 —— 客户端拿到的载荷差异巨大，
+                    // 排查时极易误判）。未知值仍按全量处理。
+                    compact: String(url.searchParams.get('view') || '').trim().toLowerCase() === 'compact',
+                    // 0.52.0：GET /messages 是唯一允许在超大会话上降级为只读尾窗的
+                    // 接口（磁盘路径 413 的替代）；其他读接口与写接口保持 413。
+                    tailWindow: true,
+                    ...(cursorParam.present && !forceFull ? { since: cursorParam.since } : {}),
+                  }),
+                  pendingStage,
+                )
+              return sendJson(res, 200, { ...payload, stageSupported: true })
             } catch (err) {
               const pub = publicErrorOf(err, errorStatusOf(err))
               return sendJson(res, pub.status, { ok: false, error: pub.error })
@@ -3550,6 +3840,130 @@ export function apply(ctx, config) {
       'dsh-message-ops: restore route',
     )
 
+    // --- 0.66.0（opencode 级回撤）：stage / commit / cancel -------------------
+    // 交互路径只写一个 JSON 元数据文件（实测 p95 < 0.05ms），日志写留到提交时；
+    // 提交由三个时机驱动：显式提交、`agent/pre-step`、stageCommitDelayMs 定时。
+    const stageBody = async (req, res) => {
+      if (!(await writeFence(targetCtx, req, res))) return undefined
+      const body = await readFencedBody(req, res)
+      if (body === undefined) return undefined
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson(res, 400, { ok: false, error: INVALID_BODY_COPY })
+        return undefined
+      }
+      return body
+    }
+
+    targetCtx.effect(
+      () =>
+        host.register({
+          kind: 'exact',
+          path: '/api/message-ops/stage',
+          handler: async (req, res) => {
+            if (req.method !== 'POST') {
+              return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+            }
+            {
+              const body = await stageBody(req, res)
+              if (body === undefined) return undefined
+              try {
+                if (typeof body.sessionId !== 'string' || body.sessionId.length === 0) {
+                  return sendJson(res, 400, { ok: false, error: 'invalid sessionId' })
+                }
+                const stage = writeStage({
+                  sessionId: body.sessionId,
+                  kind: body.kind,
+                  seq: body.seq,
+                  upToSeq: body.upToSeq === undefined ? null : body.upToSeq,
+                  opId: body.opId,
+                  ttlMs: __stageCommitDelayMs,
+                })
+                scheduleStageCommit(targetCtx, stage)
+                return sendJson(res, 200, { ok: true, stage: stageSummary(stage) })
+              } catch (err) {
+                if (/^invalid /.test(String(err && err.message))) {
+                  return sendJson(res, 400, { ok: false, error: String(err.message) })
+                }
+                const mapped = storageError('stage the action', 'the stage file', err, { logUnchanged: false })
+                return sendFailure(res, mapped)
+              }
+            }
+          },
+        }),
+      'dsh-message-ops: stage route',
+    )
+
+    targetCtx.effect(
+      () =>
+        host.register({
+          kind: 'exact',
+          path: '/api/message-ops/stage/state',
+          handler: async (req, res) => {
+            if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+            if (!(await fence(targetCtx, req, res))) return
+            const url = new URL(req.url, 'http://localhost')
+            const sid = url.searchParams.get('sessionId') || ''
+            return sendJson(res, 200, { ok: true, stage: stageSummary(readStage(sid)) })
+          },
+        }),
+      'dsh-message-ops: stage state route',
+    )
+
+    targetCtx.effect(
+      () =>
+        host.register({
+          kind: 'exact',
+          path: '/api/message-ops/stage/commit',
+          handler: async (req, res) => {
+            if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+            const body = await stageBody(req, res)
+            if (body === undefined) return undefined
+            if (typeof body.sessionId !== 'string' || body.sessionId.length === 0) {
+              return sendJson(res, 400, { ok: false, error: 'invalid sessionId' })
+            }
+            const disconnect = disconnectSignalOf(req, res)
+            try {
+              return sendJson(res, 200, await commitStage(targetCtx, body.sessionId, { signal: disconnect.signal }))
+            } catch (err) {
+              return sendFailure(res, err)
+            } finally {
+              disconnect.release()
+            }
+          },
+        }),
+      'dsh-message-ops: stage commit route',
+    )
+
+    targetCtx.effect(
+      () =>
+        host.register({
+          kind: 'exact',
+          path: '/api/message-ops/stage/cancel',
+          handler: async (req, res) => {
+            if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+            const body = await stageBody(req, res)
+            if (body === undefined) return undefined
+            if (typeof body.sessionId !== 'string' || body.sessionId.length === 0) {
+              return sendJson(res, 400, { ok: false, error: 'invalid sessionId' })
+            }
+            const key = bareStageId(body.sessionId)
+            const timer = stageTimers.get(key)
+            if (timer) {
+              clearTimeout(timer)
+              stageTimers.delete(key)
+            }
+            let cancelled = false
+            try {
+              cancelled = clearStage(body.sessionId)
+            } catch (err) {
+              return sendFailure(res, storageError('cancel the staged action', 'the stage file', err, { logUnchanged: false }))
+            }
+            return sendJson(res, 200, { ok: true, cancelled })
+          },
+        }),
+      'dsh-message-ops: stage cancel route',
+    )
+
     // --- Session trash：删除整条会话（可逆），列表 / 恢复 / 永久清理 ----------
     targetCtx.effect(
       () =>
@@ -3705,6 +4119,50 @@ export function apply(ctx, config) {
   // 0.62.0：模型侧工具默认关闭（见 validateConfig 的 exposeAgentTool 注释）。
   if (__cfg.exposeAgentTool) registerToolTolerantly(ctx)
   else console.log('[message-ops] agent tool disabled (config.exposeAgentTool=false)')
+
+  // 0.66.0（opencode 级回撤）：`agent/pre-step` 是 DSH 的 `prompt() → cleanup()`。
+  // 该会话还有未提交 stage → 先提交，再放行这一轮（模型永远看不到未提交的回撤）。
+  // 提交失败返回 reject：宁可这一轮不发模型请求，也不让用户已回撤的内容重新进入上下文。
+  // 有些极简宿主/测试桩不提供 `ctx.on`（没有 waterfall 支持）：跳过闸而不是抛错。
+  const canListen = !!(ctx && typeof ctx.on === 'function')
+  if (canListen)
+    ctx.effect(() => {
+    const off = ctx.on('agent/pre-step', async (payload, next) => {
+      const sid = stageSessionIdOfAgent(payload && payload.agent)
+      if (!sid) return next()
+      if (!readStage(sid)) return next()
+      if (payload && payload.signal && payload.signal.aborted) return next()
+      try {
+        await commitStage(ctx, sid, { signal: payload && payload.signal, reason: 'pre-step' })
+      } catch (error) {
+        console.warn(
+          '[message-ops] staged action could not be committed before the step; rejecting this turn:',
+          String((error && error.message) || error),
+        )
+        return { kind: 'reject' }
+      }
+      return next()
+    })
+    return () => {
+      if (typeof off === 'function') off()
+    }
+  }, 'dsh-message-ops: staged action commit gate')
+
+  // 0.66.0：重启后残留的 stage —— 过期的丢弃，未过期的按 commitAt 预约提交。
+  ctx.effect(() => {
+    const timer = setTimeout(() => {
+      try {
+        sweepStagesOnStart(ctx)
+      } catch (error) {
+        console.warn('[message-ops] staged action sweep failed:', String((error && error.message) || error))
+      }
+    }, 0)
+    return () => {
+      clearTimeout(timer)
+      for (const pending of stageTimers.values()) clearTimeout(pending)
+      stageTimers.clear()
+    }
+  }, 'dsh-message-ops: staged action startup sweep')
 
   // 0.63.0：上次运行里点过「永久删除」但文件被宿主占用的回收站条目，趁本次启动
   // 还没加载任何会话时补做删除（0.33.7 禁止把删除副作用放进 GET，所以不能放在

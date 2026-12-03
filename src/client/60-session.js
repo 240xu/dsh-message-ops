@@ -190,6 +190,41 @@
       return r
     }
 
+    /**
+     * 0.66.0（opencode 级回撤）：**先 stage、后提交**的三个客户端出口。
+     *
+     * `postStage` 只写服务端的一小块元数据（实测 p95 < 0.1ms），界面拿到 200 就
+     * 立刻按返回值隐藏行 —— 日志写（0.3–2.3s）被移到后台，由提交按钮、
+     * `agent/pre-step`（发消息前）或服务端定时器驱动。
+     * `postStageCancel` 是免费的「撤销」（删掉那个文件）。
+     @param {string} sessionId 会话 id
+     @param {'revert'|'delete'|'restore'} kind 动作类型
+     @param {number} seq 目标 seq
+     @param {number|null} [upToSeq] 仅 restore 用（按轮步进）
+     @returns {Promise<object>} readOpsJson 结果
+     */
+    var postStage = (sessionId, kind, seq, upToSeq) =>
+      postWithLockRetry('/api/message-ops/stage', {
+        sessionId,
+        kind,
+        seq,
+        ...(upToSeq === undefined || upToSeq === null ? {} : { upToSeq }),
+      })
+
+    /**
+     * 读该会话当前的 stage（多客户端/刷新后同步用；`stage:null` = 没有待提交动作）。
+     * @param {string} sessionId 会话 id
+     * @returns {Promise<object>} readOpsJson 结果
+     */
+    var fetchStageState = sessionId =>
+      fetchWithTimeout('/api/message-ops/stage/state?sessionId=' + encodeURIComponent(sessionId)).then(readOpsJson)
+
+    /** 提交该会话的 stage（真正落 marker）；返回与直接写同形（含 shadowedSeqs）。 */
+    var postStageCommit = sessionId => postWithLockRetry('/api/message-ops/stage/commit', { sessionId })
+
+    /** 撤销该会话的 stage（免费 redo）。 */
+    var postStageCancel = sessionId => postWithLockRetry('/api/message-ops/stage/cancel', { sessionId })
+
     /** 把超时/中止错误转成可读文案（其它错误原样交给 errText）。 */
     function timeoutText(reason, prefix) {
       if (reason && (reason.name === 'AbortError' || reason.code === 'ABORT_ERR')) return prefix + __t('panel.timeout')

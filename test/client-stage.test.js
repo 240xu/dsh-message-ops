@@ -1,0 +1,137 @@
+/**
+ * 0.66.0 · 「先 stage、后提交」的面板交互（opencode 级回撤）。
+ *
+ * 用户点回撤时只发 `POST /stage`（服务端写一个元数据文件，~1ms），界面**立刻**
+ * 隐藏行并显示「已回撤 N 条 · 尚未写入日志」横幅；真正的日志写只在
+ * 「立即提交」/ 发消息前（`agent/pre-step`）/ 自动提交定时器 三种时机发生。
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mountClient } from './_render.js'
+import { readSource } from './_source.js'
+import { quarantineTimers } from './_timers.js'
+
+const src = readSource()
+const BARE = '22222222-3333-4444-8555-999999999999'
+const SID = 'session-' + BARE
+const PANEL = 'message-ops-dialog'
+const OPEN_EVENT = 'dsh-message-ops:open'
+
+const res = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body })
+const row = (seq, role) => ({ seq, role, visible: true, shadowed: false, snippet: (role === 'user' ? '问' : '答') + seq, fullText: '全文' + seq })
+
+function backend() {
+  const state = { posts: [], stage: null }
+  const fetch = async (url, init) => {
+    const s = String(url)
+    const method = (init && init.method) || 'GET'
+    if (s.startsWith('/api/message-ops/messages')) {
+      return res(200, {
+        ok: true,
+        stageSupported: true,
+        stage: state.stage,
+        session: { id: BARE, title: '面板会话', confirmTitle: '面板会话' },
+        running: false,
+        total: 4,
+        visibleCount: 4,
+        shadowedCount: 0,
+        messages: [row(2, 'user'), row(3, 'assistant'), row(4, 'user'), row(5, 'assistant')],
+      })
+    }
+    if (s === '/api/message-ops/stage/state') return res(200, { ok: true, stage: state.stage })
+    if (s === '/api/message-ops/stage' && method === 'POST') {
+      const body = JSON.parse(init.body)
+      state.posts.push({ url: s, body })
+      state.stage = { kind: body.kind, seq: body.seq, upToSeq: null, createdAt: 1, commitAt: 2, expiresAt: 3 }
+      return res(200, { ok: true, stage: state.stage })
+    }
+    if (s === '/api/message-ops/stage/commit') {
+      state.posts.push({ url: s, body: JSON.parse(init.body) })
+      state.stage = null
+      return res(200, { ok: true, staged: true, shadowedSeqs: [4, 5], cursor: 77 })
+    }
+    if (s === '/api/message-ops/stage/cancel') {
+      state.posts.push({ url: s, body: JSON.parse(init.body) })
+      state.stage = null
+      return res(200, { ok: true, cancelled: true })
+    }
+    return res(200, { ok: true })
+  }
+  return { state, fetch }
+}
+
+async function openPanel(h) {
+  h.mount(h.component(PANEL), {})
+  await h.settle()
+  h.g.window.dispatchEvent(new h.g.CustomEvent(OPEN_EVENT, { detail: { sessionId: SID, title: '面板会话' } }))
+  await h.settle()
+}
+
+async function stageRevert(h) {
+  h.click(h.findAll(n => n.props && n.props.id === 'mops-opt-4')[0])
+  await h.settle()
+  h.click(h.findAll(n => n.type === 'button' && /回滚到此条/.test(h.textOf(n)))[0])
+  await h.settle()
+  h.click(h.findAll(n => n.type === 'button' && /确认回滚/.test(h.textOf(n)))[0])
+  await h.settle()
+}
+
+test('点回撤：只发 /stage（不发 /revert），行立刻隐藏并出现待提交横幅', async () => {
+  const timers = quarantineTimers()
+  const be = backend()
+  const h = mountClient(src, { fetch: be.fetch })
+  try {
+    await openPanel(h)
+    await stageRevert(h)
+    assert.equal(be.state.posts.length, 1, '只发一次请求')
+    assert.equal(be.state.posts[0].url, '/api/message-ops/stage', '必须走 stage（不是直接写）')
+    assert.deepEqual(be.state.posts[0].body, { sessionId: SID, kind: 'revert', seq: 4 })
+    assert.match(h.text(), /尚未写入日志/, '必须提示「还没写进日志」')
+    assert.doesNotMatch(h.text(), /答5/, '目标及之后的行必须立刻隐藏')
+  } finally {
+    h.dispose()
+    timers.restore()
+  }
+})
+
+test('撤销：POST /stage/cancel，行恢复可见，横幅消失', async () => {
+  const timers = quarantineTimers()
+  const be = backend()
+  const h = mountClient(src, { fetch: be.fetch })
+  try {
+    await openPanel(h)
+    await stageRevert(h)
+    const cancel = h.findAll(n => n.type === 'button' && /撤销/.test(h.textOf(n)))[0]
+    assert.ok(cancel, '待提交横幅必须有撤销按钮')
+    h.click(cancel)
+    await h.settle()
+    const last = be.state.posts[be.state.posts.length - 1]
+    assert.equal(last.url, '/api/message-ops/stage/cancel')
+    assert.doesNotMatch(h.text(), /尚未写入日志/, '撤销后横幅消失')
+    assert.match(h.text(), /答5/, '撤销后行必须重新可见（日志未被改动）')
+  } finally {
+    h.dispose()
+    timers.restore()
+  }
+})
+
+test('提交：POST /stage/commit，按服务端精确集合落定，横幅换成已提交', async () => {
+  const timers = quarantineTimers()
+  const be = backend()
+  const h = mountClient(src, { fetch: be.fetch })
+  try {
+    await openPanel(h)
+    await stageRevert(h)
+    const commit = h.findAll(n => n.type === 'button' && /立即提交/.test(h.textOf(n)))[0]
+    assert.ok(commit, '待提交横幅必须有提交按钮')
+    h.click(commit)
+    await h.settle()
+    const last = be.state.posts[be.state.posts.length - 1]
+    assert.equal(last.url, '/api/message-ops/stage/commit')
+    assert.match(h.text(), /已提交/, '提交后必须有成功反馈')
+    assert.doesNotMatch(h.text(), /尚未写入日志/)
+  } finally {
+    h.dispose()
+    timers.restore()
+  }
+})

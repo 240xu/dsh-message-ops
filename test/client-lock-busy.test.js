@@ -54,13 +54,18 @@ test('面板写入口：503 → 一次 600ms 退避重试，最终用本地化�
   // 重试次数是**写死的一次**：attempt 调用点恰好两个（首次 + 一次重试），没有循环。
   assert.equal((flatBundleFor503.match(/await attempt\(\)/g) || []).length, 2, '不得出现 >1 次退避重试（更不得无限重试）')
   // 四个写入口都改走 helper；不得再有绕过它的裸 fetch。
+  // stage 三个出口是**多行**调用（helper 定义里换行），单独用宽松匹配断言。
   for (const endpoint of ["'/api/message-ops/' + mode", "'/api/message-ops/session/delete'", "'/api/message-ops/session/restore'", "'/api/message-ops/session/purge'"]) {
     assert.ok(flatPanel.includes('postWithLockRetry(' + endpoint), endpoint + ' 必须走 postWithLockRetry')
     assert.equal(flatPanel.includes('fetchWithTimeout(' + endpoint), false, endpoint + ' 不得再直接 fetch（会绕过重试策略）')
   }
   // 0.64.0：写入口都收敛到这个共享出口 —— 面板 4、侧栏删除对话框 1、偏好保存 1、
   // 回收站恢复/永久删除（共享动作层）2 = 8。数字变化本身就是“又接了一个写入口”的证据。
-  assert.equal((flatBundleFor503.match(/postWithLockRetry\('/g) || []).length, 8, '写入口必须全部走 postWithLockRetry（面板 4 + 对话框 1 + 偏好 1 + 回收站 2）')
+  // 0.66.0：+3 —— stage 落定 / 提交 / 撤销（opencode 级回撤的三个出口）= 11。
+  assert.equal((flatBundleFor503.match(/postWithLockRetry\(/g) || []).length, 11, '写入口必须全部走 postWithLockRetry（面板 4 + 对话框 1 + 偏好 1 + 回收站 2 + stage 3）')
+  for (const stageUrl of ["'/api/message-ops/stage'", "'/api/message-ops/stage/commit'", "'/api/message-ops/stage/cancel'"]) {
+    assert.ok(flatBundleFor503.includes('postWithLockRetry(' + stageUrl), stageUrl + ' 必须走 postWithLockRetry')
+  }
 })
 
 // ═══════════════════════════════════════════════════════════════════════════

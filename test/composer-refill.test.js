@@ -70,7 +70,10 @@ test('R2：所有 revert 入口都接了 refillComposer', () => {
   // 已删：行内编辑按钮（交给 message-edit 插件）、AI 时钟回撤 runRevert
   //（用户要求删除，回撤只属于用户消息）。
   // 注意：定义写法是 `refillComposer = (`，不匹配 `refillComposer(`
-  assert.equal(calls, 3, `refillComposer 调用 ${calls} 处，应为 3 个回滚入口`)
+  // 0.66.0：新增第 4 个入口 —— stage 提交（`commitStaged`）。回填发生在**提交时**而
+  // 不是 stage 时：stage 期间用户还可以「撤销」，此时把原文灌进输入框会让人误以为
+  // 消息已经真的被撤掉了。
+  assert.equal(calls, 4, `refillComposer 调用 ${calls} 处，应为 4 个回滚入口`)
   assert.ok(/var refillComposer = \(/.test(src), '缺 refillComposer 定义')
   // 反例：restore / redo 不该回填（它们是加回内容，不是删）
   const redo = src.match(/var runRedo = \(\) => \{[\s\S]*?\n    \}/)
@@ -130,8 +133,9 @@ test('回填只有一个实现：refillComposer（对话框/行内/斜杠全走�
 
   // 0.20.0：铅笔编辑框不是回填入口（它先回撤再写草稿，走自己的编排函数），
   // 所以 refillComposer 的调用点数量**不应该**因为铅笔回归而增加。
+  // 0.66.0：第 4 处是 stage 提交（commitStaged）—— 铅笔仍不抢这条路径。
   const calls = (src.match(/\brefillComposer\(/g) || []).length
-  assert.equal(calls, 3, `refillComposer 调用 ${calls} 处，应仍为 3（铅笔不得抢这条路径）`)
+  assert.equal(calls, 4, `refillComposer 调用 ${calls} 处，应为 4（含 stage 提交）`)
   assert.doesNotMatch(src, /runUserEdit[\s\S]{0,800}?refillComposer\(/, '铅笔（runUserEdit）不许调 refillComposer')
 })
 

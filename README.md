@@ -325,6 +325,10 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.64.0
 | POST | `/api/message-ops/revert`  | `{sessionId, seq}` 回滚到该条（含） |
 | POST | `/api/message-ops/delete`  | `{sessionId, seq}` 仅遮蔽该条 |
 | POST | `/api/message-ops/restore` | `{sessionId, seq, upToSeq?}` 回滚恢复：`seq` 为某次 revert/delete **标记事件**的 seq（不是消息 seq）；`upToSeq` 指定只恢复到某一轮（贴条按轮恢复用它），省略=恢复该标记下所有待恢复轮 |
+| POST | `/api/message-ops/stage` | `{sessionId, kind: revert\|delete\|restore, seq, upToSeq?, opId?}` 只写**待提交动作**元数据（`<DSH_HOME>/message-ops/stage/<id>.json`，不读日志、~1ms）；界面据此立即隐藏行。已有 stage 时覆盖 |
+| GET | `/api/message-ops/stage/state` | `?sessionId=` 只读：当前待提交动作摘要（`kind/seq/upToSeq/createdAt/commitAt/expiresAt`），无则 `stage:null` |
+| POST | `/api/message-ops/stage/commit` | `{sessionId}` 提交：真正写 marker/replay，返回与 `/revert`、`/delete`、`/restore` 同形（含 `shadowedSeqs`/`cursor`）；成功后清除 stage，失败保留以便重试（404 = 没有 stage） |
+| POST | `/api/message-ops/stage/cancel` | `{sessionId}` 撤销（= opencode 的 `/redo`）：只删 stage 文件，日志零改动；返回 `{cancelled}`（无 stage 时 `false`） |
 | GET | `/api/message-ops/prefs` | 只读：界面偏好（`trashLocation`: `settings`/`sidebar`/`floating`），默认 `settings` |
 | POST | `/api/message-ops/prefs` | `{trashLocation}` 保存回收站入口显示位置（原子写偏好文件；非法值 400） |
 | GET | `/api/message-ops/session/info` | `?sessionId=` 删除对话框所需的只读信息：`session.confirmTitle`（与 `/messages` 同源的标题链）与 `running`；不读整段消息 |
