@@ -90,3 +90,42 @@ node scripts/repair-log.mjs --scan <DSH_HOME>/sessions   # 写后日志健康
 单测侧对应锁：`test/stage-endpoints.test.js`（stage/commit/cancel/pre-step/定时）、
 `test/client-stage.test.js`（面板 stage 交互）、`test/seq-writer-conflict.test.js`（写前冲突）、
 `test/undo-*`（/undo 目标与会话守卫）、`test/client-render-slots.test.js`（/undo 端到端）。
+
+## 6 · 用户两个关键问题的回答（0.66.2）
+
+### 6.1 会不会搞坏会话格式？——不会，且本轮修掉了一个**真实隐患**
+
+- **stage 不碰日志**：它只写 `<DSH_HOME>/message-ops/stage/<id>.json`（0600、原子替换）；
+  真机校验「stage 后日志 sha256 不变」。
+- **提交只走唯一写路径**（与 `/revert` 同一个 `runDiskWrite`），带三道护栏：
+  追加前 size + 尾部 max seq 校验（冲突重读重规划）、live 前「磁盘不领先」校验、
+  追加后完好性自检；写后测试断言 `checkEventSeqDensity` 必须 ok。
+- **本轮修掉的隐患（重点）**：回滚 marker 是 `system/message`，宿主
+  `dsh-system-prompt` 的投影（`lib/index.js` 的 `apply`）对
+  `source.sections === undefined` 的处理是
+  **`{sections: [], complete: false, needsRebuild: true}`** —— 即每次回滚都会把
+  系统提示状态清空，下一次装配触发 `rebuildSystemPrompt` **重写整个系统提示节点**
+  （头部 replace）。0.65 及以前的 marker 正是缺 `sections` 的写法。
+  修法：marker/notice 的 source 显式给 `sections: []`（`src/ops-core.js messageSource`），
+  宿主投影走到 `if (!source.reset && source.sections.length === 0) return state` —— **零改动**。
+  格式合法性由宿主 `assertSystemSectionMetadata` 保证：空数组放行、要求 content 为
+  text 块（我们写 `content: []`）。
+  用宿主源码直接验证（把 `emptyState/apply` 抽出来跑）：
+
+  ```
+  base      : {"sections":[{"name":"identity","order":-1000,"text":"You are DSH."}],"complete":true,"needsRebuild":false}
+  after NEW : {"sections":[{"name":"identity","order":-1000,"text":"You are DSH."}],"complete":true,"needsRebuild":false}
+  after OLD : {"sections":[],"complete":false,"needsRebuild":true}
+  ```
+  回归锁：`test/stage-cache-safety.test.js` ①／①b。
+
+### 6.2 会不会让缓存命中率下降？——三张缓存分别看，都已处理
+
+| 缓存 | 旧行为 | 现在 | 实测 |
+| --- | --- | --- | --- |
+| **模型侧 prompt 缓存** | 每次回滚都触发宿主重写系统提示节点（`needsRebuild`）；一旦任何 section 文本变化，提示前缀变化 → 整段缓存失效 | marker 带 `sections: []` → 投影零改动；回滚只是**截掉尾部**，系统提示与更早的消息前缀逐字节不变 → 前缀缓存继续命中 | 宿主投影代码直测（上面那段输出） |
+| **`/messages?since` 增量** | 有 stage 时**强制全量** → 一个人点回滚，所有客户端下一次请求都变全量 | 服务端只下发 `stage` 摘要，客户端本地 `applyStageToRows` 推导；`since` 照常增量 | 6001 行夹具：全量 3,692,267B / 509ms；增量 **36,847B / 14ms**；**有 stage 时仍 36,847B / 14ms、`full=false`** |
+| **服务端派生缓存 `derivedCache`** | key = 日志 `mtimeMs+size` | stage 文件不是日志 → 不改 mtime/size；提交才改（本来就要重算） | 未受影响（代码路径未变） |
+
+补充：staged 标记的清除也做了——`applyStageToRows(rows, null)` 会把纯本地叠加的行还原
+（用 `stagedWasShadowed` 记住叠加前服务端的真实遮蔽态，避免误放早已遮蔽的行）。

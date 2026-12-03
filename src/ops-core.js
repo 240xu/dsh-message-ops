@@ -181,13 +181,23 @@ const PRODUCER_KIND = `plugin:${PLUGIN_NAME}` // 迁移后的 v4 形态
  *
  * @param {number|undefined} version 目标日志的 header.version（4 = v4；其余按 v3 形状）
  */
-function messageSource(role, version) {
+export function messageSource(role, version) {
   const r = role ?? 'system'
   // ⚠️ role=system 只能写 "system-prompt"：Session 运行时层（dsh-session/lib/index.js:1206）
   // 对 `system/message` 要求 kind **严格等于** "system-prompt"，比 v4 格式闸更严，
   // 任何 producer-owned kind（含 plugin:<name>）都会被加载端拒���：
   //   `session event at seq N message must have system-prompt source`
-  if (r === 'system') return { kind: 'system-prompt' }
+  //
+  // 0.66.2（缓存稳定 + 宿主投影）：必须显式带 `sections: []`。
+  // 宿主的 system-prompt 投影（`dsh-system-prompt/lib/index.js` apply）：
+  //   `source.sections === undefined` → 把状态清成 `{sections: [], needsRebuild: true}`
+  //   → 下一次装配会**重写整个 system prompt 节点**（`rebuildSystemPrompt`，replace 头部）；
+  //   `source.sections === []` 且无 `reset` → 直接 `return state`（**零改动**）。
+  // 旧写法（只给 kind）等于每次回滚都逼宿主重写系统提示：多一条头部 replace，
+  // 且一旦任何 section 被丢弃，提示前缀变化会连带**打掉模型侧 prompt 缓存**。
+  // 格式合法性：`assertSystemSectionMetadata` 对空数组放行（要求 content 为 text 块，
+  // 我们写的是 `content: []`，无引用需要校验）。
+  if (r === 'system') return { kind: 'system-prompt', sections: [] }
   if (version === 4) return { kind: PRODUCER_KIND, role: r }
   return { kind: 'plugin', plugin: PLUGIN_NAME, role: r }
 }

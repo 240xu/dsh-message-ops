@@ -45,7 +45,10 @@ export function applyRestore(session, plan, { flush } = {}) {
     {
       turn: ts.turn,
       step,
-      message: { id: randomUUID(), role: 'system', source: { kind: 'system-prompt' }, content: [] },
+      // 0.66.2：生产实现改为显式 `sections: []`（宿主投影据此**不**重写系统提示，
+      // 见 src/ops-core.js messageSource 的注释）。此处同步，否则对拍会因这一个字段
+      // 报「语义漂移」——它是有意的格式演进，不是行为漂移。
+      message: { id: randomUUID(), role: 'system', source: { kind: 'system-prompt', sections: [] }, content: [] },
       text: notice,
       opsMarker: 'message-ops/v1',
       restoresSeq: plan.restoreSeq,

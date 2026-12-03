@@ -1866,8 +1866,10 @@ window.__ModuleLoader__.load({
             // 负责「带 since / 增量合并 / 失败或 full:true 降级为一次全量」，
             // 这里拿到的 `rows` 永远是**完整**行表（面板的统计/虚拟滚动/影响面都
             // 按全表算），`data` 仍是服务端响应（running/partial/session 从这里读）。
-            const { data, rows } = await loadPanelMessages(requestSid)
+            const { data, rows: rawRows } = await loadPanelMessages(requestSid)
             if (requestId !== loadSeqRef.current) return
+            // 0.66.2：stage 由服务端下发摘要、客户端本地叠加（不破坏 since 增量）。
+            const rows = applyStageToRows(rawRows, data && data.stage)
             setMessages(rows)
             // 0.66.0：服务端是否支持 stage（决定走「即时 stage」还是「直接写」）。
             if (data && data.stageSupported === true) setStageSupported(true)
@@ -4629,6 +4631,46 @@ window.__ModuleLoader__.load({
       })
 
     /**
+     * 把服务端的 `stage` 叠加到行表上（0.66.2）。
+     *
+     * 为什么不靠服务端把 `staged` 打进行里：那会让 `since` 增量失效（服务端不知道
+     * 客户端手里那份前缀看到过哪些 stage）→ 只能强制全量，等于「一个人点回滚，
+     * 所有人的增量缓存作废」。这里改成「服务端只给 stage 摘要，客户端本地推导」：
+     *   · `revert`  → `seq >= stage.seq` 的行视为待遮蔽；
+     *   · `delete`  → 只有 `seq === stage.seq`；
+     *   · `restore` → 不改行（恢复是追加内容）。
+     * 返回**新数组**（不改动缓存里的行对象，避免污染下一次增量合并）。
+     * @param {Array} rows 行表（/messages 合并后的完整表）
+     * @param {object|null} stage 服务端 stage 摘要
+     * @returns {Array} 叠加后的行表（无 stage 时原样返回）
+     */
+    var applyStageToRows = (rows, stage) => {
+      if (!Array.isArray(rows)) return rows
+      if (stage && stage.kind === 'restore') return rows
+      const hasStage = !!stage
+      let touched = false
+      const next = rows.map(row => {
+        if (!row || !Number.isSafeInteger(row.seq)) return row
+        if (!hasStage) {
+          // stage 消失（撤销 / 提交后服务端已把它写进日志）→ 把纯本地叠加的那部分还原。
+          // 只有「本来没被遮蔽、是被 stage 标上的」才需要还原；`stagedWasShadowed`
+          // 记录了叠加前服务端的真实值，避免把早已遮蔽的行错误地放出来。
+          if (row.staged !== true) return row
+          touched = true
+          const restored = { ...row, staged: false, visible: row.stagedWasShadowed !== true }
+          restored.shadowed = row.stagedWasShadowed === true
+          delete restored.stagedWasShadowed
+          return restored
+        }
+        const hit = stage.kind === 'delete' ? row.seq === stage.seq : row.seq >= stage.seq
+        if (!hit || row.staged === true) return row
+        touched = true
+        return { ...row, staged: true, stagedWasShadowed: row.shadowed === true, shadowed: true, visible: false }
+      })
+      return touched ? next : rows
+    }
+
+    /**
      * 「优先 stage，旧服务端则直接写」的统一出口（0.66.0）。
      *
      * 先用 `POST /stage`：命中 → 返回 `{ok, staged:true, stage}`，调用方据此做即时截断；
@@ -5704,7 +5746,9 @@ window.__ModuleLoader__.load({
        * @returns {object} 重建后的 node-key 索引
        */
       var adoptSurfaceRows = (sid, entry) => {
-        const allRows = Array.isArray(entry && entry.rows) ? entry.rows : []
+        // 0.66.2（缓存命中）：stage 由客户端本地叠加（服务端只给摘要），
+        // 这样 `since` 增量不必因为「有人点了回撤」而全部降级成全量。
+        const allRows = applyStageToRows(Array.isArray(entry && entry.rows) ? entry.rows : [], entry && entry.stage)
         const sideSid = bareSessionId(sid)
         const idx = buildIndex({ messages: allRows, turnEndSeq: (entry && entry.turnEndSeq) || null })
         // `rowsCache.rows` 的读者（/undo、就地编辑、行内按钮）要的是**用户消息行表**
@@ -5753,6 +5797,7 @@ window.__ModuleLoader__.load({
           .then(({ data, rows }) => {
             adoptSurfaceRows(sid, {
               rows,
+              stage: data && data.stage,
               turnEndSeq: data && data.turnEndSeq,
               running: data && data.running,
               partial: data && data.partial,

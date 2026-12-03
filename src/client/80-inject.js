@@ -61,7 +61,9 @@
        * @returns {object} 重建后的 node-key 索引
        */
       var adoptSurfaceRows = (sid, entry) => {
-        const allRows = Array.isArray(entry && entry.rows) ? entry.rows : []
+        // 0.66.2（缓存命中）：stage 由客户端本地叠加（服务端只给摘要），
+        // 这样 `since` 增量不必因为「有人点了回撤」而全部降级成全量。
+        const allRows = applyStageToRows(Array.isArray(entry && entry.rows) ? entry.rows : [], entry && entry.stage)
         const sideSid = bareSessionId(sid)
         const idx = buildIndex({ messages: allRows, turnEndSeq: (entry && entry.turnEndSeq) || null })
         // `rowsCache.rows` 的读者（/undo、就地编辑、行内按钮）要的是**用户消息行表**
@@ -110,6 +112,7 @@
           .then(({ data, rows }) => {
             adoptSurfaceRows(sid, {
               rows,
+              stage: data && data.stage,
               turnEndSeq: data && data.turnEndSeq,
               running: data && data.running,
               partial: data && data.partial,

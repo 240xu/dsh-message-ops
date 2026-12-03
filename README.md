@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.66.1
+dsh plugin --profile web add @240xu/dsh-message-ops@0.66.2
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -184,7 +184,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.66.1
+dsh plugin --profile web add @240xu/dsh-message-ops@0.66.2
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -2289,6 +2289,14 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 冷读 598ms、缓存命中 41/35ms、**写后首读 39ms**（约冷读 1/15）；写后把日志
 `chmod 000` 仍能 200 返回（证明只 stat 不读盘）；重启后全量重建与增量派生结果
 `JSON.stringify` 严格相等。
+
+## 0.66.2 变更摘要
+
+| 项 | 问题 | 改法 |
+| --- | --- | --- |
+| **回滚标记会逼宿主重写系统提示** | marker 的 `source` 只有 `kind:'system-prompt'`；宿主 `dsh-system-prompt` 投影对 `sections === undefined` 会置 `sections:[] + needsRebuild:true`，下一轮**重写整个系统提示节点**（头部 replace），一旦任何 section 变化就打掉模型侧前缀缓存 | marker/notice 的 `source` 显式带 `sections: []`（宿主投影据此 `return state` 零改动）；用宿主源码直测新旧两种写法的投影结果，并入回归锁 |
+| **stage 让增量缓存全部失效** | 有 stage 时 `/messages` 强制 `full:true` → 一个人点回滚，所有客户端的 `since` 缓存作废 | 服务端只下发 `stage` 摘要，客户端 `applyStageToRows` 本地推导；撤销时按 `stagedWasShadowed` 精确还原 |
+| 实测 | — | 6001 行夹具：全量 3.69MB/509ms；增量 36.8KB/14ms；**有 stage 时仍 36.8KB/14ms（`full=false`）** |
 
 ## 0.66.1 变更摘要
 

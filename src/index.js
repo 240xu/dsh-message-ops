@@ -3647,7 +3647,6 @@ export function apply(ctx, config) {
               // 增量前缀可能已经「看起来」不一样（staged 标记）—— 直接回全量，
               // 避免客户端把两个版本的前缀混在一起（安全方向）。
               const pendingStage = readStage(listSid)
-              const forceFull = !!pendingStage && pendingStage.kind !== 'restore'
               const payload = stageOverlayOf(
                   await opsList(targetCtx, listSid, {
                     // 0.50.0：`view` 大小写不敏感（旧实现只认全小写 `compact`，
@@ -3657,7 +3656,11 @@ export function apply(ctx, config) {
                     // 0.52.0：GET /messages 是唯一允许在超大会话上降级为只读尾窗的
                     // 接口（磁盘路径 413 的替代）；其他读接口与写接口保持 413。
                     tailWindow: true,
-                    ...(cursorParam.present && !forceFull ? { since: cursorParam.since } : {}),
+                    // 0.66.2（缓存命中）：有 stage 也**不**强制全量。stage 只是给已有行
+                    // 加一个标记（不改 seq/可见性语义），客户端按响应里的 `stage`
+                    // 本地推导即可（见 client 的 applyStageToRows）。旧写法强制 full，
+                    // 等于「只要有人点了回撤，所有客户端的 since 缓存全部作废」。
+                    ...(cursorParam.present ? { since: cursorParam.since } : {}),
                   }),
                   pendingStage,
                 )
