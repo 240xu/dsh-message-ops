@@ -62,9 +62,13 @@ test('面板写入口：503 → 一次 600ms 退避重试，最终用本地化�
   // 0.64.0：写入口都收敛到这个共享出口 —— 面板 4、侧栏删除对话框 1、偏好保存 1、
   // 回收站恢复/永久删除（共享动作层）2 = 8。数字变化本身就是“又接了一个写入口”的证据。
   // 0.66.0：+3 stage（落定/提交/撤销）+1 `postStageOrDirect` 的回退写（旧服务端路径）= 12。
-  assert.equal((flatBundleFor503.match(/postWithLockRetry\(/g) || []).length, 12, '写入口必须全部走 postWithLockRetry（面板 4 + 对话框 1 + 偏好 1 + 回收站 2 + stage 3 + stage 回退 1）')
+  // 0.68.0：+2 —— 批量删除、一键清空回收站 = 14。
+  assert.equal((flatBundleFor503.match(/postWithLockRetry\(/g) || []).length, 14, '写入口必须全部走 postWithLockRetry（面板 4 + 对话框 1 + 偏好 1 + 回收站 2 + stage 3 + stage 回退 1 + 批量/清空 2）')
   for (const stageUrl of ["'/api/message-ops/stage'", "'/api/message-ops/stage/commit'", "'/api/message-ops/stage/cancel'"]) {
     assert.ok(flatBundleFor503.includes('postWithLockRetry(' + stageUrl), stageUrl + ' 必须走 postWithLockRetry')
+  }
+  for (const batchUrl of ["'/api/message-ops/session/delete-batch'", "'/api/message-ops/session/purge-all'"]) {
+    assert.ok(flatBundleFor503.includes('postWithLockRetry(' + batchUrl), batchUrl + ' 必须走 postWithLockRetry')
   }
 })
 

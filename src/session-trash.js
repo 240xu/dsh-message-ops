@@ -731,10 +731,10 @@ export async function deleteSessionToTrash(ctx, sessionId, confirmTitle, opts) {
   if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
   // 0.40.3（srv-audit D7/D8）：与 commit/restore 共用按会话锁 —— 否则并发双 delete
   // 会两次 archive，失败方回滚 unarchive 掉成功方的墓碑并留下 ghost 条目。
-  return withSessionLock(sessionId, () => deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle), opts)
+  return withSessionLock(sessionId, () => deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle, opts), opts)
 }
 
-async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
+async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle, opts) {
   const dirs = findAllSessionDirs(sessionId)
   if (dirs.length === 0) throw new OpsError('session not found', 404)
   // 0.57.0（error-surface）：与 index.js 的 pickSessionDir 共用同一句文案。
@@ -744,7 +744,11 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
   // 标题链与 `/messages` 的 confirmTitle 同源（`resolveDeleteConfirmation` 是
   // `session/info` 与删除共用的唯一实现）：面板显示的标题删不掉 = 0.61.0 的 bug。
   const { meta, title, confirmTitle: expected } = await resolveDeleteConfirmation(ctx, sessionId)
-  if (String(confirmTitle == null ? '' : confirmTitle).trim() !== expected) {
+  // 0.68.0（批量 + 级联）：级联子会话的标题不在客户端的确认清单里，用户勾选的是
+  // 「连同该会话派生的子代理会话」这一整体授权 —— 这里用 `skipTitleCheck` 放行。
+  // 单条删除（含批量里用户显式勾选的每个根）仍然逐条校验标题，陈旧目标保护不变。
+  const skipTitleCheck = !!(opts && opts.skipTitleCheck === true)
+  if (!skipTitleCheck && String(confirmTitle == null ? '' : confirmTitle).trim() !== expected) {
     throw new OpsError(`title mismatch: type "${expected}" to delete`, 400)
   }
 
@@ -762,6 +766,8 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle) {
     deletedAt: now,
     expiresAt: now + TRASH_RETENTION_MS,
     dirs: [{ rel, originalSlug: dirs[0].slug, originalName: dirs[0].name }],
+    // 0.68.0：级联删除的子会话记下根会话 id，回收站按组展示 / 按组恢复用。
+    ...(opts && typeof opts.cascadeOf === 'string' && opts.cascadeOf ? { cascadeOf: opts.cascadeOf } : {}),
     ...meta,
   }
   // srv-audit D9：state=moving 是「还没搬完」的中间态。回滚失败时 trash 里只剩这一份
@@ -1059,6 +1065,8 @@ export async function listTrash(ctx, { purgeExpired = false, now = Date.now() } 
       title: manifest.title || null,
       state,
       purgePending: manifest.purgePending === true,
+      // 0.68.0：级联删除的子会话记着根会话 id —— 回收站按组展示/按组恢复要用。
+      ...(typeof manifest.cascadeOf === 'string' && manifest.cascadeOf ? { cascadeOf: manifest.cascadeOf } : {}),
       deletedAt: manifest.deletedAt || null,
       expiresAt: manifest.expiresAt || null,
       workspaceIds: Array.isArray(manifest.workspaceIds) ? manifest.workspaceIds : [],
@@ -1468,4 +1476,50 @@ async function purgeTrashUnderLock(ctx, trashId, peek, opts = {}) {
   const warnings = await purgeHostMetadata(ctx, manifest)
   const forced = opts.force === true && manifest.state === 'pending-move'
   return { ok: true, trashId, ...(forced ? { forced: true } : {}), ...(warnings.length ? { warnings } : {}) }
+}
+
+/** 一键清空：单次最多处理的条目数（再大就不是「清理」而是「迁移」）。 */
+export const MAX_PURGE_ALL = 500
+
+/**
+ * 一键清空回收站（0.68.0）。
+ *
+ * 逐条复用 `purgeTrash`（各自持会话锁），**部分成功**：单条失败只记入 `failed`
+ * 并继续下一条 —— 一条 ENOSPC 不该让其余 499 条也清不掉。三类结果分开返回，
+ * 因为它们的用户语义务不同：
+ *   · `purged`   —— 已经真删了；
+ *   · `deferred` —— 会话仍被宿主加载，已标记 `purgePending`，宿主下次启动时清理；
+ *   · `forced`   —— 用户显式要求强删（live 会话连目录一起删）；
+ *   · `failed`   —— 逐条的失败原因（运行中的会话 409 也在这里，不中断整批）。
+ *
+ * @param {object} ctx 插件 ctx
+ * @param {{force?: boolean, confirm?: boolean, signal?: AbortSignal}} [opts] `confirm` 必须为 true
+ * @returns {Promise<{ok: true, total: number, purged: string[], deferred: string[], forced: string[], failed: object[]}>}
+ */
+export async function purgeAllTrash(ctx, opts = {}) {
+  // 清空是不可逆动作：与单条 purge 的「二次点击」等价的服务端防线，必须有显式确认字段。
+  if (opts.confirm !== true) throw new OpsError('invalid confirm (true is required to empty the trash)', 400)
+  const entries = await listTrash(ctx)
+  if (entries.length > MAX_PURGE_ALL) {
+    throw new OpsError(`too many trash entries (${entries.length}); empty at most ${MAX_PURGE_ALL} at a time`, 413)
+  }
+  const purged = []
+  const deferred = []
+  const forced = []
+  const failed = []
+  for (const entry of entries) {
+    try {
+      const out = await purgeTrash(ctx, entry.trashId, { force: opts.force === true, signal: opts.signal })
+      if (out.forced === true) forced.push(entry.trashId)
+      else if (out.deferred === true) deferred.push(entry.trashId)
+      else purged.push(entry.trashId)
+    } catch (error) {
+      failed.push({
+        trashId: entry.trashId,
+        status: error && Number.isSafeInteger(error.status) ? error.status : 500,
+        error: String((error && error.message) || error),
+      })
+    }
+  }
+  return { ok: true, total: entries.length, purged, deferred, forced, failed }
 }

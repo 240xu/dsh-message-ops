@@ -1,0 +1,141 @@
+/**
+ * 批量删除会话（0.68.0）。
+ *
+ * 语义与单条删除**完全一致**（同一把会话锁、同一套 archive 墓碑 + 回收站清单、
+ * 同一套失败映射），区别只有三点：
+ *   1. 逐条执行，**部分成功**：某一条失败（运行中 / 已被别处删掉 / 磁盘满）不会
+ *      回滚其它已完成的条目 —— 批量里做「全或无」会让一次 ENOSPC 白等所有会话；
+ *   2. 可选级联：默认把每个根会话派生的 `origin='subagent'` 后代一起删（深先），
+ *      fork 出来的独立会话**不连带**、只在结果里点名；
+ *   3. 结果逐条回报，并给出汇总（成功 / 延后 / 跳过 / 失败），前端据此展示进度。
+ *
+ * 上限 200 条/次：再大就不是「清理」而是「迁移」，一次请求占住事件循环得不偿失。
+ *
+ * @module session-batch
+ */
+import { OpsError } from './ops-core.js'
+import { isSessionId } from './session-file.js'
+import { buildLineageIndex, subagentDescendantsOf } from './session-cascade.js'
+import { deleteSessionToTrash } from './session-trash.js'
+
+/** 单次批量删除的条目上限。 */
+export const MAX_BATCH_ITEMS = 200
+
+/**
+ * 归一化批量请求里的 items：去重、校验形状。非法形状直接 400（不做「静默跳过」——
+ * 用户勾了 3 条却删了 2 条且没有任何说明，是最难排查的一类 bug）。
+ * @param {unknown} raw 请求体里的 items
+ * @returns {{sessionId: string, expectedTitle: string}[]} 去重后的清单
+ */
+export function normalizeBatchItems(raw) {
+  if (!Array.isArray(raw)) throw new OpsError('invalid items (array expected)', 400)
+  if (raw.length === 0) throw new OpsError('invalid items (at least one session expected)', 400)
+  if (raw.length > MAX_BATCH_ITEMS) {
+    throw new OpsError(`too many items (at most ${MAX_BATCH_ITEMS} per request; split the batch)`, 413)
+  }
+  const out = []
+  const seen = new Set()
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new OpsError('invalid items (object expected)', 400)
+    const sessionId = typeof item.sessionId === 'string' ? item.sessionId : ''
+    if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId in items', 400)
+    const expectedTitle = typeof item.expectedTitle === 'string' ? item.expectedTitle : ''
+    if (!expectedTitle) throw new OpsError('invalid expectedTitle in items', 400)
+    if (seen.has(sessionId)) continue
+    seen.add(sessionId)
+    out.push({ sessionId, expectedTitle })
+  }
+  return out
+}
+
+/**
+ * 执行一次批量删除。
+ *
+ * @param {object} ctx 插件 ctx
+ * @param {{items: Array<{sessionId: string, expectedTitle: string}>, cascade?: boolean, opId?: string}} body 归一化后的请求体
+ * @param {{signal?: AbortSignal}} [opts] 透传给写路径（断连取消排队）
+ * @returns {Promise<{ok: true, results: object[], summary: object}>} 逐条结果与汇总
+ */
+export async function deleteSessionsBatch(ctx, body, opts = {}) {
+  const items = normalizeBatchItems(body && body.items)
+  const cascade = !(body && body.cascade === false)
+  // 一次请求只建一次谱系索引：枚举要扫整个 sessions 根（读 headers，不解压正文），
+  // 逐条重建会把 200 条的开销乘 200。
+  const index = cascade ? buildLineageIndex() : null
+  const results = []
+  const deleted = new Set()
+  const checked = new Set()
+
+  const record = (sessionId, patch) => {
+    results.push({ sessionId, ...patch })
+  }
+
+  /** 删除一个会话并把结果归入三类之一。 */
+  const removeOne = async (sessionId, expectedTitle, extra) => {
+    if (checked.has(sessionId)) return
+    checked.add(sessionId)
+    try {
+      const out = await deleteSessionToTrash(ctx, sessionId, expectedTitle, {
+        ...opts,
+        ...(extra && extra.cascadeOf ? { cascadeOf: extra.cascadeOf, skipTitleCheck: true } : {}),
+      })
+      deleted.add(sessionId)
+      record(sessionId, {
+        ok: true,
+        trashId: out.trashId,
+        deferred: out.deferred === true,
+        ...(extra && extra.cascadeOf ? { cascadeOf: extra.cascadeOf } : {}),
+        ...(extra && extra.role ? { role: extra.role } : {}),
+      })
+    } catch (error) {
+      // 单条失败不影响其它条目：状态码与文案沿用单条删除的（409 运行中 / 404 不存在 …）。
+      record(sessionId, {
+        ok: false,
+        status: error && Number.isSafeInteger(error.status) ? error.status : 500,
+        error: String((error && error.message) || error),
+        ...(extra && extra.cascadeOf ? { cascadeOf: extra.cascadeOf } : {}),
+        ...(extra && extra.role ? { role: extra.role } : {}),
+      })
+    }
+  }
+
+  for (const item of items) {
+    // 已经作为别人的级联后代删掉的根，不再重复处理。
+    if (deleted.has(item.sessionId) || checked.has(item.sessionId)) continue
+    if (!cascade) {
+      await removeOne(item.sessionId, item.expectedTitle, { role: 'root' })
+      continue
+    }
+    const lineage = subagentDescendantsOf(index, item.sessionId)
+    // 深先：先删叶子，成功后再删根 —— 中途失败时留下的是「根还在、少部分子已删」，
+    // 比「根没了、子成孤儿」可恢复得多（用户在回收站还能把子恢复回去）。
+    for (const childId of lineage.descendants) {
+      await removeOne(childId, '', { cascadeOf: item.sessionId, role: 'descendant' })
+    }
+    await removeOne(item.sessionId, item.expectedTitle, { role: 'root' })
+    if (lineage.forks.length > 0) {
+      results.push({ sessionId: item.sessionId, ok: true, kind: 'note', forks: lineage.forks.slice(), role: 'root' })
+    }
+    if (lineage.truncated) {
+      results.push({ sessionId: item.sessionId, ok: true, kind: 'warning', warning: 'lineage-depth-truncated', role: 'root' })
+    }
+  }
+
+  const summary = { total: items.length, deleted: 0, deferred: 0, failed: 0, skipped: 0, cascaded: 0, forks: 0 }
+  for (const row of results) {
+    if (row.kind === 'note') {
+      summary.forks += (row.forks || []).length
+      continue
+    }
+    if (row.kind === 'warning') continue
+    if (!row.ok) {
+      summary.failed += 1
+      continue
+    }
+    if (row.role === 'descendant') summary.cascaded += 1
+    if (row.deferred) summary.deferred += 1
+    summary.deleted += 1
+  }
+  summary.skipped = Math.max(0, items.length - deleted.size)
+  return { ok: true, results, summary }
+}

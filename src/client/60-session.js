@@ -291,6 +291,24 @@
     /** 撤销该会话的 stage（免费 redo）。 */
     var postStageCancel = sessionId => postWithLockRetry('/api/message-ops/stage/cancel', { sessionId })
 
+    /**
+     * 0.68.0（批量删除）：`{items:[{sessionId, expectedTitle}], cascade}` → 逐条结果 + 汇总。
+     * 逐条串行、部分成功；调用方按 `results` 展示每行状态。
+     * @param {Array<{sessionId:string, expectedTitle:string}>} items 勾选的会话
+     * @param {boolean} cascade 是否连带子代理后代（fork 永不带）
+     * @returns {Promise<object>} readOpsJson 结果
+     */
+    var postDeleteBatch = (items, cascade) =>
+      postWithLockRetry('/api/message-ops/session/delete-batch', { items, cascade: cascade !== false })
+
+    /**
+     * 0.68.0（一键清空回收站）：`confirm` 由服务端强制校验（不可逆动作）。
+     * @param {boolean} [force] live 条目的会话也立即强删
+     * @returns {Promise<object>} readOpsJson 结果
+     */
+    var postPurgeAll = force =>
+      postWithLockRetry('/api/message-ops/session/purge-all', { confirm: true, ...(force === true ? { force: true } : {}) })
+
     /** 把超时/中止错误转成可读文案（其它错误原样交给 errText）。 */
     function timeoutText(reason, prefix) {
       if (reason && (reason.name === 'AbortError' || reason.code === 'ABORT_ERR')) return prefix + __t('panel.timeout')

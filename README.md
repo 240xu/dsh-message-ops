@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.67.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.68.0
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -184,7 +184,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.67.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.68.0
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -256,7 +256,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.67.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.68.0
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -334,6 +334,8 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.67.0
 | GET | `/api/message-ops/session/info` | `?sessionId=` 删除对话框所需的只读信息：`session.confirmTitle`（与 `/messages` 同源的标题链）与 `running`；不读整段消息 |
 | POST | `/api/message-ops/session/delete` | `{sessionId, confirmTitle}` 整会话移入回收站（7 天保留；运行中 409；`confirmTitle` 必须等于 `session/info` 给出的标题） |
 | POST | `/api/message-ops/session/restore` | `{trashId}` 从回收站恢复目录与投影/工作区元数据 |
+| POST | `/api/message-ops/session/purge-all` | `{confirm: true, force?}` **一键清空回收站**：`confirm` 必须为 `true`（缺 → 400）；逐条部分成功，返回 `{total, purged[], deferred[], forced[], failed[]}`；`deferred` = 会话仍被宿主加载、重启后自动删；`force:true` 连这些也立即删；超过 500 条 → 413 |
+| POST | `/api/message-ops/session/delete-batch` | `{items: [{sessionId, expectedTitle}], cascade?}` **批量删除**：逐条串行、部分成功（单条失败不影响其它），返回 `{results[], summary}`；`cascade`（默认 true）连带 `origin='subagent'` 后代（深先），fork 会话不连带但会在 `kind:'note'` 里点名；上限 200 条 → 413 |
 | POST | `/api/message-ops/session/purge` | `{trashId}` 永久删除（唯一 destructive 操作） |
 
 ### 0.11.5 · restore 进度落盘 + `turnAligned` 可观测
@@ -2299,6 +2301,15 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `lockWaitTimeoutMs` | 10000 | 同会话写排队上限（0–300000；0=不限） |
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.68.0 变更摘要
+
+| 项 | 问题 | 改法 |
+| --- | --- | --- |
+| **设置页批量删除（会话清理）** | 只能一条条右键删；子代理会话不在侧栏、父会话删掉后它们变成「看不见也删不掉」的孤儿 | 设置 → 消息操作新增「会话清理」：多选（运行中不可勾）、全选、级联开关、两步确认；`POST /session/delete-batch` 逐条串行**部分成功**，单条失败不影响其它，上限 200 |
+| **子代理级联** | 同上 | 谱系索引只读**会话头**（前 64KB，不解压正文）建 `parentSession → children`；`origin='subagent'` 的后代**深先**删除并在回收站清单记 `cascadeOf`；**fork 出来的独立会话不连带**，在结果与 UI 里点名「N 个 fork 未受影响」 |
+| **回收站一键清空** | 条目多时要一条条点「永久删除」 | `POST /session/purge-all {confirm:true}`：逐条部分成功，四类结果分开返回（`purged` 真删 / `deferred` 宿主重启后删 / `forced` 强删 live / `failed` 逐条原因）；`confirm` 缺失 → 400，超过 500 条 → 413 |
+| 顺带 | 回收站列表看不到「这条属于哪次级联删除」；会话清理列表曾用 `setInterval` 轮询（把测试进程挂住） | `listTrash` 透出 `cascadeOf`；去掉轮询，改「挂载读一次 + 手动刷新 + 删除后重读」 |
 
 ## 0.67.0 变更摘要
 

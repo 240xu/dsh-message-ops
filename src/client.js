@@ -970,6 +970,25 @@ window.__ModuleLoader__.load({
       'settings.title': '消息操作',
       'settings.subtitle': '回收站与入口设置。',
       'settings.trash': '回收站',
+      'settings.cleanup': '会话清理',
+      'settings.cleanupHint': '批量把会话移入回收站（7 天内可恢复）。运行中的会话不可勾选；删除父会话时默认连带它的子代理会话。',
+      'settings.cleanupRefresh': '刷新列表',
+      'settings.cleanupEmpty': '没有可清理的会话',
+      'settings.cleanupAll': '全选（不含运行中）',
+      'settings.cleanupRunning': '运行中，不可选',
+      'settings.cleanupCascade': '同时删除这些会话派生的子代理会话（fork 出来的独立会话不受影响）',
+      'settings.batchDelete': '删除所选（{n}）',
+      'settings.batchCancel': '取消选择',
+      'settings.batchAck': '我知道这 {n} 个会话将被移入回收站',
+      'settings.batchConfirm': '确认删除 {n} 个会话',
+      'settings.batchDone': '已移入回收站 {n} 个（含子代理 {c} 个）；{f} 个失败；{k} 个 fork 未受影响',
+      'settings.batchSummary': '{f} 个失败；{k} 个 fork 会话未连带删除（它们仍是独立会话）',
+      'settings.emptyTrash': '清空回收站',
+      'settings.emptyTrashAck': '我知道这 {n} 条记录将被永久删除，无法恢复',
+      'settings.emptyTrashConfirm': '确认清空',
+      'settings.emptyTrashForce': '连宿主占用的也删除',
+      'settings.emptyTrashFailed': '{n} 条清空失败（已保留在列表里，可重试）',
+      'settings.emptied': '已清空 {n} 条；{d} 条延后（宿主重启后删除）；{f} 条失败',
       'settings.openTrash': '打开回收站',
       'settings.openTrashHint': '在面板里管理回收站（恢复或永久删除）。',
       'settings.location': '回收站入口显示位置',
@@ -1168,6 +1187,25 @@ window.__ModuleLoader__.load({
       'settings.title': 'Message ops',
       'settings.subtitle': 'Trash and entry preferences.',
       'settings.trash': 'Trash',
+      'settings.cleanup': 'Session cleanup',
+      'settings.cleanupHint': 'Move sessions to the trash in bulk (recoverable for 7 days). Running sessions cannot be selected; deleting a parent also deletes its subagent sessions by default.',
+      'settings.cleanupRefresh': 'Refresh list',
+      'settings.cleanupEmpty': 'No sessions to clean up',
+      'settings.cleanupAll': 'Select all (running excluded)',
+      'settings.cleanupRunning': 'running, not selectable',
+      'settings.cleanupCascade': 'Also delete subagent sessions derived from these (forked sessions are unaffected)',
+      'settings.batchDelete': 'Delete selected ({n})',
+      'settings.batchCancel': 'Clear selection',
+      'settings.batchAck': 'I understand these {n} sessions will move to the trash',
+      'settings.batchConfirm': 'Delete {n} sessions',
+      'settings.batchDone': 'Moved {n} to trash (incl. {c} subagents); {f} failed; {k} forks unaffected',
+      'settings.batchSummary': '{f} failed; {k} fork sessions were not deleted (they are independent sessions)',
+      'settings.emptyTrash': 'Empty trash',
+      'settings.emptyTrashAck': 'I understand these {n} entries will be deleted permanently',
+      'settings.emptyTrashConfirm': 'Empty permanently',
+      'settings.emptyTrashForce': 'Also delete ones the host holds',
+      'settings.emptyTrashFailed': '{n} entr(y/ies) could not be emptied (kept in the list; retry)',
+      'settings.emptied': 'Emptied {n}; {d} deferred (deleted after the host restarts); {f} failed',
       'settings.openTrash': 'Open trash',
       'settings.openTrashHint': 'Manage the trash from the panel (restore or delete permanently).',
       'settings.location': 'Trash entry location',
@@ -1550,6 +1588,8 @@ window.__ModuleLoader__.load({
           '.mopsSettingsOptionText{display:flex;flex-direction:column;gap:2px}',
           '.mopsSettingsOptionTitle{font-size:13px;line-height:19px}',
           '.mopsSettingsOptionHint{font-size:12px;line-height:17px;color:var(--dsw-alias-label-secondary,#61666b)}',
+          '.mopsSettingsAck{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:20px;cursor:pointer}',
+          '.mopsSettingsAck input{margin:2px 0 0;flex:none;width:16px;height:16px;accent-color:var(--dsw-alias-state-error-primary,#ec1313)}',
           '.mopsBannerHint{margin-left:6px;font-size:11px;opacity:.85}',
           '.mopsTrashItem{display:flex;align-items:center;gap:10px;padding:11px 18px;border-bottom:1px solid var(--dsw-alias-border-l1,#f0f0f0)}',
           '.mopsTrashMain{flex:1;min-width:0}',
@@ -4795,6 +4835,24 @@ window.__ModuleLoader__.load({
     /** 撤销该会话的 stage（免费 redo）。 */
     var postStageCancel = sessionId => postWithLockRetry('/api/message-ops/stage/cancel', { sessionId })
 
+    /**
+     * 0.68.0（批量删除）：`{items:[{sessionId, expectedTitle}], cascade}` → 逐条结果 + 汇总。
+     * 逐条串行、部分成功；调用方按 `results` 展示每行状态。
+     * @param {Array<{sessionId:string, expectedTitle:string}>} items 勾选的会话
+     * @param {boolean} cascade 是否连带子代理后代（fork 永不带）
+     * @returns {Promise<object>} readOpsJson 结果
+     */
+    var postDeleteBatch = (items, cascade) =>
+      postWithLockRetry('/api/message-ops/session/delete-batch', { items, cascade: cascade !== false })
+
+    /**
+     * 0.68.0（一键清空回收站）：`confirm` 由服务端强制校验（不可逆动作）。
+     * @param {boolean} [force] live 条目的会话也立即强删
+     * @returns {Promise<object>} readOpsJson 结果
+     */
+    var postPurgeAll = force =>
+      postWithLockRetry('/api/message-ops/session/purge-all', { confirm: true, ...(force === true ? { force: true } : {}) })
+
     /** 把超时/中止错误转成可读文案（其它错误原样交给 errText）。 */
     function timeoutText(reason, prefix) {
       if (reason && (reason.name === 'AbortError' || reason.code === 'ABORT_ERR')) return prefix + __t('panel.timeout')
@@ -7959,6 +8017,11 @@ window.__ModuleLoader__.load({
       const [deferred, setDeferred] = useState(null)
       const [forceArm, setForceArm] = useState(null)
       const [notice, setNotice] = useState(null)
+      // 0.68.0：一键清空（不可逆）—— `emptyArm` 是第一次点击后的确认态；
+      // `emptyAck` 是勾选（与删除会话同一套「勾选才可确认」的语汇）。
+      const [emptyArm, setEmptyArm] = useState(false)
+      const [emptyAck, setEmptyAck] = useState(false)
+      const [emptyResult, setEmptyResult] = useState(null)
       const close = (props && props.close) || null
 
       const setLocation = async location => {
@@ -8059,6 +8122,152 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /**
+       * 一键清空回收站（0.68.0）。
+       *
+       * 不可逆动作用「勾选 + 二次点击」两道门：第一次点击只是展开确认条，
+       * 勾选后才真正发请求（服务端另有 `confirm:true` 强校验）。
+       * 结果按服务端返回的 purged / deferred / forced / failed 四类如实展示 ——
+       * `deferred` 是「会话仍被宿主占用、重启后自动删」，`failed` 保留可重试。
+       */
+      const emptyTrash = async force => {
+        if (busy) return
+        if (!emptyAck) return
+        if (!emptyArm) {
+          setEmptyArm(true)
+          return
+        }
+        setBusy(force ? 'empty-force' : 'empty')
+        setNotice(null)
+        setEmptyResult(null)
+        try {
+          const r = await postPurgeAll(force === true)
+          if (!r.ok) throw opsError(r.status, r.data)
+          const data = r.data || {}
+          setEmptyArm(false)
+          setEmptyAck(false)
+          setEmptyResult({
+            purged: (data.purged || []).length,
+            deferred: (data.deferred || []).length,
+            forced: (data.forced || []).length,
+            failed: data.failed || [],
+          })
+          const text = t('settings.emptied', {
+            n: String((data.purged || []).length + (data.forced || []).length),
+            d: String((data.deferred || []).length),
+            f: String((data.failed || []).length),
+          })
+          notifyDone(text)
+          setNotice({ kind: (data.failed || []).length > 0 ? 'err' : 'ok', text })
+          emitChanged({ kind: 'session-purge' })
+          await reload()
+        } catch (reason) {
+          setNotice({ kind: 'err', text: timeoutText(reason, t('errorPrefix')) })
+        } finally {
+          setBusy('')
+        }
+      }
+
+      // ── 0.68.0 会话清理（批量删除） ──────────────────────────────────────
+      // 数据来自宿主客户端的 sessions 服务（`list.getSnapshot()`），只用于**展示与勾选**；
+      // 真正的标题校验在服务端逐条做（`expectedTitle`），前端不承担安全责任。
+      const [rows, setRows] = useState([])
+      const [rowsState, setRowsState] = useState('idle')
+      const [picked, setPicked] = useState({}) // sessionId -> expectedTitle
+      const [batchCascade, setBatchCascade] = useState(true)
+      const [batchArm, setBatchArm] = useState(false)
+      const [batchAck, setBatchAck] = useState(false)
+      const [batchResult, setBatchResult] = useState(null)
+
+      const loadSessions = useCallback(() => {
+        const svc = __sessionsSvc
+        const snap = svc && svc.list && typeof svc.list.getSnapshot === 'function' ? svc.list.getSnapshot() : null
+        const items = snap && Array.isArray(snap.items) ? snap.items : []
+        if (items.length === 0) {
+          setRows([])
+          setRowsState('empty')
+          return
+        }
+        const next = []
+        for (const item of items) {
+          const id = item && (item.sessionId || item.id)
+          if (!id) continue
+          // 子代理会话不在侧栏、也不该在这里被单独勾选（它们随父级联）。
+          if (item.origin === 'subagent' || item.origin === 'side') continue
+          next.push({
+            sessionId: id,
+            title: String(item.title || id),
+            running: item.running === true,
+            archived: item.archived === true,
+          })
+        }
+        next.sort((a, b) => String(a.title).localeCompare(String(b.title)))
+        setRows(next)
+        setRowsState(next.length === 0 ? 'empty' : 'ready')
+      }, [])
+
+      // 只在挂载时读一次 + 用户手动「刷新列表」/ 批量删除后重读。
+      // **不做定时轮询**：宿主的 sessions 服务没有稳定的变更回调契约，而 setInterval
+      // 会在测试与长期打开的设置页里留下永不释放的定时器（实测把整个测试进程挂住）。
+      useEffect(() => {
+        loadSessions()
+      }, [loadSessions])
+
+      const togglePicked = row => {
+        setPicked(prev => {
+          const next = { ...prev }
+          if (next[row.sessionId] !== undefined) delete next[row.sessionId]
+          else if (!row.running) next[row.sessionId] = row.title
+          return next
+        })
+      }
+
+      const pickedList = Object.keys(picked)
+      const allPicked = rows.length > 0 && pickedList.length === rows.length
+      const toggleAll = () => {
+        if (allPicked) {
+          setPicked({})
+          return
+        }
+        const next = {}
+        for (const row of rows) if (!row.running) next[row.sessionId] = row.title
+        setPicked(next)
+      }
+
+      const runBatchDelete = async () => {
+        if (busy) return
+        if (pickedList.length === 0 || !batchAck) return
+        setBusy('batch-delete')
+        setNotice(null)
+        setBatchResult(null)
+        try {
+          const items = pickedList.map(id => ({ sessionId: id, expectedTitle: picked[id] }))
+          const r = await postDeleteBatch(items, batchCascade)
+          if (!r.ok) throw opsError(r.status, r.data)
+          const data = r.data || {}
+          const summary = data.summary || {}
+          setBatchResult({ results: data.results || [], summary })
+          setPicked({})
+          setBatchArm(false)
+          setBatchAck(false)
+          const text = t('settings.batchDone', {
+            n: String(summary.deleted || 0),
+            c: String(summary.cascaded || 0),
+            f: String(summary.failed || 0),
+            k: String(summary.forks || 0),
+          })
+          notifyDone(text)
+          setNotice({ kind: (summary.failed || 0) > 0 ? 'err' : 'ok', text })
+          emitChanged({ kind: 'session-delete' })
+          loadSessions()
+          await reload()
+        } catch (reason) {
+          setNotice({ kind: 'err', text: timeoutText(reason, t('errorPrefix')) })
+        } finally {
+          setBusy('')
+        }
+      }
+
       const LOCATIONS = [
         { value: 'settings', title: t('settings.locationSettings'), hint: t('settings.locationSettingsHint') },
         { value: 'sidebar', title: t('settings.locationSidebar'), hint: t('settings.locationSidebarHint') },
@@ -8117,6 +8326,27 @@ window.__ModuleLoader__.load({
               },
               t('settings.openTrash'),
             ),
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                className: 'mopsAction danger',
+                style: { marginLeft: 8 },
+                // 空回收站时禁用：没有可清的东西，点它只会让人以为坏掉了。
+                disabled: !!busy || entries.length === 0,
+                onClick: () => {
+                  if (!emptyArm) {
+                    setEmptyArm(true)
+                    setEmptyAck(false)
+                    return
+                  }
+                  setEmptyArm(false)
+                  setEmptyAck(false)
+                },
+                'aria-expanded': emptyArm ? 'true' : 'false',
+              },
+              t('settings.emptyTrash'),
+            ),
           ),
           React.createElement('p', { className: 'mopsSettingsBlockHint' }, t('settings.openTrashHint')),
           trashState === 'loading' || trashState === 'idle'
@@ -8131,6 +8361,57 @@ window.__ModuleLoader__.load({
                   onRestore: restoreEntry,
                   onPurge: purgeEntry,
                 }),
+          emptyArm && entries.length > 0
+            ? React.createElement(
+                'div',
+                { className: 'mopsBanner warn', role: 'group', 'aria-label': t('settings.emptyTrash') },
+                React.createElement(
+                  'label',
+                  { className: 'mopsSettingsAck' },
+                  React.createElement('input', {
+                    type: 'checkbox',
+                    checked: emptyAck,
+                    onChange: event => setEmptyAck(!!(event && event.target && event.target.checked)),
+                  }),
+                  React.createElement('span', null, t('settings.emptyTrashAck', { n: String(entries.length) })),
+                ),
+                React.createElement(
+                  'div',
+                  { style: { marginTop: 8 } },
+                  React.createElement(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'mopsAction danger',
+                      disabled: !!busy || !emptyAck,
+                      onClick: () => void emptyTrash(false),
+                    },
+                    busy === 'empty' ? t('panel.busy') : t('settings.emptyTrashConfirm'),
+                  ),
+                  // live 条目（会话仍被宿主占用）需要显式的强删出口，否则用户只能等重启。
+                  entries.some(x => x.state === 'pending-move')
+                    ? React.createElement(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'mopsAction danger',
+                          style: { marginLeft: 8 },
+                          disabled: !!busy || !emptyAck,
+                          onClick: () => void emptyTrash(true),
+                        },
+                        busy === 'empty-force' ? t('panel.busy') : t('settings.emptyTrashForce'),
+                      )
+                    : null,
+                ),
+              )
+            : null,
+          emptyResult && emptyResult.failed.length > 0
+            ? React.createElement(
+                'div',
+                { className: 'mopsBanner err', role: 'alert' },
+                t('settings.emptyTrashFailed', { n: String(emptyResult.failed.length) }),
+              )
+            : null,
           deferred
             ? React.createElement(
                 'div',
@@ -8154,6 +8435,136 @@ window.__ModuleLoader__.load({
               )
             : null,
         ),
+        React.createElement(
+          'div',
+          { className: 'mopsSettingsBlock', 'aria-labelledby': 'mops-settings-cleanup' },
+          React.createElement(
+            'div',
+            { className: 'mopsSettingsBlockHead' },
+            React.createElement('h3', { id: 'mops-settings-cleanup', className: 'mopsSettingsBlockTitle' }, t('settings.cleanup')),
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                className: 'mopsAction',
+                disabled: !!busy,
+                onClick: () => loadSessions(),
+              },
+              t('settings.cleanupRefresh'),
+            ),
+          ),
+          React.createElement('p', { className: 'mopsSettingsBlockHint' }, t('settings.cleanupHint')),
+          rowsState === 'empty'
+            ? React.createElement('div', { className: 'mopsEmpty' }, t('settings.cleanupEmpty'))
+            : React.createElement(
+                'div',
+                { className: 'mopsSettingsCleanup' },
+                React.createElement(
+                  'label',
+                  { className: 'mopsSettingsAck' },
+                  React.createElement('input', {
+                    type: 'checkbox',
+                    checked: allPicked,
+                    onChange: () => toggleAll(),
+                    disabled: !!busy,
+                  }),
+                  React.createElement('span', null, t('settings.cleanupAll')),
+                ),
+                rows.map(row =>
+                  React.createElement(
+                    'label',
+                    { className: 'mopsSettingsAck', key: row.sessionId },
+                    React.createElement('input', {
+                      type: 'checkbox',
+                      checked: picked[row.sessionId] !== undefined,
+                      disabled: !!busy || row.running,
+                      onChange: () => togglePicked(row),
+                      'data-mops-batch-row': row.sessionId,
+                    }),
+                    React.createElement(
+                      'span',
+                      null,
+                      row.title,
+                      row.running
+                        ? React.createElement('span', { className: 'mopsSettingsOptionHint' }, ' ' + t('settings.cleanupRunning'))
+                        : null,
+                    ),
+                  ),
+                ),
+                React.createElement(
+                  'label',
+                  { className: 'mopsSettingsAck' },
+                  React.createElement('input', {
+                    type: 'checkbox',
+                    checked: batchCascade,
+                    onChange: event => setBatchCascade(!!(event && event.target && event.target.checked)),
+                    disabled: !!busy,
+                  }),
+                  React.createElement('span', null, t('settings.cleanupCascade')),
+                ),
+                React.createElement(
+                  'div',
+                  { style: { marginTop: 8 } },
+                  React.createElement(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'mopsAction danger',
+                      disabled: !!busy || pickedList.length === 0 || row0Running(picked, rows),
+                      onClick: () => {
+                        if (!batchArm) {
+                          setBatchArm(true)
+                          setBatchAck(false)
+                          return
+                        }
+                        setBatchArm(false)
+                        setBatchAck(false)
+                      },
+                    },
+                    batchArm ? t('settings.batchCancel') : t('settings.batchDelete', { n: String(pickedList.length) }),
+                  ),
+                ),
+                batchArm && pickedList.length > 0
+                  ? React.createElement(
+                      'div',
+                      { className: 'mopsBanner warn', role: 'group' },
+                      React.createElement(
+                        'label',
+                        { className: 'mopsSettingsAck' },
+                        React.createElement('input', {
+                          type: 'checkbox',
+                          checked: batchAck,
+                          onChange: event => setBatchAck(!!(event && event.target && event.target.checked)),
+                        }),
+                        React.createElement('span', null, t('settings.batchAck', { n: String(pickedList.length) })),
+                      ),
+                      React.createElement(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'mopsAction danger',
+                          style: { marginTop: 8 },
+                          disabled: !!busy || !batchAck,
+                          onClick: () => void runBatchDelete(),
+                        },
+                        busy === 'batch-delete'
+                          ? t('panel.busy')
+                          : t('settings.batchConfirm', { n: String(pickedList.length) }),
+                      ),
+                    )
+                  : null,
+              ),
+          batchResult && (batchResult.summary.failed > 0 || batchResult.summary.forks > 0)
+            ? React.createElement(
+                'p',
+                { className: 'mopsBanner warn', role: 'status' },
+                t('settings.batchSummary', {
+                  f: String(batchResult.summary.failed || 0),
+                  k: String(batchResult.summary.forks || 0),
+                }),
+              )
+            : null,
+        ),
         notice
           ? React.createElement(
               'p',
@@ -8165,6 +8576,12 @@ window.__ModuleLoader__.load({
             )
           : null,
       )
+    }
+
+    /** 勾选集里是否还有运行中的会话（防御：运行中的行本就不让勾）。 */
+    function row0Running(picked, rows) {
+      for (const row of rows) if (picked[row.sessionId] !== undefined && row.running) return true
+      return false
     }
 
     /** 与面板 `isTrashEntryStale` 同口径（回收站条目已被别处处理掉）。 */

@@ -98,8 +98,12 @@ import {
   purgeTrash,
   resolveSessionTitle,
   resolveDeleteConfirmation,
+  purgeAllTrash,
   sweepDeferredPurges,
 } from './session-trash.js'
+// 0.68.0（批量删除）：级联选择与逐条编排在独立模块里（同样只用主模块已有的
+// deleteSessionToTrash 单条实现，不另写一套删除流水线）。
+import { deleteSessionsBatch } from './session-batch.js'
 // 0.57.0（error-surface）：错误映射与文案单点在 errors.js —— 这里不再自己写一套，
 // 否则同一个原因在回收站/写路径/工具面上会长出不同的状态码与措辞。
 import {
@@ -4125,6 +4129,21 @@ export function apply(ctx, config) {
         /* 清理失败不影响删除结果 */
       }
       return out
+    })
+    // 0.68.0：批量删除（设置页「会话清理」）。逐条串行、部分成功；默认级联子代理后代。
+    sessionAction('/api/message-ops/session/delete-batch', (c, b, opts) => {
+      if (b.cascade !== undefined && typeof b.cascade !== 'boolean') {
+        throw new OpsError('invalid cascade (boolean expected)', 400)
+      }
+      return deleteSessionsBatch(c, b, opts)
+    })
+    // 0.68.0：回收站一键清空。`confirm:true` 是服务端强制的显式确认（不可逆动作）。
+    sessionAction('/api/message-ops/session/purge-all', (c, b, opts) => {
+      if (b.confirm !== true) throw new OpsError('invalid confirm (true is required to empty the trash)', 400)
+      if (b.force !== undefined && typeof b.force !== 'boolean') {
+        throw new OpsError('invalid force (boolean expected)', 400)
+      }
+      return purgeAllTrash(c, { ...opts, confirm: true, force: b.force === true })
     })
     // 0.62.0：删除对话框的两级确认需要「面板同源」的确认标题与运行状态，
     // 但不应该为此把整段 `/messages`（大日志可达数 MB）拉下来。只读 GET，

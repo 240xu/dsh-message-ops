@@ -355,6 +355,8 @@
           '.mopsSettingsOptionText{display:flex;flex-direction:column;gap:2px}',
           '.mopsSettingsOptionTitle{font-size:13px;line-height:19px}',
           '.mopsSettingsOptionHint{font-size:12px;line-height:17px;color:var(--dsw-alias-label-secondary,#61666b)}',
+          '.mopsSettingsAck{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:20px;cursor:pointer}',
+          '.mopsSettingsAck input{margin:2px 0 0;flex:none;width:16px;height:16px;accent-color:var(--dsw-alias-state-error-primary,#ec1313)}',
           '.mopsBannerHint{margin-left:6px;font-size:11px;opacity:.85}',
           '.mopsTrashItem{display:flex;align-items:center;gap:10px;padding:11px 18px;border-bottom:1px solid var(--dsw-alias-border-l1,#f0f0f0)}',
           '.mopsTrashMain{flex:1;min-width:0}',
