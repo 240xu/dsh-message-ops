@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.68.3
+dsh plugin --profile web add @240xu/dsh-message-ops@0.69.0
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -31,9 +31,9 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 | 位置 | 用途 |
 | --- | --- |
-| 会话头部 **Message ops** 按钮 | 消息面板：回滚到任意消息 / 只删一条 / 恢复 / 编辑并重发 |
-| 侧栏会话右键菜单 **删除会话** | 整条会话移入回收站（两级确认，7 天可恢复） |
-| 设置 → **Message ops** | 回收站（恢复 / 永久删除 / 入口显示位置切换） |
+| 会话头部 **Message ops** 按钮 | 消息面板：回滚到任意消息 / 只删一条 / 恢复 / 编辑并重发 / 回收站 |
+| 侧栏会话右键菜单 **删除会话** | 整条会话移入回收站（**一个勾选**确认，7 天可恢复；危险项由宿主菜单渲染成红字） |
+| 设置 → **Message ops** | 回收站（恢复 / 永久删除 / 一键清空）+ **会话清理**（批量删除，可连带子代理会话）+ 入口显示位置切换 |
 
 卸载与升级：
 
@@ -48,6 +48,11 @@ dsh plugin --profile web add @240xu/dsh-message-ops@<新版本>
 
 ## 版本要点
 
+> **最新版本 0.68.3**：回撤「秒响应」（服务端 stage → 发消息前提交）+ 写操作幂等
+> （`opId`）+ 删除菜单红字与勾选确认 + 批量删除/一键清空/批量还原 + 极端条件整改。
+> 完整摘要按时间升序排在文末 → [0.68.3](#0683-变更摘要) · [0.68.0](#0680-变更摘要) ·
+> [0.67.0](#0670-变更摘要) · [0.66.0](#0660-变更摘要)。
+>
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
 >
@@ -119,7 +124,7 @@ dsh plugin --profile web add @240xu/dsh-message-ops@<新版本>
 - **侧栏会话行**的 `...` 菜单
 
 面板流程：**选一条消息 → 回滚 / 仅删除 / 编辑并重发 / 分叉 → 破坏性操作二次确认**；
-整会话删除在回收站 tab，需输入会话标题确认。
+整会话删除走侧栏会话菜单或「设置 → 会话清理」，确认方式是**一个勾选**（0.67.0 起不再抄标题）。
 
 ### 0.12.0 · 动作收敛到用户消息（opencode 对齐）
 
@@ -184,7 +189,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.68.3
+dsh plugin --profile web add @240xu/dsh-message-ops@0.69.0
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -256,7 +261,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.68.3
+dsh plugin --profile web add @240xu/dsh-message-ops@0.69.0
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -270,11 +275,14 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.68.3
 
 - 回滚/删除不重写日志：通过一条承载 `surfaceOp: replace` 的 system 事件实现，
   约束由 DSH 引擎 `assertProvenance` 校验，违规如实上报（HTTP 409）。
-- **破坏性操作的确认分两处**：面板里回滚/仅删除需二次确认，整会话删除要输入标题；
+- **破坏性操作的确认分三处**：面板里回滚/仅删除需二次确认；整会话删除是**一个勾选**
+  （「我知道该会话将被移入回收站，7 天后自动清理」，未勾选时删除键 disabled）；
+  批量删除与清空回收站同样是「勾选 + 二次点击」。运行中的会话在打开对话框时就被禁用。
   会话里**行内动作行**的回滚/铅笔按钮**单击即执行**（与 opencode 的手感一致）——
   误操作由「恢复贴条 / `/redo`」兜底，不是二次确认兜底。
-- **侧栏「删除会话」是两级确认**（0.62.0）：①普通确认框列出影响 → ②照抄标题才能提交；
-  服务端 `POST /session/delete` 仍校验 `confirmTitle`，前端提前挡住只是省一次往返。
+- **服务端仍然校验 `confirmTitle`**（0.62.0 起，0.67.0 改用勾选后依然保留）：
+  客户端把 `/session/info` 给出的标题原样回传，所以「对话框打开后会话被改名/替换」
+  会 400 而不是删错版本 —— 勾选只是 UI 环节，不是服务端的防线。
 - 运行中的会话一律拒绝（提示先停止）。
 - 分支走官方 `sessions.fork`（要求先停止运行中的会话），插件不再写磁盘分支。
 - 插件 GET 与宿主 `/api` 同条件校验 BrowserAuth cookie；有 `credentials` 服务但
@@ -318,7 +326,7 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.68.3
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET  | `/api/message-ops/messages?sessionId=<id>&since=` | 消息级列表（磁盘真相 + 可见性标注 + running 状态）。顶层：`ok/session/running/runningSource/total/visibleCount/shadowedCount/markerCount/turnEndSeq/messages/derivedFrom/frames`；行：`seq/type/role/id/marker/snippet/fullText/range/sourceKind/replayed/replayedFrom/restoresSeq/time/turn/syntheticTurn/step/turnStartSeq/visible/shadowed`（marker 行另有 `restoreComplete/committed/superseded/pendingTurns`）。`&view=compact`（**大小写不敏感**）只回 `seq/role/snippet/time/visible/shadowed/turnStartSeq/id/marker/range/restoreComplete/committed/superseded/replayed/replayedFrom`。**增量协议**（`&since=<cursor>` 可省略，省略 = 全量）：`cursor` = 该次派生看到的**日志最大事件 seq**（含 `turn/*` 等非消息事件，**不是**「最后一条消息的 seq」）。带 `since` 时只回 `seq > since` 的行并回新 `cursor`；`full:true` 表示 `messages` 是**全量**（首次请求 / 回滚·恢复·宿主重写·compaction 等**非追加变更** / 无法验证游标时出现，客户端必须整表替换而不是追加）；`cursor:null` 表示本次派生不可增量续传（超大会话的只读尾窗），客户端必须丢弃旧游标。非法 `since`（非整数 / 负数 / 超出安全整数）→ `400 invalid since`；会话不存在 → `404` |
+| GET  | `/api/message-ops/messages?sessionId=<id>&since=` | 消息级列表（磁盘真相 + 可见性标注 + running 状态）。顶层：`ok/session/running/runningSource/total/visibleCount/shadowedCount/markerCount/turnEndSeq/messages/derivedFrom/frames/logBytes`，以及 0.66.0 起的 `stage`（待提交动作摘要，`null` = 没有）、`stageSupported`（服务端能力标记：客户端据此决定走「先 stage 再提交」还是直接写）；`logBytes` 用于客户端按日志大小放大写超时；行：`seq/type/role/id/marker/snippet/fullText/range/sourceKind/replayed/replayedFrom/restoresSeq/time/turn/syntheticTurn/step/turnStartSeq/visible/shadowed`（marker 行另有 `restoreComplete/committed/superseded/pendingTurns`）。`&view=compact`（**大小写不敏感**）只回 `seq/role/snippet/time/visible/shadowed/turnStartSeq/id/marker/range/restoreComplete/committed/superseded/replayed/replayedFrom`。**增量协议**（`&since=<cursor>` 可省略，省略 = 全量）：`cursor` = 该次派生看到的**日志最大事件 seq**（含 `turn/*` 等非消息事件，**不是**「最后一条消息的 seq」）。带 `since` 时只回 `seq > since` 的行并回新 `cursor`；`full:true` 表示 `messages` 是**全量**（首次请求 / 回滚·恢复·宿主重写·compaction 等**非追加变更** / 无法验证游标时出现，客户端必须整表替换而不是追加）；`cursor:null` 表示本次派生不可增量续传（超大会话的只读尾窗），客户端必须丢弃旧游标。非法 `since`（非整数 / 负数 / 超出安全整数）→ `400 invalid since`；会话不存在 → `404` |
 | GET  | `/api/message-ops/search?sessionId=<id>&q=&role=&limit=` | 服务端检索（**超大会话**只在只读尾窗内检索，响应带 `partial/partialReason/partialWindowBytes/partialFromSeq`；窗口外的命中查不到，调用方必须据此判断「不是全库没有」）：匹配**消息行（含已回滚行，结果带 `shadowed:true`）**、marker 文案、`[tool] <name>` 摘要；**不含** tool/result 正文。`role` 限 `user/assistant/system/tool`；`limit` 默认 50、夹取 1–100；`total` 为过滤后命中总数，`truncated=true` 表示还有更多。返回 query 对齐片段（小写化改变长度的字符也保证片段含命中词），结果行带 `replayed/replayedFrom` |
 | GET  | `/api/message-ops/text?sessionId=<id>&seq=` | 单条消息全文（引用/铅笔按需取）。`seq` 必须是安全整数且 ≥1（`0` 是日志头哨兵 → 404），返回 `{ok,seq,text}`。**超大会话**（磁盘路径 + 超过 `maxLogBytes`）：`seq` 落在只读尾窗内 → `200` 且带 `partial:true/partialFromSeq`（`text` 与全量读取逐字节一致）；窗口外/窗口内非消息行 → `413` 并写明窗口起点（不是 404 —— 别让调用方以为消息不存在） |
 | GET  | `/api/message-ops/session/trash` | 回收站列表（自动清理过期条目） |
@@ -394,7 +402,7 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.68.3
 
 - `src/client.js` 新增右侧功能主义抽屉 `OpsPanel`（560px，≤760px 全屏）：
   消息/回收站双 tab、200ms 防抖搜索、角色过滤、含已回滚开关、46px 固定行高
-  虚拟列表、`/text` 详情、回滚/仅删除/分支、整会话删除（输入标题确认）。
+  虚拟列表、`/text` 详情、回滚/仅删除/分支、整会话删除（**当时**是输入标题确认；0.67.0 起改为勾选）。
   旧 `OpsDialog` 保留为 `window.__MOPS_LEGACY_DIALOG === true` 回退。
 - `GET /messages?view=compact` 为面板默认载荷；`GET /search` 提供 500 字符
   上限的服务端全文检索（LRU 8 corpus 缓存，按 logPath mtime+size 失效）。
@@ -2316,6 +2324,23 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
 
+## 0.69.0 变更摘要
+
+| 项 | 问题 | 改法 |
+| --- | --- | --- |
+| **回撤/删除的磁盘提交每次都要全量解压日志** | store-miss 会话每次 `revert`/`delete` 都 `readSessionLog` 整份日志（21k 事件 ≈1.1s、28.8MB ≈2s），其中读盘占 85–96%；连续两次回撤等于把这份成本全额再付一遍 | 新增 `src/log-index-cache.js`：按日志文件维护紧凑派生索引（类型表 + surface 节点序 + 替换区间 + turn/step 窗口终态），命中后只校验前缀指纹 + 只解最后一帧。**真机 HTTP：191ms → 9ms（≈21×）**；进程内 `read` 阶段 1083ms → 0.9ms。失效判据保守（ino/dev、size 变小、size 同但 mtime 变、首尾 64B 前缀逐字节、追加段必须是完整帧链且 seq 稠密延续），任一不符即丢弃索引退回全量读 |
+| **冷启动 deferred purge 的元数据永远清不掉** | 启动清扫的 `setTimeout(0)` 常早于宿主注册 `storageDomain`/`workspaceRegistry`，宿主元数据（workspace.json 的 sessionIds/archived、projcache 行）随每次删除线性残留 | 改成「先清元数据、成功后才删回收站条目」；清不干净就把条目保留并标 `metaPending`，同一进程内 2s 后补扫一次（最多 2 次），跨启动累计 3 次仍不行则放弃条目并明确 warn 留下什么 |
+| **损坏/缺字段的 stage 永不清理（静默毒丸）** | 非法 JSON 每次启动重复 warn、文件不删；缺 `sessionId` 的既不提交也不清理、**零日志**；过期且缺 `sessionId` 只 warn | 启动清扫按**磁盘文件名**兜底（`listStageFiles`）：能按文件名回填 `sessionId` 的回填并规范化为 `<bare>.json` 后正常提交，不能的按过期删除，每个文件最多 warn 一次 |
+| **不可能成功的 stage 无限重试** | 目标指向 surface 头节点这类必然 409 的 stage，每次启动都重试、文件永久留盘 | 累计 `autoAttempts`，**第 3 次失败后清掉**并 warn（保留暂时性 409 如「会话运行中」的重试空间） |
+| **启动日志噪音** | 每次启动固定打 6 行内部诊断，`sessions=undefined` 容易被当成故障 | 默认静默；`DSH_MESSAGE_OPS_DEBUG=1` 打开全部诊断 |
+| **数据目录被篡改 → 500「internal error」** | `message-ops` 被换成文件（ENOTDIR）、`prefs.json` 是目录（EISDIR）、同名已存在（EEXIST）都落 500 泛化错误，用户看不到是什么形状问题 | 归入「存储布局冲突」→ **409** + 说清期望形状与下一步（`STORAGE_LAYOUT_CODES`），写路径同族也映射 |
+| **apply 重放时启动清扫会重跑** | 宿主若重放 `apply`，清扫语义随重放时机漂移（服务可见性不同） | 进程级一次性 latch，清扫只跑一次 |
+| **降级告警文案过期** | 提示「fallback to loopback/same-origin fence」，但 0.61.0 起已无该围栏 | 改为「only BrowserAuth cookie validation（source trust is the host's responsibility）」 |
+
+> 本轮另有一份**冷启动/极端条件真机验证**（另一独立 DSH 实例，端口 3110–3126，全新 `DSH_HOME`、
+> 旧宿主 0.2.2、只读目录、损坏 manifest、超大会话、配置极端等 100+ 场景）驱动了上表后 6 项，
+> 详见验证报告。
+
 ## 0.68.3 变更摘要
 
 | 项 | 问题 | 改法 |
@@ -2428,7 +2453,7 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | 项 | 问题 | 改法 |
 | --- | --- | --- |
 | **侧栏菜单换成「删除会话」** | 侧栏右键菜单里的「消息操作」与面板头部按钮重复，且用户要的是**删整条会话**（0.61.0 只做到了面板里的删除） | 菜单项改为「删除会话」（`data-dsh-message-ops-delete`，垃圾桶图标），移除「消息操作」项；面板入口仍在会话头部按钮 + 回收站胶囊。**没有**可用的宿主官方会话删除 API（`deleteSession`/`removeSession`/`purgeSession`/`trashSession` 全仓 0 命中，宿主 UI 只做归档），所以仍走插件自己的「移入回收站 + 7 天可恢复」流程 |
-| **两级确认** | 一步确认框容易误删整条会话 | ①普通确认框列出影响（标题、7 天可恢复、可永久删除）→ ②展示标题、要求照抄才能提交（输入不匹配时按钮 disabled）；`aria-modal` + 焦点陷阱 + Esc 关闭并把焦点还给唤起元素 |
+| **两级确认** ⚠️ **已被 0.67.0 取代**（改为单个勾选） | 一步确认框容易误删整条会话 | ①普通确认框列出影响（标题、7 天可恢复、可永久删除）→ ②展示标题、要求照抄才能提交（输入不匹配时按钮 disabled）；`aria-modal` + 焦点陷阱 + Esc 关闭并把焦点还给唤起元素。**现行为**：单层对话框 + 一个勾选（未勾选时删除键 disabled），服务端仍校验 `confirmTitle` |
 | **删除所需信息单点** | 面板删除要 `confirmTitle`，对话框不该为此拉整段 `/messages` | 新增只读 `GET /api/message-ops/session/info`（`{sessionId, title, confirmTitle, running}`），标题链与面板 `/messages` 同源（`resolveDeleteConfirmation()` 与 `POST /session/delete` 共用唯一实现）；只读端点不搬动任何文件（有测试锁） |
 | **agent 工具默认不注册** | 用户问「`message_ops` 为什么会给 agent 提供」——模型侧默认获得改写会话历史的能力，没必要 | 新增 `config.exposeAgentTool`（布尔，默认 **false**）。默认不注册、也不进入 `ctx.inject(['tools'])` 等待；打开后行为与 0.61.0 完全一致。HTTP 面与面板不受影响 |
 

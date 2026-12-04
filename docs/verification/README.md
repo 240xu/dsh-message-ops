@@ -62,6 +62,7 @@
 | 2026-12-02 | 0.60.0 | **跨进程写互斥**（锁文件 + 30s 租约 + rename 抢占）：两轮探针 18/18 对并发写宿主校验全过，损坏日志 **0**（0.59.0 基线 93.3%）；锁忙 → 409 + `Retry-After`；与 seq 密度闸互补 | [2026-12-02-0.60.0-xproc-mutex.md](2026-12-02-0.60.0-xproc-mutex.md) |
 | 2026-12-02 | 0.60.0 | **只读尾窗说明条 + 成功横幅对比度**（真机）：`.mopsPartial` 从「无形态普通文本」变为带 warn 边框/底色的说明条（浅 5.16 / 深 9.51:1）；`.mopsBanner.ok` 浅 2.11 → **5.38:1**、深 9.09:1；排版与行为零变化 | [2026-12-02-0.60.0-partial-ok-contrast.md](2026-12-02-0.60.0-partial-ok-contrast.md) |
 | 2026-12-02 | 0.60.0 | **从 registry 真机安装验收**：`dsh plugin --profile web add @240xu/dsh-message-ops@0.59.0` → bundles 含插件、`@deepseek-ai/*` 副本 0、`cordis` 无副本、`--dump-config` 见层、宿主启动工具注册且日志 0 error；并提交用户 profile 只读审计 | [2026-12-02-0.60.0-install-from-registry.md](2026-12-02-0.60.0-install-from-registry.md) |
+| 2026-12-04 | 0.69.0 | **写路径增量日志索引 + 冷启动极端条件整改**：revert/delete 磁盘提交第二次起 191ms→9ms（进程内 read 1083ms→0.9ms，21 万事件 28.8MB 也 ≤5ms），语义由逐字段对拍+变异验证锁定；同时修 7 项冷启动缺陷（deferred purge 元数据、stage 垃圾/毒丸/无限重试、诊断噪音、存储布局错误码、apply 重放 latch、降级文案）。1369/1365/0 | [2026-12-04-0.69.0-incremental-log-index.md](2026-12-04-0.69.0-incremental-log-index.md) |
 | 2026-12-04 | 0.68.3 | **回撤极端条件整改**：100 例对抗扫射 → 4 个缺陷修复（D1 单节点头删除不可逆丢系统提示、D2 日志消失后被重建为无 header 文件、D3 restore 缺 MAX_SPAN 闸、D4 零进展重复恢复刷日志）+ 写超时自适应。1340/1336/0 | [2026-12-04-0.68.3-revert-extreme-hardening.md](2026-12-04-0.68.3-revert-extreme-hardening.md) |
 | 2026-12-04 | 0.68.2 | **批量还原（按 cascadeOf 成组）+ 写操作幂等（opId）**：restore-batch 根先子后/部分成功；opId LRU 512/10min，重试返回首次结果（restore 不再追加第二份副本）。含两项「评估后不做」的测量结论。1315/1311/0 | [2026-12-04-0.68.2-restore-batch-and-opid.md](2026-12-04-0.68.2-restore-batch-and-opid.md) |
 | 2026-12-04 | 0.68.0 | **批量删除（含子代理级联）+ 回收站一键清空**：`delete-batch`（逐条部分成功、subagent 深先级联、fork 点名、上限 200）+ `purge-all`（`confirm:true` 必填、四类结果）；设置页「会话清理」UI。1304/1300/0 | [2026-12-04-0.68.0-batch-delete-and-empty-trash.md](2026-12-04-0.68.0-batch-delete-and-empty-trash.md) |
@@ -76,6 +77,7 @@
 | 2026-12-02 | 0.63.0 | **活会话「永久删除」改为重启后自动执行**：不再 409；`purgePending` 落盘 + apply 期 sweep 真删；回收站行标注占用状态。真机：live 删除→deferred→重启→swept，文件与条目都消失；1210/1206/0 | [2026-12-02-0.63.0-deferred-purge.md](2026-12-02-0.63.0-deferred-purge.md) |
 | 2026-12-02 | 0.62.0 | **侧栏「删除会话」两级确认 + agent 工具默认关闭**：菜单项换成 Delete session（无宿主官方删除 API，仍走插件回收站）；新增只读 `GET /session/info`（与面板 confirmTitle 同源）；`config.exposeAgentTool`（默认 false）闸住模型工具；HTTP 27/27、UI 全流程真机 PASS | [2026-12-02-0.62.0-session-delete-menu-and-tool-optin.md](2026-12-02-0.62.0-session-delete-menu-and-tool-optin.md) |
 | 2026-12-02 | 0.61.0 | **移除 HTTP 来源（Host/Origin）校验**：经 `--trusted-host` 暴露的站点（`dsh.sepic.space`）不再 403；来源信任交还宿主，跨站写由 SameSite=Strict 签名 cookie 挡；老宿主无 credentials 时来源不设防（已在 README 写明代价） | [2026-12-02-0.61.0-remove-origin-fence.md](2026-12-02-0.61.0-remove-origin-fence.md) |
+| 2026-12-04 | 0.68.3→下一版 | **写路径增量日志索引**：revert/delete 的第二次及以后磁盘提交不再全量解压日志（6k 3–4ms / 12k 3–5ms / 28.8MB 3–4ms，验收线 120/200/400ms）；失效=ino/dev+size+mtime+首尾 64B 指纹，增量只解追加帧；规划与全量读全 seq 对拍 + 4 个变异全部有测试变红 | [2026-12-04-0.68.3-incremental-log-index.md](2026-12-04-0.68.3-incremental-log-index.md) |
 
 ## 审计项状态（服务端审计 E1–E20 + 性能）
 

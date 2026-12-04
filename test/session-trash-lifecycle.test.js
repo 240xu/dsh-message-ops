@@ -265,16 +265,18 @@ test('D10：从未用过回收站（根目录不存在）仍返回空列表而�
   assert.deepEqual(await listTrash(listCtx), [], '首次使用不应因 ENOENT 报错')
 })
 
-test('D10：回收站根不可读时抛 OpsError 500，不再用 200 空列表掩盖', async (t) => {
+test('D10：回收站根不可读时抛 OpsError（0.68.4 起 409，不再用 200 空列表掩盖）', async (t) => {
   tempHome(t)
   const root = trashRoot()
   fs.mkdirSync(path.dirname(root), { recursive: true })
   fs.writeFileSync(root, 'not-a-directory') // readdir → ENOTDIR
 
   // 旧行为：catch 后 return []（HTTP 200 空列表掩盖存储故障）。
+  // 0.68.4（冷启动审计 D7）：ENOTDIR/EISDIR/EEXIST 归入「存储布局被篡改」→ 409
+  // 并给出下一步；此前一律 500「internal error」，用户看不到是什么形状问题。
   await assert.rejects(
     () => listTrash(listCtx),
-    e => e instanceof OpsError && e.status === 500 && /trash/i.test(e.message),
+    e => e instanceof OpsError && e.status === 409 && /trash/i.test(e.message) && /ENOTDIR/.test(e.message),
   )
   assert.equal(fs.existsSync(root), true, '只读，不得改坏掉的根')
 })

@@ -728,6 +728,10 @@ test('HTTP 锁忙：409 + Retry-After，日志不变、不删对方的锁；对�
 
 test('HTTP 慢写自检：读盘期间锁被抢走 → 409 XPROC_LOCK_LOST、日志零字节、抢锁者锁保留', async () => {
   // 240 帧日志 → readSessionFileAsync 每 8 帧让出事件循环，逐帧读期间必然可插入抢锁。
+  // 0.69.0：写路径增量日志索引命中时「读盘」不再是 240 帧全量解压（毫秒级命中），本用例
+  // 依赖的 1ms 抢锁窗口会随之消失。这里显式清空索引，让本次提交走**冷读**——
+  // 用例要验证的是「慢读期间锁被抢走 → 追加前自检 409」，不是索引性能。
+  _internals.clearLogIndexCache()
   const dir = path.dirname(HTTP_LOG)
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(HTTP_LOG, encodeSessionFile({ type: 'session', version: 4, id: SID, createdAt: 1, cwd: SESSION_CWD, delegationDepth: 0 }, baseEvents()))

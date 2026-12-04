@@ -7,7 +7,7 @@
  */
 
 import { zstdCompressSync } from 'node:zlib'
-import { constants as fsConstants } from 'node:fs'
+import { constants as fsConstants, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { open as openFile, truncate as truncateFile, stat as statFile } from 'node:fs/promises'
 import {
   isSessionId,
@@ -64,6 +64,22 @@ import { applyDerivedBatch, derivedTextsOf, NotIncrementalError } from './derive
 // 0.58.0（since 增量）：`GET /messages?since=` 的纯逻辑（参数解析 / 前缀摘要 /
 // 进程内游标水位表）在独立模块里，读盘与派生仍留在本文件（共用同一个派生缓存）。
 import { CursorStore, digestPrefixes, parseSinceParam } from './incremental.js'
+// 0.69.0（写路径增量日志索引）：revert/delete 的磁盘提交不再每次全量解压日志。
+// 索引是**派生视图**（types/nodes/replaces/window），失效判据见模块头注释。
+import {
+  readFromIndex,
+  rememberLogIndex,
+  forgetLogIndex,
+  planFromIndex,
+  clearLogIndexCache,
+  logIndexStats,
+  logIndexBytesOf,
+  logIndexEntryOf,
+  setLogIndexEnabledForTests,
+  LOG_INDEX_MAX_BYTES,
+  LOG_INDEX_MAX_ENTRIES,
+  LOG_INDEX_PREFIX_BYTES,
+} from './log-index-cache.js'
 import {
   withSessionLock,
   withWriteLock,
@@ -84,8 +100,10 @@ import {
 import { readPrefs, writePrefs, TRASH_LOCATIONS } from './prefs.js'
 import {
   DEFAULT_STAGE_COMMIT_DELAY_MS,
+  STAGE_MAX_AGE_MS,
   bareStageId,
   clearStage,
+  listStageFiles,
   listStages,
   readStage,
   stageSummary,
@@ -348,11 +366,14 @@ async function fence(targetCtx, req, res) {
 function noteAdmitFallback(err) {
   if (__admitFallbackWarned) return
   __admitFallbackWarned = true
+  // 0.68.4（冷启动审计 D5）：文案必须与 0.61.0 之后的实际行为一致 —— 插件**没有**
+  // 自建 Host/Origin 围栏，降级后只剩 BrowserAuth cookie 校验；`--trusted-host`
+  // 部署实测正常（宿主 authorize 层放行即可）。旧文案会让排障者去找一个不存在的围栏。
   console.warn(
     '[message-ops] connection.admit unavailable to this plugin fiber (' +
       String((err && err.message) || err) +
-      '); falling back to the loopback/same-origin fence. --trusted-host sites may need the host to ' +
-      'admit this plugin (see README compatibility notes).',
+      '); falling back to BrowserAuth cookie validation only (no host/origin fence since 0.61.0 — ' +
+      'source trust is the dsh host\'s responsibility).',
   )
 }
 
@@ -537,7 +558,33 @@ function scheduleStageCommit(ctx, stage, delayMs) {
     commitStage(ctx, stage.sessionId, { reason: 'auto' }).catch(error => {
       // 404 = 用户在定时器到点前已经撤销/提交了，属正常竞态，不打警告。
       if (error && error.status === 404) return
-      console.warn('[message-ops] staged action auto-commit failed:', String((error && error.message) || error))
+      const message = String((error && error.message) || error)
+      // 0.69.0（冷启动审计 D3 变体）：**不可能成功的 stage 不能永久重试**。
+      // 真机实测：一份 seq 指向 surface 头节点的 stage 每次启动都重新提交、每次都
+      // 被 409 拒绝（"node 0 holds the system prompt"），文件永远留在磁盘上，每次启动
+      // 都刷一行 warn。语义上它不可能成功（同一份日志、同一个目标），但 `session is
+      // running` 这类 409 是**暂时**的 —— 所以不按状态码分类，按次数收敛。
+      try {
+        const current = readStage(stage.sessionId, { allowExpired: true })
+        if (current) {
+          const attempts = (Number.isSafeInteger(current.autoAttempts) ? current.autoAttempts : 0) + 1
+          if (attempts >= 3) {
+            console.warn(
+              '[message-ops] dropped a staged action that could not be committed after ' +
+                attempts +
+                ' attempts (last error: ' +
+                message +
+                ')',
+            )
+            clearStage(stage.sessionId)
+            return
+          }
+          writeStage({ ...current, autoAttempts: attempts })
+        }
+      } catch {
+        /* 记不下来就只在下次启动重试，不影响正确性 */
+      }
+      console.warn('[message-ops] staged action auto-commit failed:', message)
     })
   }, delay)
   if (timer && typeof timer.unref === 'function') timer.unref()
@@ -550,7 +597,84 @@ function scheduleStageCommit(ctx, stage, delayMs) {
  * @param {object} ctx 插件 ctx
  * @returns {void}
  */
+/**
+ * 清理 stage 目录里「永远进不了 `listStages`」的条目（0.68.4，冷启动审计 D2/D3/D4）。
+ *
+ * 判据全部来自**文件名 + 文件本身**，不信任内容里的 `sessionId`：
+ *   · 解析失败 / 形状不合法 → 若是「刚写的」（mtime 在 1 分钟内）先留着（可能是并发写
+ *     正在 rename 的中间态），否则删；
+ *   · 缺 `sessionId`/非法 → 用文件名（bare id）回填后正常参与提交；
+ *   · 已过期（> `STAGE_MAX_AGE_MS`）→ 删。
+ * 每个文件最多 warn 一次（`readStage` 的 warn 已按路径去重）。
+ * @returns {{dropped: number, adopted: number}} 删除与回填计数（观测/测试用）
+ */
+function dropUnreadableStages() {
+  const out = { dropped: 0, adopted: 0 }
+  const now = Date.now()
+  for (const file of listStageFiles()) {
+    let raw = null
+    try {
+      raw = readFileSync(file.path, 'utf8')
+    } catch {
+      continue
+    }
+    let parsed = null
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      // 半写/损坏：刚写的先观察一轮（并发 rename 的中间态），否则删掉
+      if (now - file.mtimeMs > 60 * 1000) {
+        try {
+          rmSync(file.path, { force: true })
+          out.dropped += 1
+        } catch {
+          /* 下次启动再试 */
+        }
+      }
+      continue
+    }
+    const hasSid = parsed && typeof parsed.sessionId === 'string' && parsed.sessionId !== ''
+    if (!hasSid) {
+      // 文件名 = `<bare-session-id>.json`：能回填就回填，让这次重启把它正常提交/丢弃
+      try {
+        parsed.sessionId = file.bare
+        writeFileSync(file.path, JSON.stringify(parsed), { mode: 0o600 })
+        // 文件名必须是 `<bareStageId>.json` —— 若磁盘上是 `session-<uuid>.json`
+        // 这类非规范名，`stagePath()` 会算到另一个路径，回填了也读不到（仍是毒丸）。
+        const canonical = bareStageId(parsed.sessionId)
+        if (canonical && canonical + '.json' !== file.name) {
+          renameSync(file.path, file.path.slice(0, file.path.length - file.name.length) + canonical + '.json')
+        }
+        out.adopted += 1
+      } catch {
+        /* 回填失败：下一轮按过期清理 */
+        continue
+      }
+    }
+    // 过期（含「本来就没有 expiresAt」的畸形条目）：按 mtime + 保留期兜底判断
+    const expiresAt = Number.isSafeInteger(parsed.expiresAt) ? parsed.expiresAt : file.mtimeMs + STAGE_MAX_AGE_MS
+    if (now > expiresAt) {
+      try {
+        rmSync(file.path, { force: true })
+        out.dropped += 1
+      } catch {
+        /* 下次启动再试 */
+      }
+    }
+  }
+  return out
+}
+
 function sweepStagesOnStart(ctx) {
+  // 0.68.4（冷启动审计 D2/D3/D4）：先按**磁盘文件名**收敛「看不见的垃圾」。
+  // `listStages()` 只返回「能解析且 sessionId 合法」的条目，于是：
+  //   · 非法 JSON 的 stage —— 每次启动重复 warn `stage file is corrupt`，文件永不清理；
+  //   · JSON 合法但缺 sessionId —— 既不提交也不清理、**一条日志都没有**（静默毒丸），
+  //     每次启动重试（`commitStage('')` 的 404 被 auto-commit 的 catch 当成「用户撤销」）；
+  //   · 过期且缺 sessionId —— 只 warn `invalid sessionId for stage path`，文件不删。
+  // 这里按文件名兜底：文件名就是 `<bare-session-id>.json`，能回填 id 的回填，
+  // 不能回填（非 SAFE_ID）或已过期的直接删掉，让 stage 目录不会随重启无限积累。
+  dropUnreadableStages()
   // 0.66.4（F8）：必须带 `includeExpired` —— 否则 `readStage` 已把过期条目过滤掉，
   // 这个分支永远不命中，过期 stage 文件在磁盘上永久残留。
   for (const stage of listStages({ includeExpired: true })) {
@@ -1153,6 +1277,11 @@ function agentsServiceVisible(ctx, session, win) {
  * @param {{sessionId?: unknown}} [context] 供 console.warn 归因（响应体不含 id/路径）
  */
 function assertWritableSessionLog(read, logPath, context = {}) {
+  // 增量日志索引的读结果（0.69.0）：没有事件数组可扫 —— 条目只在「完整的 v4、
+  // 无撕裂尾/撕裂行、seq 从 0 稠密」的日志上建立，且每次增量合并都逐帧校验同性质
+  //（decodeAppendedEvents / mergeEntry），写闸另两道「size 一致 + 尾部 max seq」
+  // 校验在追加前照常执行（见 runDiskWrite 的 precheck）。
+  if (read && read.indexed === true) return
   const raw = read && read.header ? read.header.version : undefined
   const report = message => console.warn('[message-ops] unwritable session log (' + logPath + '):', message)
   // 0.41.0（srv-audit D14）：旧实现只挡「整数且 ≠4」。header 无 version（旧单帧格式）
@@ -2592,6 +2721,9 @@ async function runLiveScript(targetCtx, session, sessionId, win, script, diag) {
  * @param {(events:Array)=>object} input.plannedOf 由最新事件规划（返回任意计划对象）
  * @param {(planned:object)=>object} input.scriptOf 计划 → ops-write 语义脚本
  * @param {(planned:object, materialized:object, read:object)=>object} input.resultOf 构造响应
+ * @param {(index:object)=>object} [input.plannedOfIndex] 由**增量日志索引**规划（可选）。
+ *   只有 revert/delete 的磁盘提交传它；restore 仍走 `plannedOf(events)` 全量事件
+ *   （它要的 restoreProgress 是另一种全量派生）。索引未命中/失效时本参数被忽略。
  * @returns {Promise<object>} resultOf 的返回值
  */
 /**
@@ -2707,6 +2839,17 @@ async function runPreAppendHookForTests(info) {
 }
 
 /**
+ * 写事务阶段边界（bench/scripts/bench-revert.mjs 用；生产恒为 null）。
+ *
+ * 只报告**阶段名**，不带路径/会话 id/内容 —— 钩子本身不得成为新的观测面泄漏点。
+ * @param {string} name 阶段名（stat/read/gate/plan/materialize/precheck/append/verify/adopt）
+ * @returns {void}
+ */
+function noteDiskWritePhase(name) {
+  if (__diskWritePhaseHook !== null) __diskWritePhaseHook(name)
+}
+
+/**
  * 追加之后的完好性自检（0.66.0）。
  *
  * 只有「文件恰好长在我们这一帧」时才可能安全回滚；若长度不符，说明有并发写者
@@ -2761,7 +2904,7 @@ async function assertDiskNotAhead(logPath, memoryEvents) {
   )
 }
 
-async function runDiskWrite({ op, logPath, sessionId, diag, plannedOf, scriptOf, resultOf }) {
+async function runDiskWrite({ op, logPath, sessionId, diag, plannedOf, plannedOfIndex, scriptOf, resultOf }) {
   return withWriteLock(logPath, async () => {
     try {
       return await withXprocLock(logPath, async guard => {
@@ -2785,30 +2928,58 @@ async function runDiskWrite({ op, logPath, sessionId, diag, plannedOf, scriptOf,
           // 同一文件状态」，否则绝不拿陈旧派生做增量（三铁律之一）。
           // 0.66.0：每次重试都重新 stat（否则「重读重规划」永远比对的还是第一次的尺寸）。
           const statBefore = await statFile(logPath).catch(() => null)
-          let read = await readSessionLog(logPath, op)
+          noteDiskWritePhase('stat')
           const pendingMax = pendingLiveMaxSeq(logPath)
-          if (pendingMax !== null && maxSeqOfEvents(read.events) < pendingMax) {
-            read = await waitForHostFlush(logPath, read, pendingMax, statFile)
+          // 增量日志索引：命中时用派生视图替代全量读盘（revert/delete 才有；
+          // 未命中/失效/宿主还有未落盘 live 写 → 原全量路径，语义完全不变）。
+          let read = null
+          if (typeof plannedOfIndex === 'function') {
+            const indexed = await readFromIndex(logPath, statBefore)
+            if (indexed && (pendingMax === null || indexed.maxSeq >= pendingMax)) read = indexed
           }
+          if (read === null) {
+            read = await readSessionLog(logPath, op)
+            if (pendingMax !== null && maxSeqOfEvents(read.events) < pendingMax) {
+              read = await waitForHostFlush(logPath, read, pendingMax, statFile)
+            }
+          }
+          noteDiskWritePhase('read')
           assertWritableSessionLog(read, logPath, { sessionId })
+          noteDiskWritePhase('gate')
           let planned
           try {
-            planned = plannedOf(read.events)
+            planned = read.indexed === true ? plannedOfIndex(read.index) : plannedOf(read.events)
           } catch (err) {
-            throw withResolveDiag(err, diag)
+            if (read.indexed !== true) throw withResolveDiag(err, diag)
+            // 索引规划抛错 = 「不确定」：丢弃索引，按原全量路径重读、重过写闸、重新规划
+            // 并让**全量语义**决定成功还是报错（索引绝不能把一次合法写变成 409）。
+            forgetLogIndex(logPath)
+            read = await readSessionLog(logPath, op)
+            if (pendingMax !== null && maxSeqOfEvents(read.events) < pendingMax) {
+              read = await waitForHostFlush(logPath, read, pendingMax, statFile)
+            }
+            assertWritableSessionLog(read, logPath, { sessionId })
+            try {
+              planned = plannedOf(read.events)
+            } catch (fullErr) {
+              throw withResolveDiag(fullErr, diag)
+            }
           }
           const script = scriptOf(planned)
-          const startSeq = nextSeqFrom(read.events)
+          const startSeq = read.indexed === true ? read.maxSeq + 1 : nextSeqFrom(read.events)
           // 发号自检：合并后仍必须严格大于日志 max（否则说明合并把 seq 排错，
           // 宁可 409 也不能写出撞号日志 —— 撞号会让该会话的消息级写永久失效）。
-          if (read.events.some(e => e && Number.isSafeInteger(e.seq) && e.seq >= startSeq)) {
+          // 索引路径的 maxSeq 就来自稠密 seq 序列，startSeq = maxSeq+1 恒成立。
+          if (read.indexed !== true && read.events.some(e => e && Number.isSafeInteger(e.seq) && e.seq >= startSeq)) {
             throw new OpsError(`write aborted: seq ${startSeq} is already allocated in this log`, 409)
           }
+          noteDiskWritePhase('plan')
           const materialized = materializeDisk(script, {
             startSeq,
             baseTime: Date.now(),
             version: read.header.version ?? 4,
           })
+          noteDiskWritePhase('materialize')
           // 慢写保护的自检（0.60.0 对抗性审计）：读盘可能耗时数十秒，跨机时钟超前的
           // 抢占者或 5min 硬上限会把锁判陈旧抢走；追加前再验一次「锁还是我的」，
           // 被抢走就在**零字节**处抛 409（XPROC_LOCK_LOST），绝不与抢占者各写一份。
@@ -2840,10 +3011,29 @@ async function runDiskWrite({ op, logPath, sessionId, diag, plannedOf, scriptOf,
             }
             continue
           }
+          noteDiskWritePhase('precheck')
           await diskAppend(logPath, materialized.batch)
+          noteDiskWritePhase('append')
           await assertAppendIntact(logPath, statBefore, materialized)
-          // D6：写后增量更新派生缓存（失败静默退回全量）
-          adoptIncrementalCache(logPath, read.events, materialized.batch, statBefore)
+          noteDiskWritePhase('verify')
+          // D6：写后增量更新派生缓存（失败静默退回全量）。
+          // 索引路径手里没有全量事件 → 传 undefined：派生增量状态若已由更早的全量写建立，
+          // applyDerivedBatch 仍可接管；否则它抛 NotIncrementalError 被静默吞掉，
+          // 下一次 GET 走全量重建（与「缓存未命中」同语义）。
+          adoptIncrementalCache(logPath, read.indexed === true ? undefined : read.events, materialized.batch, statBefore)
+          // 写路径增量索引：本次是**全量读**（索引未命中/刚失效/被规划兜底丢弃）才有事件流，
+          // 用它在写成功后建立下一轮可命中的索引；索引路径不需要刷新（下一次读时增量合并）。
+          if (typeof plannedOfIndex === 'function' && read.indexed !== true) {
+            // window = 本次写路径已经算过的生产 planNoticeWindow 结果（省一次 O(n) 重算，
+            // 同时作为索引窗口状态机的对拍基准）。
+            await rememberLogIndex(logPath, {
+              stat: statBefore,
+              header: read.header,
+              events: read.events,
+              window: planned.win,
+            })
+          }
+          noteDiskWritePhase('adopt')
           return resultOf(planned, materialized, read)
         }
       })
@@ -2869,6 +3059,39 @@ const DEFAULT_MAX_LOG_BYTES = 64 * 1024 * 1024
 let __stageCommitDelayMs = DEFAULT_STAGE_COMMIT_DELAY_MS
 /** 会话 id → 自动提交定时器（同一会话重复 stage 时重置）。 */
 const stageTimers = new Map()
+/**
+ * 启动清扫的进程级一次性标记（0.68.4，冷启动审计 D8）。
+ *
+ * 宿主若对同一插件重放 `apply`，清扫不该跟着重跑 —— 否则「deferred purge 能否看到
+ * sessions 服务」会随重放时机变化，同一份回收站条目在两次 apply 里走不同分支。
+ */
+/**
+ * 是否打开插件的诊断日志（0.68.4）。
+ *
+ * 0.5.4 起这些探针是无条件 `console.log` —— 每次宿主启动都刷若干行，其中
+ * `sessions=undefined` 会被用户当成故障。现在统一由 `DSH_MESSAGE_OPS_DEBUG` 控制。
+ * @returns {boolean} 环境变量为真值时为 true
+ */
+function debugEnabled() {
+  const raw = process.env.DSH_MESSAGE_OPS_DEBUG
+  if (typeof raw !== 'string' || raw === '') return false
+  const v = raw.trim().toLowerCase()
+  return v !== '0' && v !== 'false' && v !== 'no' && v !== 'off'
+}
+
+/**
+ * 启动清扫的进程级一次性标记（0.68.4，冷启动审计 D8）。真值在 `debugEnabled` 之后
+ * 声明，避免「函数用到未初始化的 let」这类 TDZ 误读。
+ */
+let bootSweepsScheduled = false
+let bootPurgeSweepScheduled = false
+
+/** 测试用：复位启动清扫 latch（让它能在同一进程里被再次触发）。 */
+function resetBootSweepLatchForTests() {
+  bootSweepsScheduled = false
+  bootPurgeSweepScheduled = false
+}
+
 /** 0.68.2：写操作幂等表（进程内，LRU 512 / TTL 10min）。 */
 const opIdStore = new OpIdStore()
 /** 会话 id → 在途提交（双击「提交」/ 定时器与 pre-step 撞车时共享同一个结果）。 */
@@ -2879,6 +3102,11 @@ const _internalsClearStage = sessionId => clearStage(sessionId)
 const DISK_WRITE_ATTEMPTS = 3
 /** 0.66.0 测试钩子：在「追加前校验」之前执行（测试用它模拟宿主中途追加）。 */
 let __preAppendHook = null
+/**
+ * 观测钩子：`runDiskWrite` 的阶段边界（bench 用它分阶段计时；生产恒为 null）。
+ * 每个边界一次判空调用，无分配、不改控制流。
+ */
+let __diskWritePhaseHook = null
 let __maxLogBytes = DEFAULT_MAX_LOG_BYTES
 
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
@@ -2929,13 +3157,24 @@ export const _internals = {
   setPreAppendHookForTests: hook => {
     __preAppendHook = typeof hook === 'function' ? hook : null
   },
+  // 观测钩子：`runDiskWrite` 的阶段边界（scripts/bench-revert.mjs 分阶段计时用）。
+  setDiskWritePhaseHookForTests: hook => {
+    __diskWritePhaseHook = typeof hook === 'function' ? hook : null
+  },
   diskTailMaxSeq,
   assertDiskNotAhead,
   clearPendingLiveWrites: () => pendingLiveWrites.clear(),
   stageCommitsForTests: () => stageCommits,
   // 0.68.2（幂等）：观测/清空（测试用）。
   opIdStore,
-  sweepStagesOnStartForTests: () => sweepStagesOnStart({ effect: fn => (typeof fn === 'function' ? fn() : fn) }),
+  sweepStagesOnStartForTests: () => {
+    // 0.68.4：测试入口要能反复跑 —— 先清 latch，再按原语义清一遍垃圾。
+    resetBootSweepLatchForTests()
+    return sweepStagesOnStart({ effect: fn => (typeof fn === 'function' ? fn() : fn) })
+  },
+  // 0.68.4（冷启动审计 D2/D3/D4）：单独观测「不可读 stage 收敛」。
+  dropUnreadableStagesForTests: () => dropUnreadableStages(),
+  resetBootSweepLatchForTests,
   resetCapturedServicesForTests,
   registerToolTolerantly,
   runLiveScript,
@@ -2976,6 +3215,18 @@ export const _internals = {
   loadDerived,
   derivedTexts,
   derivedCache,
+  // 0.69.0（写路径增量日志索引）：观测/测试钩子（非公开 API）。
+  // stats 只有计数与字节，不含路径/会话 id/内容；setLogIndexEnabledForTests(false)
+  // 让写路径完全绕过索引（与「冷进程全量读」逐字段对拍用）。
+  logIndexStats,
+  logIndexBytesOf,
+  logIndexEntryOf,
+  clearLogIndexCache,
+  forgetLogIndex,
+  setLogIndexEnabledForTests,
+  LOG_INDEX_MAX_BYTES,
+  LOG_INDEX_MAX_ENTRIES,
+  LOG_INDEX_PREFIX_BYTES,
   // 0.58.0（since 增量）：游标水位表 + 参数解析 + 摘要（测试/诊断用，非公开 API）。
   cursorStore,
   digestPrefixes,
@@ -3164,6 +3415,9 @@ async function commitUnderLock(targetCtx, mode, sessionId, seq, opts) {
       const plannedPlan = mode === 'delete' ? planDeleteFromEvents(events, seq) : planRevertFromEvents(events, seq)
       return { win: plannedWin, plan: plannedPlan }
     },
+    // 0.69.0：同一份规划在**增量日志索引**上的实现（索引命中时替代全量读）。
+    // 索引规划抛错时 runDiskWrite 会丢弃索引、全量重读后按本文件的 plannedOf 重新决定。
+    plannedOfIndex: index => planFromIndex(index, mode, seq),
     scriptOf: ({ win: plannedWin, plan: plannedPlan }) => buildCommitScript({ mode, seq, win: plannedWin, plan: plannedPlan }),
     resultOf: ({ win: plannedWin, plan: plannedPlan }, { markerSeq }) => ({
       ok: true,
@@ -3749,8 +4003,10 @@ export function apply(ctx, config) {
   __maxLogBytes = __cfg.maxLogBytes
   setLockWaitTimeoutMs(__cfg.lockWaitTimeoutMs)
   __stageCommitDelayMs = __cfg.stageCommitDelayMs
-  // 诊断（0.5.4 调试）：会话状态服务解析情况
-  try {
+  // 诊断（0.5.4 调试，0.68.4 收紧）：只在 `DSH_MESSAGE_OPS_DEBUG` 打开时打印。
+  // 冷启动审计 D6：全新 DSH_HOME 每次启动固定刷诊断行，而 `sessions=undefined` 很容易
+  // 被用户当成故障。排障时按需打开：`DSH_MESSAGE_OPS_DEBUG=1 dsh web`。
+  if (debugEnabled()) try {
     const names = ['sessions', 'agents', 'sessionController', 'sessionList', 'session-manager']
     const parts = names.map(n => {
       const v = ctx.get(n)
@@ -3771,11 +4027,9 @@ export function apply(ctx, config) {
   } catch (e) {
     console.log('[message-ops] probe failed: ' + e)
   }
-  try {
-    const captured = captureServices(ctx)
+  const captured = captureServices(ctx)
+  if (debugEnabled()) {
     console.log('[message-ops] captured services: sessions=' + !!captured.sessions + ' agents=' + !!captured.agents)
-  } catch (e) {
-    console.log('[message-ops] capture failed: ' + e)
   }
 
   function registerHttp(host, targetCtx) {
@@ -4375,7 +4629,15 @@ export function apply(ctx, config) {
   }, 'dsh-message-ops: staged action commit gate')
 
   // 0.66.0：重启后残留的 stage —— 过期的丢弃，未过期的按 commitAt 预约提交。
+  //
+  // 0.68.4（冷启动审计 D8）：宿主在极少数时机可能对同一插件**重放 apply**（实测在
+  // 「首个客户端请求到达」后出现过第二轮 apply，未在冻结版本复现）。启动清扫若跟着
+  // 重跑，第二次时宿主服务已就绪、`deferred purge` 的 live 判据会从「服务不可见」变成
+  // 「可见」—— 前者照删、后者只延后，语义会随重放时机漂移。清扫本身是幂等的，
+  // 但**语义**不该依赖 apply 次数，所以用进程级 latch 只跑一次。
   ctx.effect(() => {
+    if (bootSweepsScheduled) return () => {}
+    bootSweepsScheduled = true
     const timer = setTimeout(() => {
       try {
         sweepStagesOnStart(ctx)
@@ -4394,14 +4656,31 @@ export function apply(ctx, config) {
   // 还没加载任何会话时补做删除（0.33.7 禁止把删除副作用放进 GET，所以不能放在
   // 回收站列表请求里）。延迟一拍让宿主把启动期会话注册跑完；失败只记日志。
   ctx.effect(() => {
-    const timer = setTimeout(() => {
+    if (bootPurgeSweepScheduled) return () => {}
+    bootPurgeSweepScheduled = true
+    let retryTimer = null
+    const runSweep = attempt => {
       sweepDeferredPurges(ctx)
         .then(result => {
           if (result.swept.length > 0) console.log('[message-ops] deferred purge swept:', result.swept.join(', '))
+          // 0.68.4（冷启动审计 D1）：启动期 setTimeout(0) 往往早于宿主注册
+          // storageDomain/workspaceRegistry，元数据清不掉就会永久残留（实测随条目线性积累）。
+          // 条目已被保留并标记 metaPending —— 在同一进程内等 2s 再补一次，服务此时已就绪。
+          if (result.retryNeeded && attempt < 2 && !retryTimer) {
+            retryTimer = setTimeout(() => {
+              retryTimer = null
+              runSweep(attempt + 1)
+            }, 2000)
+            retryTimer.unref?.()
+          }
         })
         .catch(error => console.warn('[message-ops] deferred purge sweep failed:', String((error && error.message) || error)))
-    }, 0)
-    return () => clearTimeout(timer)
+    }
+    const timer = setTimeout(() => runSweep(0), 0)
+    return () => {
+      clearTimeout(timer)
+      if (retryTimer) clearTimeout(retryTimer)
+    }
   }, 'dsh-message-ops: deferred purge sweep')
 }
 

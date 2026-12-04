@@ -87,10 +87,23 @@ export function validateStage(input) {
     ttlMs,
     expiresAt: createdAt + STAGE_MAX_AGE_MS,
     commitAt: persistedCommitAt,
+    // 0.69.0：自动提交失败的累计次数（不收敛的 stage 文件不能永久重试，见 index.js）。
+    autoAttempts: Number.isSafeInteger(input.autoAttempts) && input.autoAttempts >= 0 ? input.autoAttempts : 0,
   }
 }
 
 /** 读一个会话的 stage（缺失/损坏/已过期都返回 null）。 */
+/** 已告警过的 stage 路径（0.68.4，冷启动审计 D2/D7）：同一文件只 warn 一次。 */
+const stageWarned = new Set()
+
+/** 同一路径只 warn 一次；返回 true 表示本次真的打印了。 */
+function warnOnce(file, message, detail) {
+  if (stageWarned.has(file)) return false
+  stageWarned.add(file)
+  console.warn(message, detail)
+  return true
+}
+
 export function readStage(sessionId, options = {}) {
   let file
   try {
@@ -103,7 +116,7 @@ export function readStage(sessionId, options = {}) {
     raw = fs.readFileSync(file, 'utf8')
   } catch (err) {
     // 没有 stage 是常态；但 EACCES/EIO 之类必须留痕，否则「点回撤毫无反应」无从排查。
-    if (!(err && err.code === 'ENOENT')) console.warn('[message-ops] stage read failed:', String((err && err.message) || err))
+    if (!(err && err.code === 'ENOENT')) warnOnce(file, '[message-ops] stage read failed:', String((err && err.message) || err))
     return null
   }
   try {
@@ -112,7 +125,7 @@ export function readStage(sessionId, options = {}) {
     if (Date.now() > stage.expiresAt && !(options && options.allowExpired === true)) return null
     return stage
   } catch (err) {
-    console.warn('[message-ops] stage file is corrupt, ignoring:', String((err && err.message) || err))
+    warnOnce(file, '[message-ops] stage file is corrupt, ignoring:', String((err && err.message) || err))
     return null
   }
 }
@@ -180,6 +193,45 @@ export function listStages(options = {}) {
     const stage = readStage(bare, { allowExpired: includeExpired })
     if (stage) out.push(stage)
   }
+  return out
+}
+
+/** 测试用：清空「只告警一次」的路径集合。 */
+export function resetStageWarningsForTests() {
+  stageWarned.clear()
+}
+
+/**
+ * 扫描 stage 目录的**原始文件名**（0.68.4，冷启动审计 D2/D3/D4）。
+ *
+ * `listStages()` 只返回「能解析且 sessionId 合法」的条目 —— 损坏的、缺 `sessionId`
+ * 的 stage 因此**永远看不见、也永远清不掉**，每次宿主启动都重复告警（实测 4 次重启
+ * 文件 mtime 不变）。启动清扫需要按**磁盘上的文件名**收敛垃圾，所以这里给出原始清单。
+ *
+ * @returns {{name: string, path: string, bare: string, size: number, mtimeMs: number}[]}
+ *   原始文件条目（只含 `.json`，按 mtime 升序）
+ */
+export function listStageFiles() {
+  let entries = []
+  try {
+    entries = fs.readdirSync(stageDir(), { withFileTypes: true })
+  } catch (err) {
+    if (!(err && err.code === 'ENOENT')) console.warn('[message-ops] stage dir read failed:', String((err && err.message) || err))
+    return []
+  }
+  const out = []
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue
+    const full = path.join(stageDir(), entry.name)
+    let stat
+    try {
+      stat = fs.statSync(full)
+    } catch {
+      continue
+    }
+    out.push({ name: entry.name, path: full, bare: entry.name.slice(0, -'.json'.length), size: stat.size, mtimeMs: stat.mtimeMs })
+  }
+  out.sort((a, b) => a.mtimeMs - b.mtimeMs)
   return out
 }
 

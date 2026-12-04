@@ -1096,6 +1096,9 @@ export async function sweepDeferredPurges(ctx) {
     throw storageError('list trash', 'the trash directory', err)
   }
   const swept = []
+  // 有条目因为「宿主服务还没就绪」没清完元数据 → 调用方应在同一进程内稍后补一次
+  // （启动期 setTimeout(0) 常常早于服务注册；等一拍再扫就能清干净，不必拖到下次启动）。
+  const retryNeeded = new Set()
   for (const name of names) {
     if (!name.isDirectory() || !TRASH_ID_RE.test(name.name)) continue
     let peek
@@ -1111,18 +1114,54 @@ export async function sweepDeferredPurges(ctx) {
     try {
       const { target } = restoreTarget(manifest, 'purge')
       fs.rmSync(target, { recursive: true, force: true })
-      fs.rmSync(path.join(root, name.name), { recursive: true, force: true })
+      // 0.68.4（冷启动审计 D1）：启动清扫的 `setTimeout(0)` 常常早于宿主就绪 ——
+      // 此时 `storageDomain` / `workspaceRegistry` 取不到，宿主元数据（workspace.json
+      // 的 sessionIds/archivedSessionIds、session_projcache 行）就**永远残留**，且随
+      // 每次 deferred purge 线性积累。所以顺序改成「先清元数据、成功后才删回收站条目」：
+      // 元数据清不干净就保留条目（打 metaPending），下次启动再补 —— 条目本身是幂等的。
+      // `purgeHostMetadata` 不抛错：拿不到的宿主服务会作为 warning 返回。非空就说明
+      // 有几项没清掉（最典型的是「启动清扫跑在宿主注册服务之前」）→ 保留条目重试。
+      let metadataLeftBehind = false
+      let leftover = []
       try {
-        await purgeHostMetadata(ctx, manifest)
-      } catch {
-        /* best-effort：文件已删，元数据残留不影响正确性 */
+        const warnings = await purgeHostMetadata(ctx, manifest)
+        leftover = Array.isArray(warnings) ? warnings : []
+        metadataLeftBehind = leftover.length > 0
+      } catch (error) {
+        metadataLeftBehind = true
+        leftover = [String((error && error.message) || error)]
       }
+      // 上限 3 次：永久的「本宿主没有该服务」不该把这个已删会话的条目永久挂在回收站里。
+      const attempts = Number.isSafeInteger(manifest.metaAttempts) ? manifest.metaAttempts : 0
+      if (metadataLeftBehind && attempts + 1 >= 3) {
+        console.warn(
+          '[message-ops] deferred purge: host metadata could not be cleaned after ' +
+            (attempts + 1) +
+            ' attempts; dropping the trash entry anyway. Left behind: ' +
+            leftover.join('; ') +
+            ' (' +
+            name.name +
+            ')',
+        )
+        metadataLeftBehind = false
+      }
+      if (metadataLeftBehind) {
+        try {
+          const retry = { ...manifest, purgePending: true, metaPending: true, metaAttempts: (manifest.metaAttempts || 0) + 1 }
+          writeManifest(path.join(root, name.name), retry)
+        } catch {
+          /* 清单都写不进去就只剩文件删除，下次启动仍会尝试 */
+        }
+        retryNeeded.add(name.name)
+        continue
+      }
+      fs.rmSync(path.join(root, name.name), { recursive: true, force: true })
       swept.push(name.name)
     } catch (error) {
       console.warn('[message-ops] deferred purge failed:', name.name, String((error && error.message) || error))
     }
   }
-  return { swept }
+  return { swept, retryNeeded: retryNeeded.size > 0 }
 }
 
 /**

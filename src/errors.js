@@ -170,6 +170,18 @@ function errorCodeOf(error) {
 
 const STORAGE_FULL_CODES = new Set(['ENOSPC', 'EDQUOT'])
 const STORAGE_PERMISSION_CODES = new Set(['EACCES', 'EPERM', 'EROFS'])
+/**
+ * 「存储布局被篡改」一族（0.68.4，冷启动审计 D7）：
+ * `EEXIST`（要建目录的地方已经有文件）、`EISDIR`/`ENOTDIR`（prefs/stage 是目录、
+ * 或 `message-ops` 被换成普通文件）。
+ *
+ * 旧实现把这三个落进 500「internal error (details in the dsh server log)」——
+ * 用户既看不到是什么形状问题，也没有下一步（实测 `POST /prefs` 落 500）。
+ * 与权限错同属「数据目录形状不对」，但**不是**权限：报 409 + 说清期望形状，
+ * 让用户能自己修（`rm` 掉那个同名文件 / 目录）。
+ */
+const STORAGE_LAYOUT_CODES = new Set(['EEXIST', 'EISDIR', 'ENOTDIR', 'ELOOP'])
+const FIX_LAYOUT = 'remove or rename the conflicting entry under the dsh data directory (message-ops/), then retry'
 
 /**
  * 把底层存储错误转成**可操作**的 OpsError（磁盘满 507 / 权限 403）。
@@ -200,6 +212,10 @@ export function storageError(action, what, error, opts = {}) {
     console.warn('[message-ops] storage permission denied (' + action + '):', detail)
     return new OpsError(`${action} failed: permission denied on ${what}; ${FIX_PERMISSIONS}`, 403)
   }
+  if (STORAGE_LAYOUT_CODES.has(code)) {
+    console.warn('[message-ops] storage layout conflict (' + action + '):', detail)
+    return new OpsError(`${action} failed: unexpected filesystem entry for ${what} (${code}); ${FIX_LAYOUT}`, 409)
+  }
   return new OpsError(`${action} failed: ${what} could not be accessed (${code || 'unknown error'})`, 500)
 }
 
@@ -223,6 +239,13 @@ export function writeFailureError(action, error) {
     // 写失败 + 回滚失败：结果未知（可能留下半帧），下一步必须是「让宿主修复」。
     const consequence =
       'and the partial append could not be rolled back — the session log may end with an incomplete frame; '
+    if (STORAGE_LAYOUT_CODES.has(code)) {
+      console.warn('[message-ops] storage layout conflict while writing (' + action + '):', code)
+      return new OpsError(
+        `${action} failed: unexpected filesystem entry for the session log (${code}); the log is unchanged — ${FIX_LAYOUT}`,
+        409,
+      )
+    }
     if (STORAGE_FULL_CODES.has(code)) {
       console.warn('[message-ops] append + rollback failed (disk full):', String((error && error.message) || error))
       return new OpsError(
@@ -246,6 +269,13 @@ export function writeFailureError(action, error) {
   if (STORAGE_PERMISSION_CODES.has(code)) {
     console.warn('[message-ops] append failed (permissions):', String((error && error.message) || error))
     return new OpsError(`${action} failed: permission denied on the session log; ${FIX_PERMISSIONS}`, 403)
+  }
+  if (STORAGE_LAYOUT_CODES.has(code)) {
+    console.warn('[message-ops] append failed (layout conflict):', String((error && error.message) || error))
+    return new OpsError(
+      `${action} failed: unexpected filesystem entry for the session log (${code}); the session log is unchanged — ${FIX_LAYOUT}`,
+      409,
+    )
   }
   return error
 }
