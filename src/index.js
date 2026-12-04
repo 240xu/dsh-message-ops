@@ -7,7 +7,7 @@
  */
 
 import { zstdCompressSync } from 'node:zlib'
-import { constants as fsConstants, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { constants as fsConstants, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { open as openFile, truncate as truncateFile, stat as statFile } from 'node:fs/promises'
 import {
   isSessionId,
@@ -2350,7 +2350,7 @@ async function opsList(targetCtx, sessionId, opts = {}) {
 
   let logBytes = -1
   try {
-    logBytes = fs.statSync(logPath).size
+    logBytes = statSync(logPath).size
   } catch {
     // 日志刚被删/无权限：不阻断 /messages，客户端退回默认超时
   }

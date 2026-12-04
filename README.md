@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.69.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.69.1
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -189,7 +189,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.69.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.69.1
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -261,7 +261,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.69.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.69.1
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2323,6 +2323,16 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `lockWaitTimeoutMs` | 10000 | 同会话写排队上限（0–300000；0=不限） |
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.69.1 变更摘要
+
+| 项 | 问题 | 改法 |
+| --- | --- | --- |
+| **`logBytes` 名存实亡（写超时自适应从未生效）** | 0.68.3 计算该字段用了未导入的 `fs.statSync` → `ReferenceError` 被 `try/catch` 吞掉 → `logBytes` 恒缺失，客户端一直退回 15s 固定写超时。**不抛错、不改任何既有断言**，只在真机核验时以「字段是 None」暴露 | 补 `statSync` 显式导入；新增端到端用例：`logBytes` 必须存在且**等于磁盘真实大小**、紧凑与全量两条视图路径都带、日志消失时只少该字段不阻断读 |
+
+> 同源问题一并修：0.69.0 的 `dropUnreadableStages` 也用了未导入的 `fs.rmSync`（stage 垃圾清理
+> 全部静默跳过），现同样改成显式导入 —— 两处都是「字段/分支在源码里存在，但端到端没断言」的产物。
+> 教训已写进报告：**服务端新增响应字段必须配一条真调路由的用例**。
 
 ## 0.69.0 变更摘要
 
