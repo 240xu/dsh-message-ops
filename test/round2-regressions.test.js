@@ -203,7 +203,9 @@ test('② diskAppend：写失败且文件已被并发追加 → AggregateError�
   )
   assert.deepEqual(h.truncations, [], '并发追加后 truncate(before) 会截掉别人的数据 —— 绝不许调用')
   assert.equal(h.state.closed, true, '失败路径也必须关闭句柄')
-  assert.equal(h.opened[0].flags, 15, '追加必须带 O_NOFOLLOW（0.33.5 符号链接防护）')
+  // 0.68.3（极端条件审计 D2）：flags 从 O_NOFOLLOW|O_APPEND|O_CREAT|O_WRONLY(15)
+  // 改为**去掉 O_CREAT**(11) —— 日志消失时绝不能重建无 header 文件。
+  assert.equal(h.opened[0].flags, 11, '追加必须带 O_NOFOLLOW 且**不得带 O_CREAT**（0.33.5 + 0.68.3）')
 })
 
 test('② diskAppend：写失败但文件仍恰好是我们这一帧 → 正常回滚并抛原始错误', async () => {

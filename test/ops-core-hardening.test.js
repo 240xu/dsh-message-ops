@@ -355,10 +355,18 @@ test('③ 回滚非头消息照常放行（护栏只咬节点 0）', () => {
   assert.equal(plan.endSeq, 10)
 })
 
-test('③ 删除单个头节点合法：规划产物的形状恰好满足宿主豁免', () => {
+test('③ 删除单个头节点**被拒绝**（0.68.3：写得进去 ≠ 回得来）', () => {
+  // 0.26.0 曾放行单节点头删除，理由是「宿主豁免允许 system/message over exactly that node」。
+  // 极端条件审计（D1）实测：遮蔽系统提示后 restore 返回 restoredCount:0 而 UI 报成功 ——
+  // 系统提示永久不在 surface 上，插件没有手段恢复。故单节点同样 409。
   const events = headFixture()
-  const plan = planDeleteFromEvents(events, 0)
-  assert.deepEqual(plan.shadowedSeqs, [0], '单节点遮蔽')
+  assert.throws(
+    () => planDeleteFromEvents(events, 0),
+    err => err.status === 409 && /system prompt/.test(err.message),
+    '单节点删除头节点必须 409',
+  )
+  // 形状断言保留：证明「即使写出来」宿主的豁免条件也满足 —— 这解释了两条判据的区别。
+  const plan = { shadowedSeqs: [0], startSeq: 0, endSeq: 0 }
   const built = buildMarkerEvent({
     seq: 11,
     time: 1,
@@ -574,7 +582,12 @@ test('⑨ live surface 对象层：节点序 + 同样的头节点护栏', () => 
     () => planRevert(surface, 0),
     e => e.status === 409 && /node 0 holds the system prompt/i.test(e.message),
   )
-  assert.deepEqual(planDelete(surface, 0).shadowedSeqs, [0], '单节点头改写合法')
+  // 0.68.3：单节点头删除同样 409（不可恢复，见 ③ 的说明）。
+  assert.throws(
+    () => planDelete(surface, 0),
+    e => e.status === 409 && /system prompt/.test(e.message),
+    'live 路径单节点头删除必须 409',
+  )
   assert.throws(
     () => planDelete(surface, 99),
     e => e.status === 409,

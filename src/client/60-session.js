@@ -183,15 +183,61 @@
      */
     var newOpId = () => 'mops-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
 
+    /**
+     * 0.68.3（写超时自适应）：会话日志大小 → 写操作超时。
+     *
+     * 固定 15s 在 30MB+ 会话上不够（提交实测 ≈2.3s，100MB 级更久）。超时的后果不只是
+     * 一次失败：用户会再点一次，而「其实已经写成功」的重试会变成重复写。规则：
+     *   timeout = clamp(15000, 60000, 15000 + ceil(logMB) * 4000)
+     * 即 1MB≈19s、10MB≈55s、≥12MB 封顶 60s。日志大小由 `/messages` 的 `logBytes` 带来；
+     * 没拿到（旧服务端 / stat 失败）就用默认 15s。
+     * @param {string} sessionId 会话 id
+     * @returns {number} 毫秒
+     */
+    var __logBytesBySession = Object.create(null)
+    var noteLogBytes = (sessionId, bytes) => {
+      const sid = barePanelSid(sessionId)
+      if (!sid) return
+      if (Number.isSafeInteger(bytes) && bytes >= 0) __logBytesBySession[sid] = bytes
+    }
+    var writeTimeoutMsFor = sessionId => {
+      const sid = barePanelSid(sessionId)
+      const bytes = sid ? __logBytesBySession[sid] : undefined
+      if (!Number.isSafeInteger(bytes) || bytes <= 0) return 15000
+      const mb = Math.ceil(bytes / (1024 * 1024))
+      return Math.min(60000, Math.max(15000, 15000 + mb * 4000))
+    }
+
     var postWithLockRetry = async (url, payload, options) => {
       // `options.opId`：重试时复用同一个动作 id（见 newOpId）。缺省则不带 —— 旧服务端忽略该字段。
       const body = options && options.opId ? JSON.stringify({ ...payload, opId: options.opId }) : JSON.stringify(payload)
+      // 0.68.3：按该会话的日志大小放大超时（大日志提交本来就慢，固定 15s 会误判超时）。
+      const timeout = writeTimeoutMsFor(payload && payload.sessionId)
+      // 慢写提示：超过 3s 还没回来就告诉用户「仍在写入」，避免误以为卡死又点一次。
+      let slowTimer = null
+      if (timeout > 15000) {
+        slowTimer = setTimeout(() => {
+          try {
+            notifyDone(__t('panel.slowWrite'), 'warn')
+          } catch {
+            /* 反馈失败不影响写入 */
+          }
+        }, 3000)
+      }
       const attempt = () =>
-        fetchWithTimeout(url, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body,
-        }).then(readOpsJson)
+        fetchWithTimeout(
+          url,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body,
+          },
+          timeout,
+        )
+          .then(readOpsJson)
+          .finally(() => {
+            if (slowTimer) clearTimeout(slowTimer)
+          })
       let r = await attempt()
       if (!r.ok && r.status === 503) {
         notifyDone(__t('panel.lockBusyRetrying'), 'warn')

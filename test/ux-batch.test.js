@@ -70,8 +70,10 @@ test('面板：写请求带超时（后端挂起不能永久锁死弹窗）', ()
   // 0.62.0：出口提升为共享（60-session）。
   const at = src.indexOf('var postWithLockRetry = async (url, payload, options) =>')
   assert.ok(at > 0, '必须存在写请求统一出口 postWithLockRetry')
-  const body = src.slice(at, at + 900)
-  assert.match(body, /fetchWithTimeout\(url,/, '统一出口必须用超时封装（挂起不能永久锁死弹窗）')
+  // 0.68.3：出口里改成多行调用 fetchWithTimeout（带自适应超时），窗口放宽到 1600 字符。
+  const body = src.slice(at, at + 1600)
+  assert.match(body, /fetchWithTimeout\(/, '统一出口必须用超时封装（挂起不能永久锁死弹窗）')
+  assert.match(body, /writeTimeoutMsFor\(/, '超时必须按会话日志大小自适应（0.68.3）')
   for (const entry of [
     "postWithLockRetry('/api/message-ops/' + mode",
     "postWithLockRetry('/api/message-ops/session/delete'",

@@ -116,9 +116,25 @@ export function planDelete(surface, seq) {
     if (all && !all.includes(seq)) throw new OpsError(`seq ${seq} not found in this session surface`, 404)
     throw new OpsError(`seq ${seq} not visible on current surface`, 409)
   }
-  // 单节点遮蔽恒满足宿主的 node-0 豁免（system/message over exactly that node），
-  // 故 delete 不额外拒绝；但 marker 仍不得当目标（与磁盘路径同判，planDeleteFromEvents
-  // 侧有事件本体可判，这条在 live 路径由调用方给事件，见 opsCommit 的 isMarkerEvent 闸）。
+  // 0.68.3（极端条件审计 D1）：头节点若就是目标 → 拒绝，与磁盘路径（planDeleteFromEvents）
+  // 同判。单节点遮蔽「写得进去」不等于「回得来」：restore 只能重放消息，无法把系统提示
+  // 放回 surface（实测 restore 返回 restoredCount:0 而 UI 报成功）。live 面拿不到事件本体
+  // 时无法判断类型，此时按保守口径拒绝 —— 头节点就是系统提示在真实会话里恒成立。
+  const surfaceEvents = surface && Array.isArray(surface.events) ? surface.events : null
+  const headSeq = nodes[0]
+  if (seq === headSeq) {
+    const head = surfaceEvents ? surfaceEvents.find(e => e && e.seq === headSeq) : null
+    const isSystemHead = head ? head.type === 'system/message' : true
+    if (isSystemHead) {
+      throw new OpsError(
+        `surface replace: node 0 holds the system prompt and may not be deleted` +
+          `（目标 seq ${headSeq} 是 surface 头节点；遮蔽它之后系统提示不在 surface 上，恢复无法把它放回来 —— 这是不可逆的）`,
+        409,
+      )
+    }
+  }
+  // marker 仍不得当目标（与磁盘路径同判，planDeleteFromEvents 侧有事件本体可判，
+  // 这条在 live 路径由调用方给事件，见 opsCommit 的 isMarkerEvent 闸）。
   return { startSeq: seq, endSeq: seq, shadowedSeqs: [seq] }
 }
 
@@ -643,6 +659,24 @@ export function planRestore(events, restoreSeq, upToSeq, excludeSeqs) {
   // 节点算进来** → 重放用户根本没回滚过的消息。实测 session-ab6f marker 1197：
   // 区间 89..1191 里数值候选 151 条，宿主遮蔽集只有 `[89, 90, 1191]` —— 旧实现会把
   // 149 条早已被遮蔽的历史消息当作"恢复对象"重放出去（复原的是别人回滚掉的内容）。
+  // 0.68.3（极端条件审计 D3）：**读路径的闸，写路径也要有**。
+  // `computeShadowed`（/messages）对畸形 marker 区间会 409 快速失败：整数、start>=0、
+  // start<=end、end-start<=MAX_SPAN。但 `planRestore` 之前只走 `markerShadowedSeqs`
+  // 的数值回退分支才校验，且**有 sourceEventSeqs 凭据时完全不看区间** —— 于是
+  // `restore` 能在一份「读都读不了」的伪造日志上返回 200 并写入合成 turn+notice。
+  // 这里在**取候选之前**统一过闸，与读路径同判、同文案、同状态码。
+  for (const bound of [startSeq, endSeq]) {
+    if (!Number.isSafeInteger(bound) || bound < 0) {
+      throw corruptReplaceSpanError(`[${startSeq}..${endSeq}] (non-integer or negative boundary)`)
+    }
+  }
+  // ⚠️ 反向区间**不在这里拒绝**：0.26.0 起已有明确决策（见 computeShadowed 的 M2′
+  // 注释与 test ⑦）—— 宿主 fold 是节点索引区间，数值反向在无 provenance 时
+  // 「无法等价推导」，此时**不出候选也不 throw**，让用户还能用 discard 停用该标记；
+  // 抛错会让这类历史/损坏 marker 变成点了就报错的死按钮。
+  if (endSeq - startSeq > MAX_SPAN) {
+    throw corruptReplaceSpanError(`[${startSeq}..${endSeq}]`)
+  }
   const shadowed = markerShadowedSeqs(events, ev, fold)
   // 数值区间仅用于「无法判定遮蔽集」的历史/损坏 marker（markerShadowedSeqs 返回 null）。
   // 反向区间（start > end）在数值口径下**没有语义**（宿主是节点索引区间）——
@@ -1289,15 +1323,35 @@ export function diskVisibleNodes(events) {
  * @param {number} shadowedCount 本次将遮蔽的节点数
  * @returns {string|null} 拒绝理由；null = 通过
  */
+/**
+ * 禁止把 surface 头节点（system prompt）当成回撤/删除目标（0.68.3）。
+ *
+ * 0.26.0 起这里只拦「多节点」情形（`shadowedCount > 1`），单节点遮蔽放行 —— 理由是
+ * 「宿主要求 replace 事件本身是 system/message，delete 写的就是 system/message，故单节点
+ * 头删除合法」。**这个理由只覆盖「写得进去」，没覆盖「能不能回来」**：
+ * 极端条件审计实测（D1）：单节点遮蔽 system 头之后，`restore` 返回
+ * `{ok:true, restoredCount:0, skipped:1}` —— 系统提示从此不在 surface 上，
+ * derived 里再也算不出它，插件**没有任何手段把它恢复回去**，而 UI 报的是成功。
+ * 这是不可逆的数据丢失 + 静默错误，因此单节点与多节点一律拒绝。
+ *
+ * @param {Array} events 事件流
+ * @param {number[]} surfaceNodes 折叠后的 surface 节点 seq 列表
+ * @param {number} startIdx 目标节点在 surface 里的下标
+ * @param {number} shadowedCount 本次会遮蔽多少个节点
+ * @returns {string|null} 拒绝原因（null = 放行）
+ */
 function systemHeadRejection(events, surfaceNodes, startIdx, shadowedCount) {
   if (startIdx !== 0) return null
   const headSeq = surfaceNodes[0]
   const head = (events ?? []).find(e => e && e.seq === headSeq)
   if (!head || head.type !== 'system/message') return null
-  if (shadowedCount === 1) return null
+  const tail =
+    shadowedCount > 1
+      ? `回滚它会把系统提示连同后面 ${shadowedCount - 1} 个节点一起遮蔽 —— 宿主会整份拒绝该日志`
+      : `遮蔽它之后系统提示不在 surface 上，恢复（重放）无法把它放回来 —— 这是不可逆的`
   return (
     `surface replace: node 0 holds the system prompt and may be rewritten only by a system/message over exactly that node` +
-    `（目标 seq ${headSeq} 是 surface 头节点，回滚它会把系统提示连同后面 ${shadowedCount - 1} 个节点一起遮蔽 —— 宿主会整份拒绝该日志）`
+    `（目标 seq ${headSeq} 是 surface 头节点；${tail}）`
   )
 }
 
@@ -1364,6 +1418,10 @@ export function planDeleteFromEvents(events, seq) {
   if (!visible.includes(seq) || !state.nodes.includes(seq)) {
     throw new OpsError(`seq ${seq} not visible on current surface`, 409)
   }
+  // 0.68.3（极端条件审计 D1）：头节点是 system prompt 时一律拒绝 —— 单节点遮蔽同样
+  // 不可恢复（restore 只能重放消息，无法把系统提示放回 surface）。见 systemHeadRejection。
+  const headReject = systemHeadRejection(events, state.nodes, state.nodes.indexOf(seq), 1)
+  if (headReject) throw new OpsError(headReject, 409)
   // 单节点遮蔽：溯源就是它自己（0.8.2：也走完整 surface 判定，避免非 surface 节点）
   return { startSeq: seq, endSeq: seq, shadowedSeqs: [seq] }
 }

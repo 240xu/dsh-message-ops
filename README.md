@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.68.2
+dsh plugin --profile web add @240xu/dsh-message-ops@0.68.3
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -184,7 +184,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.68.2
+dsh plugin --profile web add @240xu/dsh-message-ops@0.68.3
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -256,7 +256,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.68.2
+dsh plugin --profile web add @240xu/dsh-message-ops@0.68.3
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2315,6 +2315,21 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `lockWaitTimeoutMs` | 10000 | 同会话写排队上限（0–300000；0=不限） |
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.68.3 变更摘要
+
+| 项 | 问题 | 改法 |
+| --- | --- | --- |
+| **删除/回撤 system prompt 头节点 = 不可逆丢数据** | 单节点遮蔽 system 头返回 200，宿主校验也 PASS；但此后 `restore` 只能返回 `restoredCount:0`——系统提示**永久不在 surface 上**，插件没有任何手段恢复，UI 还报成功（工具面还能把这个 seq 喂给模型） | 单/多节点**一律 409**（磁盘 + live 两条路径、revert + delete 两个动作）；live 面拿不到事件本体时按保守口径拒绝 |
+| **日志被外部删掉后会「重建」成无 header 文件** | 若日志在「读盘规划」与「追加」之间被 `rm`，写入口返回 200 并**新建一个只有本批次事件、没有 header 的日志** → 此后读写全 409，`repair-log` 也救不回 | 预追加校验：`stat` 拿不到文件 → 409 零写入；`diskAppend` **去掉 `O_CREAT`**（追加绝不创建日志） |
+| **restore 缺读路径那把闸** | 超过 `MAX_SPAN` 的伪造 marker 区间：读路径 409，`restore` 却 200 并写入 | 取候选前统一起闸（非负安全整数、`end-start <= MAX_SPAN`），与读路径同文案同状态码；反向区间沿用既有决策（不出候选、不抛错） |
+| **零进展的重复恢复刷日志** | `upToSeq` 早于候选时每次请求都追加一条 notice（连发 5 次日志 1075→3647 B），marker 仍 pending | 同一「零进展」段已有记账 → 409，不再写事件 |
+| **写超时自适应** | 固定 15s 在 30MB+ 会话上不够，超时后用户重试会撞上「其实已写成功」 | `/messages` 带 `logBytes`，客户端按 `clamp(15000, 60000, 15000 + ceil(MB)*4000)` 放大超时；超过 3s 提示「仍在写入，不要重复点击」 |
+
+> 本轮另做了 **100 个用例的极端条件扫射**（日志规模 / seq 边界 / 头节点 / marker 套 marker /
+> 并发 / 磁盘异常 / 日志损坏 / 会话状态 / stage / 时间跳变 / HTTP / 客户端时序 / opId），
+> 其中 96 项符合期望，上表 4 项已修并加回归锁 —— 详见
+> [验证报告](docs/verification/2026-12-04-0.68.3-revert-extreme-hardening.md)。
 
 ## 0.68.2 变更摘要
 

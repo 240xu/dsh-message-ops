@@ -229,3 +229,109 @@ test('discard 幂等：重复丢弃 → 409，不叠加 notice（srv-audit D12�
   await assert.rejects(() => opsRestore(ctx, SID, 9, undefined, true), err => err && err.status === 409, '第二次必须 409')
   assert.equal(appended.filter(e => e.data && e.data.restoresSeq === 9).length, noticesAfterFirst, '不得追加 notice')
 })
+
+// ── 0.68.3（极端条件审计 D3）：restore 必须与读路径**同一把闸** ────────────────
+test('伪造 marker 的超大区间（超过 MAX_SPAN）：restore 409 且零写入、且快速失败', async () => {
+  const SID_HUGE = 'session-66666666-7777-4888-9999-aaaaaaaaaaaa'
+  const dir = path.join(process.env.DSH_HOME, 'sessions', 'proj-edge', SID_HUGE)
+  fs.mkdirSync(dir, { recursive: true })
+  const events = [
+    ev(0, 'turn/start', { turn: 1 }),
+    ev(1, 'step/start', { turn: 1, step: 1 }),
+    ev(2, 'user/message', { id: 'u', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'x' }] }, { surfaceOp: 'append' }),
+    ev(3, 'step/end', { turn: 1, step: 1 }),
+    ev(4, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+    // 伪造 marker：区间 0..5_000_000（远超 MAX_SPAN），带 provenance（旧实现凭据分支直接放行）
+    ev(
+      5,
+      'system/message',
+      { turn: 1, step: 1, opsMarker: 'message-ops/v1', text: '[消息回滚] 伪造', message: { id: 'm', role: 'system', source: { kind: 'system-prompt' }, content: [] } },
+      { surfaceOp: { op: 'replace', startSeq: 0, endSeq: 5_000_000 }, sourceEventSeqs: [2] },
+    ),
+  ]
+  const file = path.join(dir, 'session.v4.jsonl.zstd')
+  fs.writeFileSync(file, encodeSessionFile({ type: 'session', version: 4, id: SID_HUGE, createdAt: 1, cwd: '/tmp/edge', delegationDepth: 0 }, events))
+  const before = fs.readFileSync(file)
+  const started = Date.now()
+  const { ctx } = ctxFor(events)
+  await assert.rejects(
+    () => opsRestore(ctx, SID_HUGE, 5),
+    e => e.status === 409 && /MAX_SPAN|span too large|corrupt/.test(String(e.message)),
+  )
+  assert.ok(Date.now() - started < 1000, '必须快速失败（不得展开百万级区间）')
+  assert.deepEqual(fs.readFileSync(file), before, '被拒时日志必须逐字节不变')
+})
+
+test('伪造 marker 的负/非整数边界：restore 409 且零写入', async () => {
+  const SID_BAD = 'session-66666666-7777-4888-9999-bbbbbbbbbbbb'
+  const dir = path.join(process.env.DSH_HOME, 'sessions', 'proj-edge', SID_BAD)
+  fs.mkdirSync(dir, { recursive: true })
+  const events = [
+    ev(0, 'turn/start', { turn: 1 }),
+    ev(1, 'step/start', { turn: 1, step: 1 }),
+    ev(2, 'user/message', { id: 'u', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'x' }] }, { surfaceOp: 'append' }),
+    ev(3, 'step/end', { turn: 1, step: 1 }),
+    ev(4, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+    ev(
+      5,
+      'system/message',
+      { turn: 1, step: 1, opsMarker: 'message-ops/v1', text: 'x', message: { id: 'm', role: 'system', source: { kind: 'system-prompt' }, content: [] } },
+      { surfaceOp: { op: 'replace', startSeq: -5, endSeq: 2 }, sourceEventSeqs: [2] },
+    ),
+  ]
+  const file = path.join(dir, 'session.v4.jsonl.zstd')
+  fs.writeFileSync(file, encodeSessionFile({ type: 'session', version: 4, id: SID_BAD, createdAt: 1, cwd: '/tmp/edge', delegationDepth: 0 }, events))
+  const before = fs.readFileSync(file)
+  const { ctx } = ctxFor(events)
+  await assert.rejects(
+    () => opsRestore(ctx, SID_BAD, 5),
+    e => e.status === 409,
+    '负边界必须 409',
+  )
+  assert.deepEqual(fs.readFileSync(file), before)
+})
+
+// ── 0.68.3（极端条件审计 D4）：零进展的重复恢复必须幂等 ─────────────────────
+test('同一 upToSeq（早于候选）连发 5 次：1 次 200 + 4 次 409，日志不再膨胀', async () => {
+  const SID_Z = 'session-66666666-7777-4888-9999-cccccccccccc'
+  const dir = path.join(process.env.DSH_HOME, 'sessions', 'proj-edge', SID_Z)
+  fs.mkdirSync(dir, { recursive: true })
+  // 造一个遮蔽了「后续轮」的 marker：候选都在 upToSeq 之后 → 本次零重放
+  const events = [
+    ev(0, 'turn/start', { turn: 1 }),
+    ev(1, 'step/start', { turn: 1, step: 1 }),
+    ev(2, 'user/message', { id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '第一问' }] }, { surfaceOp: 'append' }),
+    ev(3, 'assistant/message', { turn: 1, step: 1, message: { id: 'a1', role: 'assistant', source: { kind: 'model', provider: 'p', model: 'p' }, content: [{ type: 'text', text: '答一' }] } }, { surfaceOp: 'append' }),
+    ev(4, 'step/end', { turn: 1, step: 1 }),
+    ev(5, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+    ev(6, 'turn/start', { turn: 2 }),
+    ev(7, 'step/start', { turn: 2, step: 1 }),
+    ev(8, 'user/message', { id: 'u2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '第二问' }] }, { surfaceOp: 'append' }),
+    ev(9, 'assistant/message', { turn: 2, step: 1, message: { id: 'a2', role: 'assistant', source: { kind: 'model', provider: 'p', model: 'p' }, content: [{ type: 'text', text: '答二' }] } }, { surfaceOp: 'append' }),
+    ev(10, 'step/end', { turn: 2, step: 1 }),
+    ev(11, 'turn/end', { turn: 2, reason: { kind: 'completed' } }),
+    // marker 遮蔽 seq 2..9（两轮）
+    ev(
+      12,
+      'system/message',
+      { turn: 2, step: 1, opsMarker: 'message-ops/v1', text: '[消息回滚] 已回滚', message: { id: 'm', role: 'system', source: { kind: 'system-prompt' }, content: [] } },
+      { surfaceOp: { op: 'replace', startSeq: 2, endSeq: 9 }, sourceEventSeqs: [2, 3, 8, 9] },
+    ),
+  ]
+  const file = path.join(dir, 'session.v4.jsonl.zstd')
+  fs.writeFileSync(file, encodeSessionFile({ type: 'session', version: 4, id: SID_Z, createdAt: 1, cwd: '/tmp/edge', delegationDepth: 0 }, events))
+  const { ctx } = ctxFor(events)
+  // upToSeq = 1：早于所有候选 → 本次零重放（有意写一条空进度 notice）
+  const first = await opsRestore(ctx, SID_Z, 12, 1)
+  assert.equal(first.ok, true)
+  assert.equal(first.restoredCount, 0, '本次确实零重放')
+  const sizeAfterFirst = fs.statSync(file).size
+  for (let i = 0; i < 4; i++) {
+    await assert.rejects(
+      () => opsRestore(ctx, SID_Z, 12, 1),
+      e => e.status === 409,
+      '第 ' + (i + 2) + ' 次重复必须 409（不得再写事件）',
+    )
+  }
+  assert.equal(fs.statSync(file).size, sizeAfterFirst, '重复请求不得让日志膨胀')
+})

@@ -928,8 +928,26 @@ async function diskAppend(logPath, newEvents) {
   const jsonl = newEvents.map(e => JSON.stringify(e)).join('\n') + '\n'
   const frame = zstdCompressSync(Buffer.from(jsonl, 'utf8'))
   // 0.33.5（sec L4）：追加写不跟随符号链接（Windows 无 O_NOFOLLOW 时退回普通追加）。
-  const noFollow = fsConstants.O_NOFOLLOW | fsConstants.O_APPEND | fsConstants.O_CREAT | fsConstants.O_WRONLY
-  const handle = await openFile(logPath, Number.isSafeInteger(noFollow) ? noFollow : 'a')
+  //
+  // 0.68.3（极端条件审计 D2）：**不再带 O_CREAT**。会话日志只能追加，绝不能在
+  // 它消失后「重新创建」一个空文件 —— 旧实现带 O_CREAT，若日志在「读盘规划」与
+  // 「追加」之间被外部删掉，这里会凭空造出一个只有本批次事件、**没有 header 的
+  // 日志**：此后读/写全部 409（"no header in any frame"），`repair-log` 也救不回来。
+  // 现在日志不见了就直接抛 ENOENT，由调用方映射成 409，一个字节都不写。
+  const noFollow = fsConstants.O_NOFOLLOW | fsConstants.O_APPEND | fsConstants.O_WRONLY
+  let handle
+  try {
+    handle = await openFile(logPath, Number.isSafeInteger(noFollow) ? noFollow : 'a')
+  } catch (error) {
+    if (error && error.code === 'ENOENT') {
+      throw new OpsError(
+        'the session log disappeared before this write could be appended; nothing was written. ' +
+          'Reopen the session (or run scripts/repair-log.mjs) before retrying',
+        409,
+      )
+    }
+    throw error
+  }
   let closed = false
   const closeHandle = async () => {
     if (closed) return
@@ -2201,6 +2219,12 @@ async function opsList(targetCtx, sessionId, opts = {}) {
       }))
     : messages
 
+  let logBytes = -1
+  try {
+    logBytes = fs.statSync(logPath).size
+  } catch {
+    // 日志刚被删/无权限：不阻断 /messages，客户端退回默认超时
+  }
   return {
     ok: true,
     session: {
@@ -2232,6 +2256,10 @@ async function opsList(targetCtx, sessionId, opts = {}) {
     // `frames` 只在磁盘派生时可算（live 派生不读盘）；`derivedFrom` 显式说明来源。
     derivedFrom,
     ...(Number.isSafeInteger(derived.frameCount) ? { frames: derived.frameCount } : {}),
+    // 0.68.3（写超时自适应）：把日志大小带给客户端 —— 写操作的超时按它放大
+    // （30MB 日志提交实测 ≈2.3s，固定 15s 在更大日志上会「超时但其实已写成功」，
+    // 用户再点一次就变成重复写）。stat 很便宜（已在磁盘路径里算过）。
+    ...(Number.isSafeInteger(logBytes) && logBytes >= 0 ? { logBytes } : {}),
     // 0.52.0：尾窗响应的降级标记（客户端据此显示「只读：会话过大，仅显示最近 N 条」）。
     // `partialReason` 是固定字符串契约；普通会话（含 >500 帧的 partial）不出现它。
     ...(tail
@@ -2787,7 +2815,17 @@ async function runDiskWrite({ op, logPath, sessionId, diag, plannedOf, scriptOf,
           guard.assertOwned()
           await runPreAppendHookForTests({ logPath, startSeq, attempt })
           const nowStat = await statFile(logPath).catch(() => null)
-          const sizeChanged = !!(statBefore && nowStat && nowStat.size !== statBefore.size)
+          // 0.68.3（D2）：文件在「读盘规划」与「追加」之间消失 → 必须 409 零写入。
+          // 旧实现只在 statBefore 与 nowStat **都拿到** 时比 size，文件被删时 stat 返回
+          // null → 判据整体跳过 → 放行 → diskAppend 带 O_CREAT 重建无 header 日志。
+          if (!nowStat) {
+            throw new OpsError(
+              'the session log disappeared before this write could be appended; nothing was written. ' +
+                'Reopen the session (or run scripts/repair-log.mjs) before retrying',
+              409,
+            )
+          }
+          const sizeChanged = !!(statBefore && nowStat.size !== statBefore.size)
           const tailMax = await diskTailMaxSeq(logPath)
           const tailMismatch = tailMax !== null && tailMax !== startSeq - 1
           if (sizeChanged || tailMismatch) {
@@ -3205,6 +3243,33 @@ async function restoreUnderLock(targetCtx, sessionId, restoreSeq, upToSeq, disca
     ) {
       throw new OpsError(
         'restore: nothing to replay up to this point (already restored); restore the remaining turns by their own upToSeq, or use discard to stop restoring',
+        409,
+      )
+    }
+    // 0.68.3（极端条件审计 D4）：**零进展的重复恢复**必须幂等。
+    // 「本次 upTo 之前没有可重放内容」写一条 `restoredSourceSeqs: []` 的 notice 是
+    // 有意的（否则进度判 legacy → 永久 409）。但旧实现每次重试都再写一遍：连发 5 次
+    // = 5 条 notice、日志 1075→3647 B，而 marker 仍是 pending（用户以为没生效）。
+    // 判据：本次会重放 0 条 **且** 已重放集为空（= 完全没进展），而该 marker 已经有
+    // 一条「空进度」notice → 409，不再写事件。
+    if (
+      !discard &&
+      restorePlan.replayable.length === 0 &&
+      (!progress || progress.restoredSeqs.length === 0) &&
+      sourceEvents.some(
+        e =>
+          e &&
+          e.type === 'system/message' &&
+          e.data &&
+          e.data.restoresSeq === restoreSeq &&
+          Array.isArray(e.data.restoredSourceSeqs) &&
+          e.data.restoredSourceSeqs.length === 0 &&
+          e.data.discarded !== true,
+      )
+    ) {
+      throw new OpsError(
+        'restore: this upToSeq made no progress and was already recorded; ' +
+          'raise upToSeq past the next restorable turn, or use discard to stop restoring',
         409,
       )
     }

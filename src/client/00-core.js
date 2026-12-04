@@ -756,6 +756,8 @@
         data = await fetchMessagesJson(base)
         merged = mergePanelRows(null, data)
       }
+      // 0.68.3（写超时自适应）：记下该会话的日志大小，写操作按它放大超时。
+      if (data && Number.isSafeInteger(data.logBytes)) noteLogBytes(sid, data.logBytes)
       // cursor 只在服务端明确给了数字时缓存；`null`（只读尾窗等不可续传的派生）
       // 会清掉条目，下一次自然退回全量。
       if (Number.isSafeInteger(data.cursor)) {
