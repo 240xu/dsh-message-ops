@@ -155,21 +155,29 @@
           cancelBtn.textContent = __t('delete.confirmCancel')
           return
         }
-        // confirm / busy：文案说明后果 + 一个勾选；勾选才允许提交。
-        body.textContent = __t('delete.confirmBody', { title: expected })
+        // 0.70.0（用户要求）：那个勾选不再是「我确认」式的必勾项，而是**模式开关** ——
+        // 不勾 = 移入回收站（7 天可恢复），勾上 = 永久删除（当场彻底、不进回收站）。
+        // 因此提交键不再要求勾选；未勾选就是旧的默认行为。
+        var permanent = input.checked === true
+        body.textContent = permanent ? __t('delete.bodyPurge', { title: expected }) : __t('delete.confirmBody', { title: expected })
         expectedEl.style.display = 'none'
         hint.style.display = 'none'
         ackWrap.style.display = ''
         var running = !!(info && info.running === true)
         var live = !!(info && info.live === true)
-        // 运行中 / live 的补充说明（live = 文件要等宿主重启后才清理）
-        hint.style.display = running || live ? '' : 'none'
-        hint.textContent = running ? __t('delete.runningBlocked') : live ? __t('delete.liveNote') : ''
+        // 补充说明：运行中 → 先停止；live 且**未勾永久删除** → 文件要等宿主重启才清；
+        // live 且勾了永久删除 → 不需要重启（摘除内存后当场删净），不再提示重启。
+        var note = running
+          ? __t('delete.runningBlocked')
+          : live && !permanent
+            ? __t('delete.liveNote')
+            : ''
+        hint.style.display = note ? '' : 'none'
+        hint.textContent = note
         okBtn.style.display = ''
-        okBtn.textContent = step === 'busy' ? __t('panel.busy') : __t('delete.submit')
+        okBtn.textContent = step === 'busy' ? __t('panel.busy') : permanent ? __t('delete.submitPurge') : __t('delete.submit')
         cancelBtn.textContent = __t('delete.confirmCancel')
-        var acked = input.checked === true
-        if (acked && !running && step !== 'busy') okBtn.removeAttribute('disabled')
+        if (!running && step !== 'busy') okBtn.removeAttribute('disabled')
         else okBtn.setAttribute('disabled', 'disabled')
         if (step === 'busy' || running) {
           input.setAttribute('disabled', 'disabled')
@@ -183,8 +191,8 @@
       async function submit() {
         if (step === 'busy') return
         if (!expected) return
-        if (input.checked !== true) return
         if (info && info.running === true) return
+        var permanent = input.checked === true
         step = 'busy'
         render()
         try {
@@ -193,6 +201,8 @@
             sessionId: sid,
             // 勾选只是 UI 环节；服务端仍要求期望标题（陈旧目标保护）。
             confirmTitle: expected,
+            // 0.70.0：勾选 = 永久删除（不进回收站）；未勾选 = 移入回收站。
+            mode: permanent ? 'purge' : 'trash',
           })
           if (!r.ok) {
             // 409 有两种：运行中 / 同 id 多目录（ambiguous）。先判后者，否则会被
@@ -211,8 +221,20 @@
             setError(errText409Final)
             return
           }
-          var deferred = r.data && r.data.deferred === true
-          var msg = deferred ? __t('panel.deletedDeferred') : __t('panel.deleted')
+          var data = r.data || {}
+          // 降级：宿主无法摘除 live 会话 → 服务端改走回收站，必须如实告知（不假装删净）。
+          if (data.degraded === 'detach-unavailable') {
+            notifyDone(__t('delete.purgeDegraded'), 'warn')
+            emitChanged({ sessionId: sid, kind: 'session-delete' })
+            closeSessionDeleteDialog()
+            return
+          }
+          var msg =
+            data.mode === 'purge'
+              ? __t('panel.purgedDirect')
+              : data.deferred === true
+                ? __t('panel.deletedDeferred')
+                : __t('panel.deleted')
           notifyDone(msg)
           emitChanged({ sessionId: sid, kind: 'session-delete' })
           closeSessionDeleteDialog()

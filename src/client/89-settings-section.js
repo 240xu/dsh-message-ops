@@ -205,6 +205,9 @@
       const [rowsState, setRowsState] = useState('idle')
       const [picked, setPicked] = useState({}) // sessionId -> expectedTitle
       const [batchCascade, setBatchCascade] = useState(true)
+      // 0.70.0：批量删除的模式开关（与侧栏删除对话框同一语义）。
+      // 不勾 = 批量移入回收站；勾上 = 逐条永久删除（不进回收站）。
+      const [batchPermanent, setBatchPermanent] = useState(false)
       const [batchArm, setBatchArm] = useState(false)
       const [batchAck, setBatchAck] = useState(false)
       const [batchResult, setBatchResult] = useState(null)
@@ -272,7 +275,7 @@
         setBatchResult(null)
         try {
           const items = pickedList.map(id => ({ sessionId: id, expectedTitle: picked[id] }))
-          const r = await postDeleteBatch(items, batchCascade)
+          const r = await postDeleteBatch(items, batchCascade, batchPermanent ? 'purge' : 'trash')
           if (!r.ok) throw opsError(r.status, r.data)
           const data = r.data || {}
           const summary = data.summary || {}
@@ -280,7 +283,9 @@
           setPicked({})
           setBatchArm(false)
           setBatchAck(false)
-          const text = t('settings.batchDone', {
+          const text = batchPermanent
+            ? t('settings.batchPurgedDone', { n: String(summary.deleted || 0), c: String(summary.cascaded || 0), f: String(summary.failed || 0) })
+            : t('settings.batchDone', {
             n: String(summary.deleted || 0),
             c: String(summary.cascaded || 0),
             f: String(summary.failed || 0),
@@ -571,6 +576,19 @@
                   }),
                   React.createElement('span', null, t('settings.cleanupCascade')),
                 ),
+                // 0.70.0：永久删除开关（与侧栏删除对话框同一语义：不勾=回收站，勾上=永久删除）
+                React.createElement(
+                  'label',
+                  { className: 'mopsSettingsAck' },
+                  React.createElement('input', {
+                    type: 'checkbox',
+                    checked: batchPermanent,
+                    onChange: event => setBatchPermanent(!!(event && event.target && event.target.checked)),
+                    disabled: !!busy,
+                    'data-mops-batch-permanent': '1',
+                  }),
+                  React.createElement('span', null, t('settings.cleanupPermanent')),
+                ),
                 React.createElement(
                   'div',
                   { style: { marginTop: 8 } },
@@ -605,7 +623,13 @@
                           checked: batchAck,
                           onChange: event => setBatchAck(!!(event && event.target && event.target.checked)),
                         }),
-                        React.createElement('span', null, t('settings.batchAck', { n: String(pickedList.length) })),
+                        React.createElement(
+                          'span',
+                          null,
+                          batchPermanent
+                            ? t('settings.batchAckPurge', { n: String(pickedList.length) })
+                            : t('settings.batchAck', { n: String(pickedList.length) }),
+                        ),
                       ),
                       React.createElement(
                         'button',
@@ -618,7 +642,9 @@
                         },
                         busy === 'batch-delete'
                           ? t('panel.busy')
-                          : t('settings.batchConfirm', { n: String(pickedList.length) }),
+                          : batchPermanent
+                            ? t('settings.batchConfirmPurge', { n: String(pickedList.length) })
+                            : t('settings.batchConfirm', { n: String(pickedList.length) }),
                       ),
                     )
                   : null,

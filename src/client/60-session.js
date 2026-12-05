@@ -364,8 +364,13 @@
      * @param {boolean} cascade 是否连带子代理后代（fork 永不带）
      * @returns {Promise<object>} readOpsJson 结果
      */
-    var postDeleteBatch = (items, cascade) =>
-      postWithLockRetry('/api/message-ops/session/delete-batch', { items, cascade: cascade !== false })
+    var postDeleteBatch = (items, cascade, mode) =>
+      postWithLockRetry('/api/message-ops/session/delete-batch', {
+        items,
+        cascade: cascade !== false,
+        // 0.70.0：'purge' = 永久删除（不进回收站）；缺省/其它 = 移入回收站。
+        ...(mode === 'purge' ? { mode: 'purge' } : {}),
+      })
 
     /**
      * 0.68.1（批量还原）：按 `cascadeOf` 成组恢复；逐条部分成功。

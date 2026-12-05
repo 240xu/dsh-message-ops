@@ -117,6 +117,7 @@ import {
   resolveSessionTitle,
   resolveDeleteConfirmation,
   purgeAllTrash,
+  purgeSessionDirect,
   restoreTrashBatch,
   sweepDeferredPurges,
 } from './session-trash.js'
@@ -4469,7 +4470,15 @@ export function apply(ctx, config) {
         'dsh-message-ops: ' + path,
       )
 
+    // 0.70.0：`mode` 决定「移入回收站」还是「永久删除」。
+    // 缺省 `trash` = 与 0.69.x 完全一致（7 天可恢复）；`purge` = 当场彻底删除、
+    // 不进回收站、live 会话也不需要重启宿主（见 session-trash.js 的 purgeSessionDirect）。
     sessionAction('/api/message-ops/session/delete', async (c, b, opts) => {
+      const mode = b.mode === undefined || b.mode === null ? 'trash' : b.mode
+      if (mode !== 'trash' && mode !== 'purge') {
+        throw new OpsError('invalid mode (expected "trash" or "purge")', 400)
+      }
+      if (mode === 'purge') return purgeSessionDirect(c, b.sessionId, b.confirmTitle, opts)
       const out = await deleteSessionToTrash(c, b.sessionId, b.confirmTitle, opts)
       // 顺带清理过期回收站条目（GET 已改为只读）。
       try {
@@ -4481,6 +4490,9 @@ export function apply(ctx, config) {
     })
     // 0.68.0：批量删除（设置页「会话清理」）。逐条串行、部分成功；默认级联子代理后代。
     sessionAction('/api/message-ops/session/delete-batch', (c, b, opts) => {
+      if (b.mode !== undefined && b.mode !== 'trash' && b.mode !== 'purge') {
+        throw new OpsError('invalid mode (expected "trash" or "purge")', 400)
+      }
       if (b.cascade !== undefined && typeof b.cascade !== 'boolean') {
         throw new OpsError('invalid cascade (boolean expected)', 400)
       }

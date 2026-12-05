@@ -109,7 +109,7 @@ test('侧栏菜单：只注入「删除会话」，不再有「消息操作」�
   h.dispose()
 })
 
-test('确认层：打开即「说明 + 一个勾选」，未勾选不产生任何删除请求', async () => {
+test('确认层：打开即「说明 + 一个勾选（永久删除开关）」，不点就不产生请求', async () => {
   const s = server()
   const h = mountWith(s.fetchImpl)
   openSessionMenu(h)
@@ -129,9 +129,12 @@ test('确认层：打开即「说明 + 一个勾选」，未勾选不产生任�
   assert.ok(ack, '必须有一个勾选框')
   assert.equal(ack.type, 'checkbox', '确认控件必须是勾选，而不是文本输入')
   assert.ok(partOf(h, 'mopsDeleteAck').length > 0, '勾选必须有可见说明（label）')
+  // 0.70.0：勾选不再是「必须确认」，而是**模式开关** —— 不勾 = 移入回收站（默认），
+  // 勾上 = 永久删除。所以默认状态下删除键必须可用（否则就等于强制进回收站）。
   const submit0 = btnOf(h, '删除会话')
-  assert.equal(submit0.hasAttribute('disabled'), true, '未勾选时删除键必须 disabled')
-  assert.equal(s.calls.filter(c => c.url.includes('/session/delete')).length, 0, '未勾选不得提交删除')
+  assert.ok(submit0, '默认状态就必须有「删除会话」按钮')
+  assert.equal(submit0.hasAttribute('disabled'), false, '未勾选 = 默认「移入回收站」，按钮必须可用')
+  assert.equal(s.calls.filter(c => c.url.includes('/session/delete')).length, 0, '未点击不得提交删除')
   // 取消 → 关闭且零请求
   btnOf(h, '取消').dispatch('click')
   await new Promise(r => setTimeout(r, 10))
@@ -140,7 +143,7 @@ test('确认层：打开即「说明 + 一个勾选」，未勾选不产生任�
   h.dispose()
 })
 
-test('勾选后「删除会话」才能提交，恰好一次 POST 且仍带服务端期望标题', async () => {
+test('不勾选→移入回收站（mode=trash）；勾选→永久删除（mode=purge），各恰好一次 POST', async () => {
   const s = server()
   const h = mountWith(s.fetchImpl)
   openSessionMenu(h)
@@ -151,18 +154,24 @@ test('勾选后「删除会话」才能提交，恰好一次 POST 且仍带服�
   assert.ok(ack, '必须出现勾选框')
   const submit = btnOf(h, '删除会话')
   assert.ok(submit, '必须有删除按钮')
-  assert.equal(submit.hasAttribute('disabled'), true, '未勾选时删除按钮必须 disabled')
-  assert.equal(s.calls.filter(c => c.url.includes('/session/delete')).length, 0, '未勾选零请求')
-  // 勾选 → 可提交
+  assert.equal(submit.hasAttribute('disabled'), false, '未勾选时也可删除（默认进回收站）')
+  assert.equal(s.calls.filter(c => c.url.includes('/session/delete')).length, 0, '未点击零请求')
+  // 勾选 → 按钮变「永久删除」，请求体带 mode:'purge'
   ack.checked = true
   ack.dispatch('change')
-  assert.equal(submit.hasAttribute('disabled'), false, '勾选后必须可提交')
-  submit.dispatch('click')
+  const purgeBtn = btnOf(h, '永久删除')
+  assert.ok(purgeBtn, '勾选后按钮文案必须变成「永久删除」')
+  assert.equal(purgeBtn.hasAttribute('disabled'), false, '勾选的永久删除必须可提交')
+  purgeBtn.dispatch('click')
   await new Promise(r => setTimeout(r, 30))
   const posts = s.calls.filter(c => c.url.includes('/session/delete'))
   assert.equal(posts.length, 1, '恰好一次删除请求')
   const body = JSON.parse(posts[0].init.body)
-  assert.deepEqual(body, { sessionId: SID, confirmTitle: TITLE }, '请求体必须带会话（菜单行键里的原样拼写）与确认标题')
+  assert.deepEqual(
+    body,
+    { sessionId: SID, confirmTitle: TITLE, mode: 'purge' },
+    '勾选后必须显式带 mode=purge（服务端据此不走回收站）',
+  )
   assert.equal(dialogOf(h), null, '成功后对话框关闭')
   // 跨标签页/跨面板同步：`emitChanged` 把 detail 只送到 BroadcastChannel
   // （window 事件不带 detail，旧断言在这里是假阳性）。
@@ -181,9 +190,7 @@ test('会话运行中（409）→ 显示「先停止会话」文案，且不误�
   await new Promise(r => setTimeout(r, 30))
   h.document.body.querySelectorAll('[data-dsh-message-ops-delete]')[0].dispatch('click')
   await new Promise(r => setTimeout(r, 30))
-  const ack = partOf(h, 'mopsDeleteInput')[0]
-  ack.checked = true
-  ack.dispatch('change')
+  // 0.70.0：不勾选就是默认的「移入回收站」路径，直接点提交即可（邮箱 409 → 文案）。
   btnOf(h, '删除会话').dispatch('click')
   await new Promise(r => setTimeout(r, 30))
   const err = partOf(h, 'mopsDeleteErr')[0]
@@ -227,8 +234,10 @@ test('焦点陷阱：Tab 在对话框内循环，不会跑到背景', async () =
   h.document.body.querySelectorAll('[data-dsh-message-ops-delete]')[0].dispatch('click')
   await new Promise(r => setTimeout(r, 30))
   const input = partOf(h, 'mopsDeleteInput')[0]
-  const cancel = btnOf(h, '取消')
-  h.document.activeElement = cancel
+  // 0.70.0：默认状态下提交键可用，所以「最后一个可聚焦元素」是提交键而不是取消键。
+  const last = btnOf(h, '删除会话')
+  assert.ok(last, '必须有提交键')
+  h.document.activeElement = last
   const ev = h.document._dispatch('keydown', { key: 'Tab', shiftKey: false })
   assert.equal(ev.prevented, true, '从最后一个可聚焦元素 Tab 必须被拦截')
   assert.equal(h.document.activeElement, input, '循环回第一个可聚焦元素')

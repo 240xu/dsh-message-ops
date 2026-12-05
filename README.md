@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.69.1
+dsh plugin --profile web add @240xu/dsh-message-ops@0.70.0
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -189,7 +189,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.69.1
+dsh plugin --profile web add @240xu/dsh-message-ops@0.70.0
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -261,7 +261,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.69.1
+dsh plugin --profile web add @240xu/dsh-message-ops@0.70.0
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -340,11 +340,11 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.69.1
 | GET | `/api/message-ops/prefs` | 只读：界面偏好（`trashLocation`: `settings`/`sidebar`/`floating`），默认 `settings` |
 | POST | `/api/message-ops/prefs` | `{trashLocation}` 保存回收站入口显示位置（原子写偏好文件；非法值 400） |
 | GET | `/api/message-ops/session/info` | `?sessionId=` 删除对话框所需的只读信息：`session.confirmTitle`（与 `/messages` 同源的标题链）与 `running`；不读整段消息 |
-| POST | `/api/message-ops/session/delete` | `{sessionId, confirmTitle}` 整会话移入回收站（7 天保留；运行中 409；`confirmTitle` 必须等于 `session/info` 给出的标题） |
+| POST | `/api/message-ops/session/delete` | `{sessionId, confirmTitle, mode?}` 整会话删除：`mode:'trash'`（缺省）移入回收站（7 天保留）；`mode:'purge'` **永久删除**（不进回收站、当场彻底、live 会话也不需要重启宿主 —— 先 flush 再摘除内存 store，然后删目录/投影/工作区记账并重扫两轮）。`confirmTitle` 必须等于 `session/info` 给出的标题；运行中 409；`mode` 非法 400；宿主不支持摘除时返回 `degraded:'detach-unavailable'` 并改为移入回收站 |
 | POST | `/api/message-ops/session/restore` | `{trashId}` 从回收站恢复目录与投影/工作区元数据 |
 | POST | `/api/message-ops/session/purge-all` | `{confirm: true, force?}` **一键清空回收站**：`confirm` 必须为 `true`（缺 → 400）；逐条部分成功，返回 `{total, purged[], deferred[], forced[], failed[]}`；`deferred` = 会话仍被宿主加载、重启后自动删；`force:true` 连这些也立即删；超过 500 条 → 413 |
 | POST | `/api/message-ops/session/restore-batch` | `{trashIds: [...]}` **批量还原**：按 `cascadeOf` 把「根在前、后代在后」排序后逐条恢复，逐条部分成功（缺失/损坏条目只进 `failed`），上限 500 → 413 |
-| POST | `/api/message-ops/session/delete-batch` | `{items: [{sessionId, expectedTitle}], cascade?}` **批量删除**：逐条串行、部分成功（单条失败不影响其它），返回 `{results[], summary}`；`cascade`（默认 true）连带 `origin='subagent'` 后代（深先），fork 会话不连带但会在 `kind:'note'` 里点名；上限 200 条 → 413 |
+| POST | `/api/message-ops/session/delete-batch` | `{items: [{sessionId, expectedTitle}], cascade?}` **批量删除**：逐条串行、部分成功（单条失败不影响其它），返回 `{results[], summary}`；`cascade`（默认 true）连带 `origin='subagent'` 后代（深先），fork 会话不连带但会在 `kind:'note'` 里点名；`mode:'purge'` 时逐条永久删除（级联子会话同模式）；上限 200 条 → 413 |
 | POST | `/api/message-ops/session/purge` | `{trashId}` 永久删除（唯一 destructive 操作） |
 
 ### 0.11.5 · restore 进度落盘 + `turnAligned` 可观测
@@ -2323,6 +2323,14 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `lockWaitTimeoutMs` | 10000 | 同会话写排队上限（0–300000；0=不限） |
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.70.0 变更摘要
+
+| 项 | 问题 | 改法 |
+| --- | --- | --- |
+| **删除只能进回收站，live 会话还要重启才能彻底删** | 侧栏「删除会话」的确认层是「我确认」式的必勾项，勾不勾都只能移入回收站；live 会话只做 archive 墓碑，文件要等宿主下次启动才清 —— 用户想「现在就删干净」没有出路 | 那个勾选改成**模式开关**：**不勾 = 移入回收站**（7 天可恢复，与旧行为一致），**勾上 = 永久删除**（不进回收站、当场彻底、live 也不需要重启）。设置页批量删除同样多一个「永久删除」勾选 |
+| **永久删除的实现** | 宿主没有删除会话的公开 API（官方语义 archived but never deleted） | 照 `dsh-plugin-session-delete` 的链路顺序自写：会话锁 → 标题校验 → 运行中 409 → **flush** → **摘除内存 store** → 删目录（两种 id 拼写）→ 清投影 → **重扫两轮**（dispose 会重建目录）→ 仍有残留则 500 列路径 → 最后清工作区记账 → 全没动到则 404 |
+| **唯一依赖私有成员的地方（如实记录）** | `sessions.store` / `detachEntered` 在 0.2.3 是 TS `private`（运行时可用）——这是「不重启就删干净」的唯一办法 | 全部 feature-detect + try/catch；`detachEntered` 不可用则退 `store.delete`+`attachments.delete`；两者都没有 → **降级为移入回收站**并返回 `degraded:'detach-unavailable'`，UI 明说「需重启清理」，**绝不假装删净** |
 
 ## 0.69.1 变更摘要
 

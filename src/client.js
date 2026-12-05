@@ -985,6 +985,10 @@ window.__ModuleLoader__.load({
       'settings.batchAck': '我知道这 {n} 个会话将被移入回收站',
       'settings.batchConfirm': '确认删除 {n} 个会话',
       'settings.batchDone': '已移入回收站 {n} 个（含子代理 {c} 个）；{f} 个失败；{k} 个 fork 未受影响',
+      'settings.cleanupPermanent': '永久删除（不进入回收站，不可恢复）',
+      'settings.batchAckPurge': '我知道这 {n} 个会话将被永久删除，无法恢复',
+      'settings.batchConfirmPurge': '永久删除 {n} 个会话',
+      'settings.batchPurgedDone': '已永久删除 {n} 个（含子代理 {c} 个）；{f} 个失败',
       'settings.batchSummary': '{f} 个失败；{k} 个 fork 会话未连带删除（它们仍是独立会话）',
       'settings.restoreGroup': '「{title}」及其 {n} 个子代理会话（同一次删除）',
       'settings.restoreGroupAction': '恢复整组',
@@ -1013,7 +1017,11 @@ window.__ModuleLoader__.load({
       'menu.deleteSession': '删除会话',
       'delete.confirmBody': '「{title}」将移入回收站，7 天内可恢复；回收站里可随时恢复或永久删除。',
       'delete.confirmCancel': '取消',
-      'delete.ack': '我知道该会话将被移入回收站，7 天后自动清理',
+      'delete.ack': '永久删除，不进入回收站（不可恢复）',
+      'delete.bodyPurge': '「{title}」将被**永久删除**：日志与元数据当场清除，无法恢复，也不会出现在回收站里。',
+      'delete.submitPurge': '永久删除',
+      'delete.purgeDegraded': '当前宿主不支持免重启彻底删除（无法把会话从内存摘除），已改为移入回收站；重启宿主后会自动清理文件。',
+      'panel.purgedDirect': '已永久删除（未进入回收站）',
       'delete.runningBlocked': '会话正在运行：先在宿主里停止它，再删除。',
       'delete.liveNote': '会话仍在宿主内存中：删除后文件将在宿主下次启动时清理。',
       'delete.submit': '删除会话',
@@ -1207,6 +1215,10 @@ window.__ModuleLoader__.load({
       'settings.batchAck': 'I understand these {n} sessions will move to the trash',
       'settings.batchConfirm': 'Delete {n} sessions',
       'settings.batchDone': 'Moved {n} to trash (incl. {c} subagents); {f} failed; {k} forks unaffected',
+      'settings.cleanupPermanent': 'Delete permanently (no trash, cannot be undone)',
+      'settings.batchAckPurge': 'I understand these {n} sessions will be permanently deleted',
+      'settings.batchConfirmPurge': 'Permanently delete {n} sessions',
+      'settings.batchPurgedDone': 'Permanently deleted {n} (incl. {c} subagents); {f} failed',
       'settings.batchSummary': '{f} failed; {k} fork sessions were not deleted (they are independent sessions)',
       'settings.restoreGroup': '"{title}" and its {n} subagent sessions (one deletion)',
       'settings.restoreGroupAction': 'Restore group',
@@ -1234,7 +1246,11 @@ window.__ModuleLoader__.load({
       'menu.deleteSession': 'Delete session',
       'delete.confirmBody': '"{title}" will be moved to the trash and can be recovered for 7 days. You can restore or permanently delete it from the trash.',
       'delete.confirmCancel': 'Cancel',
-      'delete.ack': 'I understand this session moves to the trash and is auto-cleaned after 7 days',
+      'delete.ack': 'Delete permanently — skip the trash (cannot be undone)',
+      'delete.bodyPurge': '"{title}" will be **permanently deleted**: its log and metadata are removed immediately. This cannot be undone and it will not appear in the trash.',
+      'delete.submitPurge': 'Delete permanently',
+      'delete.purgeDegraded': 'This host cannot detach a loaded session, so the session was moved to the trash instead; its files are cleaned up after the host restarts.',
+      'panel.purgedDirect': 'Permanently deleted (not moved to trash)',
       'delete.runningBlocked': 'The session is running: stop it in the host, then delete.',
       'delete.liveNote': 'The host still holds this session in memory: its files are cleaned up after the host next starts.',
       'delete.submit': 'Delete session',
@@ -4922,8 +4938,13 @@ window.__ModuleLoader__.load({
      * @param {boolean} cascade 是否连带子代理后代（fork 永不带）
      * @returns {Promise<object>} readOpsJson 结果
      */
-    var postDeleteBatch = (items, cascade) =>
-      postWithLockRetry('/api/message-ops/session/delete-batch', { items, cascade: cascade !== false })
+    var postDeleteBatch = (items, cascade, mode) =>
+      postWithLockRetry('/api/message-ops/session/delete-batch', {
+        items,
+        cascade: cascade !== false,
+        // 0.70.0：'purge' = 永久删除（不进回收站）；缺省/其它 = 移入回收站。
+        ...(mode === 'purge' ? { mode: 'purge' } : {}),
+      })
 
     /**
      * 0.68.1（批量还原）：按 `cascadeOf` 成组恢复；逐条部分成功。
@@ -7615,21 +7636,29 @@ window.__ModuleLoader__.load({
           cancelBtn.textContent = __t('delete.confirmCancel')
           return
         }
-        // confirm / busy：文案说明后果 + 一个勾选；勾选才允许提交。
-        body.textContent = __t('delete.confirmBody', { title: expected })
+        // 0.70.0（用户要求）：那个勾选不再是「我确认」式的必勾项，而是**模式开关** ——
+        // 不勾 = 移入回收站（7 天可恢复），勾上 = 永久删除（当场彻底、不进回收站）。
+        // 因此提交键不再要求勾选；未勾选就是旧的默认行为。
+        var permanent = input.checked === true
+        body.textContent = permanent ? __t('delete.bodyPurge', { title: expected }) : __t('delete.confirmBody', { title: expected })
         expectedEl.style.display = 'none'
         hint.style.display = 'none'
         ackWrap.style.display = ''
         var running = !!(info && info.running === true)
         var live = !!(info && info.live === true)
-        // 运行中 / live 的补充说明（live = 文件要等宿主重启后才清理）
-        hint.style.display = running || live ? '' : 'none'
-        hint.textContent = running ? __t('delete.runningBlocked') : live ? __t('delete.liveNote') : ''
+        // 补充说明：运行中 → 先停止；live 且**未勾永久删除** → 文件要等宿主重启才清；
+        // live 且勾了永久删除 → 不需要重启（摘除内存后当场删净），不再提示重启。
+        var note = running
+          ? __t('delete.runningBlocked')
+          : live && !permanent
+            ? __t('delete.liveNote')
+            : ''
+        hint.style.display = note ? '' : 'none'
+        hint.textContent = note
         okBtn.style.display = ''
-        okBtn.textContent = step === 'busy' ? __t('panel.busy') : __t('delete.submit')
+        okBtn.textContent = step === 'busy' ? __t('panel.busy') : permanent ? __t('delete.submitPurge') : __t('delete.submit')
         cancelBtn.textContent = __t('delete.confirmCancel')
-        var acked = input.checked === true
-        if (acked && !running && step !== 'busy') okBtn.removeAttribute('disabled')
+        if (!running && step !== 'busy') okBtn.removeAttribute('disabled')
         else okBtn.setAttribute('disabled', 'disabled')
         if (step === 'busy' || running) {
           input.setAttribute('disabled', 'disabled')
@@ -7643,8 +7672,8 @@ window.__ModuleLoader__.load({
       async function submit() {
         if (step === 'busy') return
         if (!expected) return
-        if (input.checked !== true) return
         if (info && info.running === true) return
+        var permanent = input.checked === true
         step = 'busy'
         render()
         try {
@@ -7653,6 +7682,8 @@ window.__ModuleLoader__.load({
             sessionId: sid,
             // 勾选只是 UI 环节；服务端仍要求期望标题（陈旧目标保护）。
             confirmTitle: expected,
+            // 0.70.0：勾选 = 永久删除（不进回收站）；未勾选 = 移入回收站。
+            mode: permanent ? 'purge' : 'trash',
           })
           if (!r.ok) {
             // 409 有两种：运行中 / 同 id 多目录（ambiguous）。先判后者，否则会被
@@ -7671,8 +7702,20 @@ window.__ModuleLoader__.load({
             setError(errText409Final)
             return
           }
-          var deferred = r.data && r.data.deferred === true
-          var msg = deferred ? __t('panel.deletedDeferred') : __t('panel.deleted')
+          var data = r.data || {}
+          // 降级：宿主无法摘除 live 会话 → 服务端改走回收站，必须如实告知（不假装删净）。
+          if (data.degraded === 'detach-unavailable') {
+            notifyDone(__t('delete.purgeDegraded'), 'warn')
+            emitChanged({ sessionId: sid, kind: 'session-delete' })
+            closeSessionDeleteDialog()
+            return
+          }
+          var msg =
+            data.mode === 'purge'
+              ? __t('panel.purgedDirect')
+              : data.deferred === true
+                ? __t('panel.deletedDeferred')
+                : __t('panel.deleted')
           notifyDone(msg)
           emitChanged({ sessionId: sid, kind: 'session-delete' })
           closeSessionDeleteDialog()
@@ -8289,6 +8332,9 @@ window.__ModuleLoader__.load({
       const [rowsState, setRowsState] = useState('idle')
       const [picked, setPicked] = useState({}) // sessionId -> expectedTitle
       const [batchCascade, setBatchCascade] = useState(true)
+      // 0.70.0：批量删除的模式开关（与侧栏删除对话框同一语义）。
+      // 不勾 = 批量移入回收站；勾上 = 逐条永久删除（不进回收站）。
+      const [batchPermanent, setBatchPermanent] = useState(false)
       const [batchArm, setBatchArm] = useState(false)
       const [batchAck, setBatchAck] = useState(false)
       const [batchResult, setBatchResult] = useState(null)
@@ -8356,7 +8402,7 @@ window.__ModuleLoader__.load({
         setBatchResult(null)
         try {
           const items = pickedList.map(id => ({ sessionId: id, expectedTitle: picked[id] }))
-          const r = await postDeleteBatch(items, batchCascade)
+          const r = await postDeleteBatch(items, batchCascade, batchPermanent ? 'purge' : 'trash')
           if (!r.ok) throw opsError(r.status, r.data)
           const data = r.data || {}
           const summary = data.summary || {}
@@ -8364,7 +8410,9 @@ window.__ModuleLoader__.load({
           setPicked({})
           setBatchArm(false)
           setBatchAck(false)
-          const text = t('settings.batchDone', {
+          const text = batchPermanent
+            ? t('settings.batchPurgedDone', { n: String(summary.deleted || 0), c: String(summary.cascaded || 0), f: String(summary.failed || 0) })
+            : t('settings.batchDone', {
             n: String(summary.deleted || 0),
             c: String(summary.cascaded || 0),
             f: String(summary.failed || 0),
@@ -8655,6 +8703,19 @@ window.__ModuleLoader__.load({
                   }),
                   React.createElement('span', null, t('settings.cleanupCascade')),
                 ),
+                // 0.70.0：永久删除开关（与侧栏删除对话框同一语义：不勾=回收站，勾上=永久删除）
+                React.createElement(
+                  'label',
+                  { className: 'mopsSettingsAck' },
+                  React.createElement('input', {
+                    type: 'checkbox',
+                    checked: batchPermanent,
+                    onChange: event => setBatchPermanent(!!(event && event.target && event.target.checked)),
+                    disabled: !!busy,
+                    'data-mops-batch-permanent': '1',
+                  }),
+                  React.createElement('span', null, t('settings.cleanupPermanent')),
+                ),
                 React.createElement(
                   'div',
                   { style: { marginTop: 8 } },
@@ -8689,7 +8750,13 @@ window.__ModuleLoader__.load({
                           checked: batchAck,
                           onChange: event => setBatchAck(!!(event && event.target && event.target.checked)),
                         }),
-                        React.createElement('span', null, t('settings.batchAck', { n: String(pickedList.length) })),
+                        React.createElement(
+                          'span',
+                          null,
+                          batchPermanent
+                            ? t('settings.batchAckPurge', { n: String(pickedList.length) })
+                            : t('settings.batchAck', { n: String(pickedList.length) }),
+                        ),
                       ),
                       React.createElement(
                         'button',
@@ -8702,7 +8769,9 @@ window.__ModuleLoader__.load({
                         },
                         busy === 'batch-delete'
                           ? t('panel.busy')
-                          : t('settings.batchConfirm', { n: String(pickedList.length) }),
+                          : batchPermanent
+                            ? t('settings.batchConfirmPurge', { n: String(pickedList.length) })
+                            : t('settings.batchConfirm', { n: String(pickedList.length) }),
                       ),
                     )
                   : null,

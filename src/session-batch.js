@@ -16,7 +16,7 @@
 import { OpsError } from './ops-core.js'
 import { isSessionId } from './session-file.js'
 import { buildLineageIndex, subagentDescendantsOf } from './session-cascade.js'
-import { deleteSessionToTrash } from './session-trash.js'
+import { deleteSessionToTrash, purgeSessionDirect } from './session-trash.js'
 
 /** 单次批量删除的条目上限。 */
 export const MAX_BATCH_ITEMS = 200
@@ -59,6 +59,7 @@ export function normalizeBatchItems(raw) {
 export async function deleteSessionsBatch(ctx, body, opts = {}) {
   const items = normalizeBatchItems(body && body.items)
   const cascade = !(body && body.cascade === false)
+  const mode = body && body.mode === 'purge' ? 'purge' : 'trash'
   // 一次请求只建一次谱系索引：枚举要扫整个 sessions 根（读 headers，不解压正文），
   // 逐条重建会把 200 条的开销乘 200。
   const index = cascade ? buildLineageIndex() : null
@@ -75,15 +76,24 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
     if (checked.has(sessionId)) return
     checked.add(sessionId)
     try {
-      const out = await deleteSessionToTrash(ctx, sessionId, expectedTitle, {
-        ...opts,
-        ...(extra && extra.cascadeOf ? { cascadeOf: extra.cascadeOf, skipTitleCheck: true } : {}),
-      })
+      // 0.70.0：`mode:'purge'` 时永久删除（不进回收站）；级联子会话也用同一模式，
+      // 否则「父被永久删、子进了回收站」这种半语义最让人困惑。
+      const purge = mode === 'purge'
+      const out = purge
+        ? await purgeSessionDirect(ctx, sessionId, extra && extra.cascadeOf ? '' : expectedTitle, {
+            ...opts,
+            ...(extra && extra.cascadeOf ? { skipTitleCheck: true } : {}),
+          })
+        : await deleteSessionToTrash(ctx, sessionId, expectedTitle, {
+            ...opts,
+            ...(extra && extra.cascadeOf ? { cascadeOf: extra.cascadeOf, skipTitleCheck: true } : {}),
+          })
       deleted.add(sessionId)
       record(sessionId, {
         ok: true,
-        trashId: out.trashId,
-        deferred: out.deferred === true,
+        mode: purge ? 'purge' : 'trash',
+        ...(purge ? { detached: out.detached === true } : { trashId: out.trashId, deferred: out.deferred === true }),
+        ...(purge && out.degraded ? { degraded: out.degraded } : {}),
         ...(extra && extra.cascadeOf ? { cascadeOf: extra.cascadeOf } : {}),
         ...(extra && extra.role ? { role: extra.role } : {}),
       })

@@ -1616,3 +1616,293 @@ export async function restoreTrashBatch(ctx, body, opts = {}) {
   }
   return { ok: true, restored, failed }
 }
+
+/**
+ * 把 live 会话从宿主**内存 store** 里摘掉（0.70.0，永久删除的前置步骤）。
+ *
+ * 为什么必须摘：宿主对一个已 enter 的会话持有内存条目（`SessionStore.store`），
+ * 它后续的 append/dispose-retire 会按**路径**重新 `mkdir` + 建日志 —— 只删磁盘
+ * 目录不摘内存，就会出现「删掉又长回来一个空会话」或「删掉后宿主写坏一个无 header
+ * 的半截日志」。摘掉之后宿主不再持有它，删文件才是终态，**不需要重启**。
+ *
+ * ⚠️ 已知受控例外：0.2.3 里 `SessionStore.store` 与 `detachEntered` 都是 TypeScript
+ * `private`（TS 擦除后运行时可调用）。这是本仓库唯一依赖私有成员的地方，因为宿主
+ * **没有**公开的「移除会话」原语（官方语义是 archived but never deleted）。因此：
+ *   · 全部 feature-detect + try/catch；
+ *   · 拿不到就返回 `{detached:false}`，由调用方**降级**为「移入回收站 + 重启清理」，
+ *     绝不假装删成功；
+ *   · README「已知限制」与 docs/verification 都记录了这一条。
+ *
+ * @param {object} ctx 插件上下文
+ * @param {string} sessionId 会话 id（两种拼写都会试）
+ * @returns {{detached: boolean, via: 'detachEntered'|'store.delete'|null}}
+ *   `via` 说明用的是哪条原语（排障与报告用）
+ */
+export function detachLiveSession(ctx, sessionId) {
+  const sessions = serviceOf(ctx, 'sessions')
+  if (!sessions) return { detached: false, via: null }
+  const store = sessions.store
+  if (!store || typeof store.get !== 'function') return { detached: false, via: null }
+  for (const variant of sessionIdVariants(sessionId)) {
+    let entry
+    try {
+      entry = store.get(variant)
+    } catch {
+      continue
+    }
+    if (entry === undefined || entry === null) continue
+    // 优先官方内部使用的同一方法（它会清理 attachments 并广播 session/disposed）。
+    if (typeof sessions.detachEntered === 'function') {
+      try {
+        sessions.detachEntered(entry)
+        return { detached: true, via: 'detachEntered' }
+      } catch {
+        /* 退到直接删 store 条目 */
+      }
+    }
+    if (typeof store.delete === 'function') {
+      try {
+        store.delete(variant)
+        try {
+          if (sessions.attachments && typeof sessions.attachments.delete === 'function' && entry.session) {
+            sessions.attachments.delete(entry.session)
+          }
+        } catch {
+          /* attachments 是 WeakMap 包装，删失败不影响 store 已摘除 */
+        }
+        return { detached: true, via: 'store.delete' }
+      } catch {
+        /* 保持未摘除，调用方降级 */
+      }
+    }
+  }
+  return { detached: false, via: null }
+}
+
+/** 永久删除时清元数据的 `what` 文案（与回收站路径区分，便于排障）。 */
+const PURGE_META_WHAT = 'the session record'
+
+/**
+ * **永久删除**一个会话（0.70.0）：不进回收站、当场彻底删掉、live 也无需重启。
+ *
+ * 链路照 `dsh-plugin-session-delete` 的 `deleteSessionCore`（我们只借鉴顺序，代码自写）：
+ *   ① 会话锁 → ② 标题校验 → ③ 运行中则拒绝 → ④ flush live → ⑤ 摘除 live
+ *   → ⑥ 删目录（两种拼写）→ ⑦ 清投影行 → ⑧ 重扫两轮（dispose 可能重建）
+ *   → ⑨ 仍有残留 → 500 列路径 → ⑩ 最后清工作区记账 → ⑪ 全都没动到 → 404
+ *
+ * 与 `deleteSessionToTrash` 的区别：**没有回收站条目、没有 archive 墓碑、不可恢复**。
+ * 复用同一把会话锁、同一套错误映射、同一份元数据清理实现。
+ *
+ * @param {object} ctx 插件上下文
+ * @param {string} sessionId 会话 id
+ * @param {string} confirmTitle 客户端回传的期望标题（陈旧目标保护，与回收站删除同源）
+ * @param {{signal?: AbortSignal}} [opts] 断连信号
+ * @returns {Promise<{ok:true, mode:'purge', sessionId:string, title:string|null,
+ *   detached:boolean, detachVia:string|null, dirsRemoved:number,
+ *   projRemoved:boolean, workspaceRemoved:boolean,
+ *   degraded?:'detach-unavailable', warnings?:string[]}>}
+ */
+export async function purgeSessionDirect(ctx, sessionId, confirmTitle, opts) {
+  if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
+  return withSessionLock(sessionId, () => purgeSessionDirectUnderLock(ctx, sessionId, confirmTitle), opts)
+}
+
+async function purgeSessionDirectUnderLock(ctx, sessionId, confirmTitle) {
+  const dirs = findAllSessionDirs(sessionId)
+  const running = agentRunning(ctx, sessionId)
+  // 目录不存在时不要立刻 404：live 会话可能还没落盘（宿主只在 flush 时建文件）。
+  if (dirs.length === 0 && !running && liveSessionId(ctx, sessionId) === null) {
+    throw new OpsError('session not found', 404)
+  }
+  if (dirs.length > 1) throw ambiguousSessionError(dirs.length)
+  if (running) throw new OpsError('session is running; stop it first', 409)
+
+  const { meta, title, confirmTitle: expected } = await resolveDeleteConfirmation(ctx, sessionId)
+  if (String(confirmTitle == null ? '' : confirmTitle).trim() !== expected) {
+    throw new OpsError(`title mismatch: type "${expected}" to delete`, 400)
+  }
+
+  const warnings = []
+  const live = liveSessionId(ctx, sessionId)
+  // ④ flush：把待写事件先落盘，后续 dispose 的尾部 flush 变成 no-op（否则它会在
+  // 已删目录上重建日志 —— 参考实现 M12 注释里的「会话复活」就是这么来的）。
+  if (live !== null) {
+    const sessions = serviceOf(ctx, 'sessions')
+    try {
+      const session = sessions && typeof sessions.get === 'function' ? sessions.get(live) : null
+      if (session && typeof sessions.flush === 'function') await sessions.flush(session)
+    } catch (error) {
+      noteMetaFailure(warnings, 'live flush before purge', error)
+    }
+  }
+  // ⑤ 摘除 live 内存条目（拿不到就降级，不删文件）。
+  let detached = false
+  let detachVia = null
+  if (live !== null) {
+    const out = detachLiveSession(ctx, sessionId)
+    detached = out.detached
+    detachVia = out.via
+    if (!detached) {
+      return {
+        ok: true,
+        mode: 'purge',
+        sessionId,
+        title: title || null,
+        detached: false,
+        detachVia: null,
+        dirsRemoved: 0,
+        projRemoved: false,
+        workspaceRemoved: false,
+        degraded: 'detach-unavailable',
+        warnings: [
+          'this host does not expose a way to detach a loaded session, so its files were left in place: ' +
+            'move the session to the trash instead and the host will finish the cleanup on its next start',
+        ],
+      }
+    }
+  }
+
+  // ⑥ 删磁盘目录（两种拼写都删；findAllSessionDirs 已覆盖 variants）。
+  let dirsRemoved = 0
+  const removeDirs = () => {
+    let removed = 0
+    for (const dir of findAllSessionDirs(sessionId)) {
+      try {
+        fs.rmSync(dir.dir, { recursive: true, force: true })
+        removed += 1
+      } catch (error) {
+        noteMetaFailure(warnings, 'session directory removal', error)
+      }
+    }
+    return removed
+  }
+  dirsRemoved += removeDirs()
+
+  // ⑦ 清投影行（工作区记账留到最后，见 ⑩）。
+  const projRemoved = await stripProjectionOnly(ctx, sessionId, meta, warnings)
+
+  // ⑧ 重扫两轮：dispose/retire 是异步的，可能刚把目录重建出来。
+  for (let pass = 0; pass < 2; pass += 1) {
+    await new Promise(resolve => setImmediate(resolve))
+    const again = removeDirs()
+    if (again === 0 && findAllSessionDirs(sessionId).length === 0) break
+    dirsRemoved += again
+  }
+
+  // ⑨ 仍有残留就明确失败（半删除比失败更糟），且不做后续记账清理。
+  const remaining = findAllSessionDirs(sessionId)
+  if (remaining.length > 0) {
+    throw new OpsError(
+      `session files could not be fully removed: ${remaining.map(d => d.dir).join(', ')}` +
+        `（文件仍存在于磁盘；会话锁持有期间请重试，或重启宿主后再删）`,
+      500,
+    )
+  }
+
+  // ⑩ 最后清工作区记账（顺序反了会让会话掉进「未分组」）。
+  const workspaceRemoved = await stripWorkspaceOnly(ctx, sessionId, meta, warnings)
+
+  // 没有任何东西被删掉 → 404，不假装成功。
+  // ⚠️ `detached` 也算「删掉了东西」：一个从未落盘的 live 会话（刚新建、还没发过消息）
+  // 磁盘上没有目录、也没有投影行，但它确实存在于宿主内存里 —— 摘掉它就是把它删了。
+  if (dirsRemoved === 0 && !projRemoved && !workspaceRemoved && !detached) {
+    throw new OpsError('session not found', 404)
+  }
+
+  return {
+    ok: true,
+    mode: 'purge',
+    sessionId,
+    title: title || null,
+    detached,
+    detachVia,
+    dirsRemoved,
+    projRemoved,
+    workspaceRemoved,
+    ...(warnings.length > 0 ? { warnings } : {}),
+  }
+}
+
+/** 只清投影行（永久删除的第 ⑦ 步）。 */
+async function stripProjectionOnly(ctx, sessionId, meta, warnings) {
+  const table = projectionTable(ctx)
+  if (!table || typeof table.delete !== 'function') return false
+  let removed = false
+  const keys = new Set((meta.projRows || []).map(x => x.key))
+  for (const variant of sessionIdVariants(sessionId)) keys.add(variant)
+  for (const key of keys) {
+    try {
+      if (typeof table.get === 'function' && table.get(key) === undefined) continue
+      await table.delete(key)
+      removed = true
+    } catch (error) {
+      noteMetaFailure(warnings, 'projection row', error)
+    }
+  }
+  return removed
+}
+
+/** 只清工作区记账（永久删除的第 ⑩ 步）：成员关系 + 归档/置顶集合。 */
+async function stripWorkspaceOnly(ctx, sessionId, meta, warnings) {
+  const variants = sessionIdVariants(sessionId)
+  let removed = false
+  const ws = workspaceDomain(ctx)
+  if (ws && typeof ws.table === 'function') {
+    let workspaces = null
+    try {
+      workspaces = ws.table('workspaces')
+    } catch (error) {
+      noteMetaFailure(warnings, 'workspace membership', error)
+    }
+    if (workspaces && typeof workspaces.entries === 'function') {
+      for (const [wid, rec] of workspaces.entries()) {
+        if (!rec || !Array.isArray(rec.sessionIds)) continue
+        if (!rec.sessionIds.some(x => variants.includes(x))) continue
+        try {
+          await workspaces.put(wid, { ...rec, sessionIds: rec.sessionIds.filter(x => !variants.includes(x)) })
+          removed = true
+        } catch (error) {
+          noteMetaFailure(warnings, 'workspace membership', error)
+        }
+      }
+    }
+  }
+  // 归档 / 置顶集合走官方原语（逐条、内部串行），失败降级为整份 setState。
+  const registry = workspaceRegistryOf(ctx)
+  if (registry) {
+    for (const [method, label] of [['unarchiveSession', 'workspace archive set'], ['unpinSession', 'workspace pin set']]) {
+      if (typeof registry[method] !== 'function') continue
+      for (const variant of variants) {
+        try {
+          await registry[method](variant)
+          removed = true
+        } catch {
+          /* 不在集合里就是幂等 no-op；其它错误留给下面的兜底 */
+        }
+      }
+    }
+    const stillListed = []
+    try {
+      const state = typeof registry.requireState === 'function' ? registry.requireState() : null
+      if (state) {
+        for (const key of ['archivedSessionIds', 'pinnedSessionIds']) {
+          if (Array.isArray(state[key]) && state[key].some(x => variants.includes(x))) stillListed.push(key)
+        }
+      }
+    } catch {
+      /* registry 未启动 */
+    }
+    if (stillListed.length > 0 && typeof registry.setState === 'function') {
+      try {
+        const state = registry.requireState()
+        const next = { ...state }
+        for (const key of stillListed) next[key] = state[key].filter(x => !variants.includes(x))
+        await registry.setState(next)
+        removed = true
+      } catch (error) {
+        noteMetaFailure(warnings, `${stillListed.join('/')} set`, error)
+      }
+    }
+  }
+  return removed
+}
