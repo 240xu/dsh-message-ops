@@ -72,7 +72,8 @@ test('行可访问名 = 可见文本（不覆盖 aria-label），语义走 descr
       assert.equal(row.props['aria-label'], undefined, '行不得用 aria-label 覆盖可访问名：' + row.props.id)
       // 2) 可见文本 ≤ 名称（名称就是内容），且行文本里有行号/字形/摘要/时间
       const visible = h.textOf(row)
-      assert.match(visible, /^#\d+\s?[UATS]/, '可见文本以行号 + 角色字形开头：' + visible)
+      // 0.71.0：角色不再是单字母 U/A/T（用户反馈难认），改成中文字典词（用户/助手/工具/系统）。
+      assert.match(visible, /^#\d+\s?(用户|助手|工具|系统|U|A|T|S)/, '可见文本以行号 + 角色词开头：' + visible)
       assert.match(visible, /\s?\d{1,2}:\d{2} (AM|PM)$/, '可见文本以时间结尾：' + visible)
       // 3) 语义（本地化角色词等）在 describedby 指向的隐藏节点里
       const descId = String(row.props['aria-describedby'] || '')
@@ -80,14 +81,15 @@ test('行可访问名 = 可见文本（不覆盖 aria-label），语义走 descr
       const desc = h.findAll(n => n.props && n.props.id === descId)[0]
       assert.ok(desc, '描述节点必须存在')
       assert.equal(desc.props.style.display, 'none', '描述节点必须 display:none（不进入可见文本）')
-      assert.match(String(desc.props.children), /助手|用户|工具|系统/, '描述必须带本地化角色词')
+      // 0.71.0：角色词已在可见文本里，描述只放可见文本放不下的信息（副本原件 seq）。
+      assert.equal(desc.props.children === '' || typeof desc.props.children === 'string', true)
     }
     const replay = rows.find(r => String(r.props.id) === 'mops-opt-4')
     assert.ok(replay, '必须有副本行')
     const desc = h.findAll(n => n.props && n.props.id === replay.props['aria-describedby'])[0]
     assert.match(String(desc.props.children), /原件在 seq #2/, '副本行的描述必须说明原件 seq')
     // 可见徽标文本仍留在可见文本里（读屏念得到、看一眼也对得上）
-    assert.match(h.textOf(replay), /#4\s?U\s?(副本|replay)第二条问题/, '副本徽标文本必须在可见文本里')
+    assert.match(h.textOf(replay), /#4\s?(用户|U)\s?(副本|replay)第二条问题/, '副本徽标文本必须在可见文本里')
   } finally {
     timers.restore()
     h.dispose?.()

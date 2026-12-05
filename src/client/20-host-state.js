@@ -269,10 +269,72 @@
           // .6 → 4.95:1（浅色，label-primary #0f1115 on #fff）/ 6.29:1（深色，bluish-50 on bluish-875），
           // 仍然明显灰于正常行（18.90:1）。
           '.mopsRow.shadowed{opacity:.6}',
-          '.mopsSeq{font-variant-numeric:tabular-nums;font-size:10px;color:var(--dsw-alias-label-secondary,#61666b)}',
-          '.mopsRole{width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--dsw-alias-border-l2,#d8d8d8);font-size:9px;font-weight:500;color:var(--dsw-alias-label-secondary,#6b6b70)}',
-          '.mopsSnippet{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}',
-          '.mopsClock{font-size:10px;color:var(--dsw-alias-label-secondary,#61666b);text-align:right;font-variant-numeric:tabular-nums}',
+          // ══ 0.71.0 · 面板视觉重做（用户反馈「难看、体验差」）════════════════
+          // 只做**覆盖**：a11y 用例钉住的属性（.mopsTab 的 padding/font-size、
+          // .mopsAction/.mopsChip/.mopsDanger/.mopsPanelClose 的 height、
+          // .mopsRow.shadowed 的 opacity、.mopsPanel/.mopsList/.mopsDetail 的骨架）
+          // 一律保留原值，这里只加颜色/圆角/间距/层次。
+          '.mopsPanelScrim{align-items:stretch;justify-content:flex-end;padding:0;background:color-mix(in srgb,var(--dsw-alias-bg-mask-1,rgba(15,17,21,.28)) 78%,transparent);backdrop-filter:blur(1.5px)}',
+          '.mopsPanel{height:100%;max-height:100%;border:0;border-left:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.22));border-radius:16px 0 0 16px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff));box-shadow:-32px 0 72px rgba(15,17,21,.26);animation:mopsSlideIn .18s cubic-bezier(.22,.8,.28,1)}',
+          '@keyframes mopsSlideIn{from{transform:translateX(24px);opacity:.4}to{transform:none;opacity:1}}',
+          '@media(prefers-reduced-motion:reduce){.mopsPanel{animation:none}}',
+          // 头部：标题为主、id 收成可点复制的 chip，去掉「一行大写 kicker + 两行 id」的噪音
+          '.mopsPanelHead{align-items:center;gap:10px;padding:14px 14px 12px 18px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff));border-radius:16px 0 0 0}',
+          '.mopsPanelKicker{display:none}',
+          '.mopsPanelHead>div:first-child{flex:1;min-width:0}',
+          '.mopsPanelTitle{font-size:14px;font-weight:600;line-height:20px;letter-spacing:0;margin:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+          '.mopsPanelSubWrap{display:flex;align-items:center;gap:6px;margin-top:4px;min-width:0}',
+          '.mopsPanelIdChip{display:inline-flex;align-items:center;gap:5px;max-width:100%;height:20px;padding:0 7px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.26));background:var(--dsw-alias-bg-base,transparent);color:var(--dsw-alias-label-tertiary,#8b8b90);font-size:10.5px;line-height:18px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+          '.mopsPanelIdChip:hover{color:var(--dsw-alias-label-secondary,#61666b);background:var(--dsw-alias-interactive-bg-hover,rgba(15,17,21,.06))}',
+          '.mopsPanelSubHint{font-size:11px;color:var(--dsw-alias-label-tertiary,#8b8b90);white-space:nowrap}',
+          '.mopsPanelClose{width:30px;height:30px;border:0;border-radius:8px;background:transparent;cursor:pointer;font-size:18px;line-height:1;flex:none;color:var(--dsw-alias-label-secondary,#61666b);transition:background .12s}',
+          '.mopsPanelClose:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(15,17,21,.07))}',
+          '.mopsPanelClose:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:1px}',
+          // 标签：分段控件（track + 白色活动块），计数做成独立数字徽标
+          '.mopsTabs{gap:4px;padding:10px 14px 0;border-bottom:0;background:transparent}',
+          '.mopsTabsInner{display:flex;gap:4px;padding:3px;border-radius:10px;background:var(--dsw-alias-bg-base,rgba(128,128,128,.1));width:100%}',
+          '.mopsTab{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:6px;border:0;border-radius:8px;background:transparent;cursor:pointer;color:var(--dsw-alias-label-secondary,#61666b);transition:background .12s,color .12s}',
+          '.mopsTab:hover{color:var(--dsw-alias-label-primary,#0f1115)}',
+          '.mopsTab.on{background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);font-weight:600;box-shadow:0 1px 2px rgba(15,17,21,.12)}',
+          '.mopsTabCount{min-width:18px;height:16px;padding:0 5px;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.18));color:var(--dsw-alias-label-secondary,#61666b);font-size:10px;line-height:16px;font-variant-numeric:tabular-nums}',
+          '.mopsTab.on .mopsTabCount{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 16%,transparent);color:var(--dsw-alias-brand-primary,#4d6bfe)}',
+          // 工具栏：搜索框圆角 + 放大镜底色，筛选做成胶囊、开关右对齐
+          '.mopsSearchRow{padding:12px 14px 6px}',
+          '.mopsSearch{height:34px;border-radius:9px;background:var(--dsw-alias-bg-base,rgba(128,128,128,.06));padding:0 10px 0 30px;font-size:12.5px;background-image:url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'14\' height=\'14\' viewBox=\'0 0 16 16\' fill=\'none\'%3E%3Ccircle cx=\'7\' cy=\'7\' r=\'4.5\' stroke=\'%238b8b90\' stroke-width=\'1.3\'/%3E%3Cpath d=\'M10.5 10.5L14 14\' stroke=\'%238b8b90\' stroke-width=\'1.3\' stroke-linecap=\'round\'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:10px center;transition:border-color .12s,background-color .12s}',
+          '.mopsSearch:focus{background-color:var(--dsw-alias-bg-layer-1,#fff)}',
+          '.mopsChips{gap:6px;padding:2px 14px 10px;align-items:center;flex-wrap:wrap}',
+          '.mopsChip{height:26px;padding:0 11px;border-radius:999px;border:1px solid transparent;background:var(--dsw-alias-bg-base,rgba(128,128,128,.1));color:var(--dsw-alias-label-secondary,#61666b);font-size:12px;cursor:pointer;transition:background .12s,color .12s}',
+          '.mopsChip:hover{color:var(--dsw-alias-label-primary,#0f1115)}',
+          '.mopsChip.on{background:var(--dsw-alias-label-primary,#0f1115);color:var(--dsw-alias-bg-layer-1,#fff);font-weight:500}',
+          '.mopsToggle{margin-left:auto;gap:6px;font-size:11.5px;color:var(--dsw-alias-label-secondary,#61666b);white-space:nowrap}',
+          '.mopsToggle input{width:14px;height:14px;accent-color:var(--dsw-alias-brand-primary,#4d6bfe)}',
+          // 行：行高 46 不变（虚拟列表 + 用例钉住），只改栅格与层次
+          '.mopsRow{grid-template-columns:46px 74px minmax(0,1fr) 48px;gap:9px;padding:0 12px 0 16px;border-bottom:0;border-radius:10px;margin:0 6px;transition:background .1s}',
+          '.mopsRow::after{content:\'\';position:absolute;left:16px;right:12px;bottom:0;height:1px;background:var(--dsw-alias-border-l1,rgba(128,128,128,.12))}',
+          '.mopsRow:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(15,17,21,.05))}',
+          '.mopsRow.on{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 12%,transparent);box-shadow:inset 3px 0 0 var(--dsw-alias-brand-primary,#4d6bfe)}',
+          '.mopsSeq{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#8b8b90);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums}',
+          '.mopsRole{display:flex;align-items:center;gap:5px;width:100%;font-size:11px;color:var(--dsw-alias-label-secondary,#61666b);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+          '.mopsRole::before{content:\'\';width:6px;height:6px;border-radius:999px;flex:none;background:var(--dsw-alias-label-tertiary,#b8b8bc)}',
+          '.mopsRole[data-role="user"]::before{background:var(--dsw-alias-state-business-primary,#4d6bfe)}',
+          '.mopsRole[data-role="assistant"]::before{background:var(--dsw-alias-state-success-primary,#12a150)}',
+          '.mopsRole[data-role="tool"]::before{background:var(--dsw-alias-state-warning-primary,#d97706)}',
+          '.mopsSnippet{font-size:12.5px;line-height:18px;color:var(--dsw-alias-label-primary,#0f1115);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+          '.mopsClock{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#8b8b90);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}',
+          '.mopsRowBadge{display:inline-block;margin-right:5px;padding:0 5px;border-radius:999px;font-size:10px;line-height:15px;background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.2));color:var(--dsw-alias-label-secondary,#61666b)}',
+          // 详情：卡片化，去掉整条空白带
+          '.mopsDetail{flex:none;overflow-y:auto;max-height:37%;margin:8px 12px 10px;border-radius:12px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.18));background:var(--dsw-alias-bg-base,rgba(128,128,128,.04));padding:12px 14px}',
+          '.mopsDetailMeta{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#8b8b90);letter-spacing:.02em;text-transform:none}',
+          '.mopsDetailText{margin-top:6px;font-size:13px;line-height:22px;color:var(--dsw-alias-label-primary,#0f1115)}',
+          '.mopsDetailHint{margin:8px 12px 10px;padding:10px 12px;border-radius:12px;border:1px dashed var(--dsw-alias-border-l2,rgba(128,128,128,.28));font-size:12px;color:var(--dsw-alias-label-tertiary,#8b8b90);text-align:center}',
+          // 底栏：贴底工具条，计数做胶囊，危险动作用填充红
+          '.mopsPanelFoot{gap:10px;padding:10px 14px;border-top:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff));border-radius:0 0 0 16px}',
+          '.mopsCount{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--dsw-alias-label-secondary,#61666b);font-variant-numeric:tabular-nums}',
+          '.mopsDanger{height:30px;padding:0 14px;border-radius:9px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 34%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 10%,transparent);color:var(--dsw-alias-state-error-primary,#e5484d);font-size:12px;font-weight:500;cursor:pointer;transition:background .12s}',
+          '.mopsDanger:hover:not([disabled]){background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 18%,transparent)}',
+          '.mopsDanger[disabled]{opacity:.5;cursor:default}',
+          // 小屏：整宽抽屉、头部/底栏圆角归零、详情区封顶（原规则已封 42%）
+          '@media(max-width:720px){.mopsPanel{width:100%;border-radius:0}.mopsPanelHead,.mopsPanelFoot{border-radius:0}}',
           '.mopsEmpty{padding:28px 18px;color:var(--dsw-alias-label-secondary,#61666b);font-size:12px}',
           '.mopsErrorState{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;color:var(--dsw-alias-state-error-primary,#c63b32)}',
           '.mopsErrorState .mopsAction{flex:none}',

@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.70.1
+dsh plugin --profile web add @240xu/dsh-message-ops@0.71.0
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -189,7 +189,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.70.1
+dsh plugin --profile web add @240xu/dsh-message-ops@0.71.0
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -261,7 +261,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.70.1
+dsh plugin --profile web add @240xu/dsh-message-ops@0.71.0
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2323,6 +2323,26 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `lockWaitTimeoutMs` | 10000 | 同会话写排队上限（0–300000；0=不限） |
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.71.0 变更摘要
+
+**消息操作面板 UI/UX 重做**（用户反馈「难看、体验差」）。改动前后截图见
+[验证报告](docs/verification/2026-12-05-0.71.0-panel-redesign.md)。
+
+| 项 | 改法 |
+| --- | --- |
+| 居中弹窗 → **右侧抽屉** | 贴右、满高、左侧圆角 + 反向投影、淡遮罩；≤720px 自动整宽 |
+| 标题区噪音 | 三行（大写 kicker + **裸 sessionId 两遍**）→ 标题 + 可点复制的 id chip + 一行「132 条消息 · 0 条已回滚」 |
+| 标签 | 裸文字下划线 → 分段控件（灰 track + 白活动块），计数独立数字胶囊 |
+| 行 | `U/A/T/—` 单字母边框块 → **彩色圆点 + 本地化角色词**（列 74px）；栅格 `46/74/1fr/48`；行高仍 46px |
+| 已回滚 | 只是变灰 → **可见胶囊「已回滚」**（眼睛能看到原因，且不重复念给读屏） |
+| 筛选 | 黑块 + 文字混排 → 统一胶囊按钮；「包含已回滚」右对齐小开关 |
+| 详情/底栏 | 空白带 + 孤立删除链 → 圆角详情卡（封顶 37% 自滚动）+ 贴底工具条（计数左 / **填充红**危险按钮右） |
+
+顺带修两个真问题：① 样式表里**两套 `.mopsRole` 规则互相覆盖**（旧单字母框把新角色词裁成 2 字符）——
+删掉 4 条旧行规则并确立「覆盖层放样式数组末尾」；② 标题缺失时**退回成 36 位 sessionId** → 按裸 id
+归一比较后退回「消息操作」。a11y 不变量（名称=内容、触控目标 ≥24px、减少动效、详情封顶、行高 46px）
+全部保持，其中「已回滚/角色词可读」是被**加强**的。
 
 ## 0.70.1 变更摘要
 

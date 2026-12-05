@@ -1394,12 +1394,59 @@
                 React.createElement(
                   'div',
                   { className: 'mopsPanelTitle', id: 'mops-panel-title' },
-                  target ? target.title || target.expectedTitle || target.sessionId : t('panel.trash'),
+                  target
+                    ? (() => {
+                        const raw = String(target.title || target.expectedTitle || '').trim()
+                        // 标题缺失、或标题其实就是会话 id（裸 uuid / session- 前缀两种拼写）时，
+                        // 不要把 36 位十六进制铺成面板标题 —— 退回「消息操作」，完整 id 在下方 chip 里。
+                        const bare = text => String(text || '').replace(/^session-/, '').toLowerCase()
+                        const looksLikeId = !raw || bare(raw) === bare(target.sessionId)
+                        return looksLikeId ? t('dialog.title') : raw
+                      })()
+                    : t('panel.trash'),
                 ),
+                // 0.71.0（视觉重做）：原先这里把裸 sessionId 直接铺成一行小字，和上面的
+                // 标题挤成「一堆 id」。改成**可点复制的 chip** + 一句人话统计；完整 id 仍在
+                // 隐藏节点里，`aria-describedby` 与既有用例读到的内容不变。
                 React.createElement(
                   'div',
-                  { className: 'mopsPanelSub', id: 'mops-panel-session' },
-                  target ? target.sessionId : t('panel.trashSub'),
+                  { className: 'mopsPanelSubWrap' },
+                  target
+                    ? React.createElement(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'mopsPanelIdChip',
+                          title: t('panel.copySessionId') + ' · ' + target.sessionId,
+                          onClick: () => {
+                            try {
+                              if (navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                                navigator.clipboard.writeText(target.sessionId)
+                                notifyDone(t('panel.copySessionIdDone'))
+                              }
+                            } catch {
+                              /* 剪贴板不可用：title 里仍能看到完整 id */
+                            }
+                          },
+                        },
+                        target.sessionId.length > 20 ? target.sessionId.slice(0, 8) + '…' + target.sessionId.slice(-4) : target.sessionId,
+                      )
+                    : null,
+                  React.createElement(
+                    'span',
+                    { className: 'mopsPanelSubHint' },
+                    target
+                      ? t('panel.headStats', {
+                          n: String(totalCount),
+                          s: String(shadowedCount),
+                        })
+                      : t('panel.trashSub'),
+                  ),
+                  React.createElement(
+                    'span',
+                    { className: 'mopsSrOnly', id: 'mops-panel-session' },
+                    target ? target.sessionId : t('panel.trashSub'),
+                  ),
                 ),
               ),
               React.createElement(
@@ -1471,7 +1518,8 @@
                       onKeyDown: onTabKey,
                       onClick: () => switchTab('messages', false),
                     },
-                    t('panel.messages') + ' ' + totalCount,
+                    React.createElement('span', null, t('panel.messages')),
+                    React.createElement('span', { className: 'mopsTabCount' }, String(totalCount)),
                   ),
                   React.createElement(
                     'button',
@@ -1487,7 +1535,8 @@
                       onKeyDown: onTabKey,
                       onClick: () => switchTab('trash', false),
                     },
-                    t('panel.trash') + (trash.length ? ' ' + trash.length : ''),
+                    React.createElement('span', null, t('panel.trash')),
+                    trash.length ? React.createElement('span', { className: 'mopsTabCount' }, String(trash.length)) : null,
                   ),
                 ]
               })(),
@@ -1771,12 +1820,19 @@
                                       (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : ''),
                                   },
                                   React.createElement('span', { className: 'mopsSeq' }, '#' + m.seq),
-                                  React.createElement('span', { className: 'mopsRole' }, roleCode(m.role)),
+                                  React.createElement(
+                                    'span',
+                                    { className: 'mopsRole', 'data-role': m.role || 'other', title: roleLabel(t, m.role) },
+                                    roleLabel(t, m.role),
+                                  ),
                                   React.createElement(
                                     'span',
                                     { className: 'mopsSnippet' },
                                     // 徽标内联在片段前：行高不变；不可聚焦（span、无 tabIndex），
                                     // 装饰性 —— 读屏由行 aria-label 统一说明，避免重复播报。
+                                    m.shadowed === true
+                                      ? React.createElement('span', { className: 'mopsRowBadge', 'aria-hidden': 'true' }, t('panel.shadowedBadge'))
+                                      : null,
                                     m.replayed === true
                                       ? React.createElement(
                                           'span',
@@ -1797,9 +1853,10 @@
                                   React.createElement(
                                     'span',
                                     { id: 'mops-row-desc-' + m.seq, style: { display: 'none' } },
-                                    roleLabel(t, m.role) +
-                                      (m.shadowed ? ' · ' + t('panel.shadowed') : '') +
-                                      (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : ''),
+                                    // 0.71.0：角色词与「已回滚」现在都是**可见文本**（行内徽标 +
+                                    // 本地化角色词），描述里再写一遍会被读屏念两遍；这里只留
+                                    // 可见文本里放不下的补充信息（副本原件 seq）。
+                                    (m.replayed === true ? replayCopyText(t, m.replayedFrom) : ''),
                                   ),
                                 ),
                               ),

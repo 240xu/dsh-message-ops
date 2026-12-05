@@ -225,7 +225,10 @@ test('行名称：#seq + 本地化角色 + 摘要；已回滚/副本行在名称
     assert.ok(/· 用户/.test(descId) === false)
     const descNode = h.findAll(n => n.props && n.props.id === descId)[0]
     assert.ok(descNode, '描述节点必须渲染出来')
-    assert.match(String(descNode.props.children), /用户/, '描述节点带本地化角色词')
+    // 0.71.0：角色词已上移到**可见文本**（单字母难认），描述节点只留可见文本放不下的信息；
+    // 名称与可见文本同源这条不变量不变。
+    assert.match(h.textOf(normal), /用户/, '本地化角色词必须在可见文本里')
+    assert.equal(String(descNode.props.children), '', '无补充信息时描述节点为空（不重复念角色）')
     assert.equal(String(descNode.props.style.display), 'none', '描述节点必须 display:none（不进可见文本）')
     assert.match(String(normal.props.title), /^#2 user /, 'title（鼠标悬停）保留原始角色词')
 
@@ -252,8 +255,9 @@ test('行名称：#seq + 本地化角色 + 摘要；已回滚/副本行在名称
     assert.match(String(shadowed.props.className), /mopsRow shadowed/, '已回滚行有 shadowed 类（对比度规则挂在它上面）')
     const shadowedDesc = h.findAll(n => n.props && n.props.id === shadowed.props['aria-describedby'])[0]
     assert.ok(shadowedDesc, '已回滚行必须有描述节点')
-    assert.match(String(shadowedDesc.props.children), /已回滚/, '已回滚行必须说出来，不能只靠变灰')
-    assert.match(String(shadowedDesc.props.children), /助手/, '角色词必须是中文字典词（不是英文 assistant）')
+    // 0.71.0：改为**可见徽标**说明（比只写在描述里更能让眼睛看到），描述不再重复。
+    assert.match(h.textOf(shadowed), /已回滚/, '已回滚行必须在可见文本里说出来，不能只靠变灰')
+    assert.match(h.textOf(shadowed), /助手/, '角色词必须是中文字典词（不是英文 assistant），且是可见文本')
 
     // option 的 aria-selected 必须是显式布尔（缺省会变成「未定义」）
     for (const row of optionNodes(h)) {
@@ -402,7 +406,8 @@ test('减少动效：prefers-reduced-motion:reduce 关掉面板/遮罩的全部�
   while ((hit = ruleRe.exec(src))) {
     if (/animation:/.test(hit[2])) animated.push(hit[1])
   }
-  assert.deepEqual(animated.sort(), ['.mopsPanel', '.mopsPanelScrim'], '带 animation 的规则必须只有面板与遮罩（新增动画要同时补 reduce）')
+  // 同一选择器可能被后续覆盖层再次声明（0.71.0 的视觉重做就是覆盖层），去重后再比。
+  assert.deepEqual([...new Set(animated)].sort(), ['.mopsPanel', '.mopsPanelScrim'], '带 animation 的规则必须只有面板与遮罩（新增动画要同时补 reduce）')
 
   // toast 用的是反向断言（no-preference），语义等价且不会覆盖宿主动画
   assert.match(
