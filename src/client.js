@@ -879,6 +879,7 @@ window.__ModuleLoader__.load({
       'redo.label': '恢复上一条被回滚的消息',
       'redo.desc': '把回滚掉的消息重新放回对话',
       'panel.shadowedBadge': '已回滚',
+      'panel.turn': '第 {n} 轮',
       'panel.headStats': '{n} 条消息 · {s} 条已回滚',
       'panel.copySessionId': '复制会话 ID',
       'panel.copySessionIdDone': '已复制会话 ID',
@@ -1120,6 +1121,7 @@ window.__ModuleLoader__.load({
       'redo.label': 'Restore the last reverted message',
       'redo.desc': 'Put the reverted message back into the conversation',
       'panel.shadowedBadge': 'rolled back',
+      'panel.turn': 'Turn {n}',
       'panel.headStats': '{n} messages · {s} rolled back',
       'panel.copySessionId': 'Copy session ID',
       'panel.copySessionIdDone': 'Session ID copied',
@@ -1572,6 +1574,9 @@ window.__ModuleLoader__.load({
           '.mopsPanelHead{align-items:center;gap:10px;padding:14px 14px 12px 18px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff));border-radius:16px 0 0 0}',
           '.mopsPanelKicker{display:none}',
           '.mopsPanelHead>div:first-child{flex:1;min-width:0}',
+          '.mopsSeqStack{display:flex;flex-direction:column;gap:2px;line-height:1;min-width:0;overflow:hidden}',
+          '.mopsTurnTag{font-size:9.5px;line-height:11px;color:var(--dsw-alias-label-tertiary,#8b8b90);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+          '.mopsRow.turnStart::before{content:\'\';position:absolute;left:6px;right:6px;top:0;height:1px;background:var(--dsw-alias-border-l2,rgba(128,128,128,.22))}',
           '.mopsPanelTitle{font-size:14px;font-weight:600;line-height:20px;letter-spacing:0;margin:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
           '.mopsPanelSubWrap{display:flex;align-items:center;gap:6px;margin-top:4px;min-width:0}',
           '.mopsPanelIdChip{display:inline-flex;align-items:center;gap:5px;max-width:100%;height:20px;padding:0 7px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.26));background:var(--dsw-alias-bg-base,transparent);color:var(--dsw-alias-label-tertiary,#8b8b90);font-size:10.5px;line-height:18px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
@@ -2511,6 +2516,40 @@ window.__ModuleLoader__.load({
             .sort((a, b) => b.seq - a.seq),
         [baseRows, role, includeShadowed],
       )
+      // 0.72.0（面板可用性）：列表按**轮**分组。compact 载荷没有 turn 号，但有
+      // `turnStartSeq`（同一轮内所有行相同）—— 用它分组。
+      // ⚠️ 两个不同的东西要分开算：
+      //   · **轮号**按时间顺序（ascending）编号，用户看到的是「第 N 轮」；
+      //   · **分组头**按**显示顺序**（descending，最新在上）判断 —— 顶部的行才是这一组
+      //     的第一行，否则标签会落到列表最底部那条最旧的消息上（实测：整轮只有一条
+      //     记录时标签直接滚出屏幕）。
+      const turnInfo = useMemo(() => {
+        const numberOf = new Map() // turnStartSeq -> 1-based 轮号（时间顺序）
+        const ordered = rows.slice().sort((a, b) => a.seq - b.seq)
+        let currentKey = null
+        let n = 0
+        const keyOf = m => (m.turnStartSeq === undefined || m.turnStartSeq === null ? 'x' + m.seq : String(m.turnStartSeq))
+        for (const m of ordered) {
+          const key = keyOf(m)
+          if (key !== currentKey) {
+            currentKey = key
+            n += 1
+            numberOf.set(key, n)
+          }
+        }
+        const heads = new Map() // 显示顺序里每组的首行 seq -> 轮号
+        let prevKey = null
+        for (const m of rows) {
+          const key = keyOf(m)
+          if (key !== prevKey) {
+            heads.set(m.seq, numberOf.get(key) || 0)
+            prevKey = key
+          }
+        }
+        return { heads }
+      }, [rows])
+      /** 该行是否是「所在轮的第一行（按显示顺序）」。 */
+      const isTurnStart = m => turnInfo.heads.has(m.seq)
       const activeIndex = picked ? rows.findIndex(m => m.seq === picked.seq) : -1
 
       const clearPick = () => {
@@ -3516,7 +3555,8 @@ window.__ModuleLoader__.load({
                                       'mopsRow' +
                                       (pickedLive && pickedLive.seq === m.seq ? ' on' : '') +
                                       (m.shadowed ? ' shadowed' : '') +
-                                      (m.replayed === true ? ' replay' : ''),
+                                      (m.replayed === true ? ' replay' : '') +
+                                      (isTurnStart(m) ? ' turnStart' : ''),
                                     style: { top: (start + i) * PANEL_ROW_H, height: PANEL_ROW_H },
                                     onClick: () => {
                                       pick(m)
@@ -3548,7 +3588,18 @@ window.__ModuleLoader__.load({
                                       (m.snippet || '') +
                                       (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : ''),
                                   },
-                                  React.createElement('span', { className: 'mopsSeq' }, '#' + m.seq),
+                                  React.createElement(
+                                    'span',
+                                    { className: 'mopsSeqStack' },
+                                    isTurnStart(m)
+                                      ? React.createElement(
+                                          'span',
+                                          { className: 'mopsTurnTag' },
+                                          t('panel.turn', { n: String(turnInfo.heads.get(m.seq)) }),
+                                        )
+                                      : null,
+                                    React.createElement('span', { className: 'mopsSeq' }, '#' + m.seq),
+                                  ),
                                   React.createElement(
                                     'span',
                                     { className: 'mopsRole', 'data-role': m.role || 'other', title: roleLabel(t, m.role) },

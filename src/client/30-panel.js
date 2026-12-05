@@ -782,6 +782,40 @@
             .sort((a, b) => b.seq - a.seq),
         [baseRows, role, includeShadowed],
       )
+      // 0.72.0（面板可用性）：列表按**轮**分组。compact 载荷没有 turn 号，但有
+      // `turnStartSeq`（同一轮内所有行相同）—— 用它分组。
+      // ⚠️ 两个不同的东西要分开算：
+      //   · **轮号**按时间顺序（ascending）编号，用户看到的是「第 N 轮」；
+      //   · **分组头**按**显示顺序**（descending，最新在上）判断 —— 顶部的行才是这一组
+      //     的第一行，否则标签会落到列表最底部那条最旧的消息上（实测：整轮只有一条
+      //     记录时标签直接滚出屏幕）。
+      const turnInfo = useMemo(() => {
+        const numberOf = new Map() // turnStartSeq -> 1-based 轮号（时间顺序）
+        const ordered = rows.slice().sort((a, b) => a.seq - b.seq)
+        let currentKey = null
+        let n = 0
+        const keyOf = m => (m.turnStartSeq === undefined || m.turnStartSeq === null ? 'x' + m.seq : String(m.turnStartSeq))
+        for (const m of ordered) {
+          const key = keyOf(m)
+          if (key !== currentKey) {
+            currentKey = key
+            n += 1
+            numberOf.set(key, n)
+          }
+        }
+        const heads = new Map() // 显示顺序里每组的首行 seq -> 轮号
+        let prevKey = null
+        for (const m of rows) {
+          const key = keyOf(m)
+          if (key !== prevKey) {
+            heads.set(m.seq, numberOf.get(key) || 0)
+            prevKey = key
+          }
+        }
+        return { heads }
+      }, [rows])
+      /** 该行是否是「所在轮的第一行（按显示顺序）」。 */
+      const isTurnStart = m => turnInfo.heads.has(m.seq)
       const activeIndex = picked ? rows.findIndex(m => m.seq === picked.seq) : -1
 
       const clearPick = () => {
@@ -1787,7 +1821,8 @@
                                       'mopsRow' +
                                       (pickedLive && pickedLive.seq === m.seq ? ' on' : '') +
                                       (m.shadowed ? ' shadowed' : '') +
-                                      (m.replayed === true ? ' replay' : ''),
+                                      (m.replayed === true ? ' replay' : '') +
+                                      (isTurnStart(m) ? ' turnStart' : ''),
                                     style: { top: (start + i) * PANEL_ROW_H, height: PANEL_ROW_H },
                                     onClick: () => {
                                       pick(m)
@@ -1819,7 +1854,18 @@
                                       (m.snippet || '') +
                                       (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : ''),
                                   },
-                                  React.createElement('span', { className: 'mopsSeq' }, '#' + m.seq),
+                                  React.createElement(
+                                    'span',
+                                    { className: 'mopsSeqStack' },
+                                    isTurnStart(m)
+                                      ? React.createElement(
+                                          'span',
+                                          { className: 'mopsTurnTag' },
+                                          t('panel.turn', { n: String(turnInfo.heads.get(m.seq)) }),
+                                        )
+                                      : null,
+                                    React.createElement('span', { className: 'mopsSeq' }, '#' + m.seq),
+                                  ),
                                   React.createElement(
                                     'span',
                                     { className: 'mopsRole', 'data-role': m.role || 'other', title: roleLabel(t, m.role) },

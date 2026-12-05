@@ -357,6 +357,36 @@ export function findSessionDirs(sessionId) {
   return found
 }
 
+/**
+ * 工具调用的**实参摘要**（0.72.0）：让列表里的一行能看出「这个工具在干什么」。
+ *
+ * 只挑一眼可辨的字段（command / query / url / file_path / pattern / path），
+ * 单行化 + 截断 80 字符。刻意**不做**通用 JSON 序列化：那既臃肿又可能把密钥带进列表
+ * （`arguments` 是模型可控的任意结构）。
+ * @param {object} data tool/call 事件的 data
+ * @returns {string} 形如 ` · ls -la` 的后缀；没有可读实参时返回空串
+ */
+function toolArgHint(data) {
+  const args = data && (typeof data.arguments === 'string' ? safeJson(data.arguments) : data.arguments)
+  if (!args || typeof args !== 'object') return ''
+  for (const key of ['command', 'query', 'url', 'file_path', 'pattern', 'path', 'name']) {
+    const value = args[key]
+    if (typeof value !== 'string' || value.trim() === '') continue
+    const flat = value.replace(/\s+/g, ' ').trim()
+    return ' · ' + (flat.length > 80 ? flat.slice(0, 79) + '…' : flat)
+  }
+  return ''
+}
+
+/** 容错 JSON.parse（工具实参在旧格式里是字符串）。 */
+function safeJson(text) {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
 /** 从事件流提取消息级列表（user/assistant/system message + tool/call 摘要）。 */
 /**
  * 折叠空白后取前缀摘要（与 `text.replace(/\s+/g, ' ').trim().slice(0, limit)` 逐字符等价）。
@@ -518,11 +548,14 @@ export function listMessages(events) {
     } else if (e.type === 'tool/call') {
       const d = e.data || {}
       const name = d.name || (d.call && d.call.name) || 'tool'
+      // 0.72.0（面板可用性）：工具行只显示 `[tool] bash` 等于什么都没说。这里把
+      // **命令/查询/路径**这类一眼能认出「工具在干什么」的实参摘要拼进 snippet。
+      // 只取白名单字段、截断到 80 字符：不把任意 arguments 全量灌进列表（体积与泄密面）。
       messages.push({
         seq: e.seq,
         type: 'tool/call',
         role: 'tool',
-        snippet: `[tool] ${name}`,
+        snippet: `[tool] ${name}${toolArgHint(d)}`,
         time: e.time ?? null,
         turn: d.turn ?? null,
         step: d.step ?? null,

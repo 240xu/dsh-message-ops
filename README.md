@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.71.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.72.0
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -189,7 +189,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.71.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.72.0
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -261,7 +261,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.71.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.72.0
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2323,6 +2323,15 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `lockWaitTimeoutMs` | 10000 | 同会话写排队上限（0–300000；0=不限） |
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.72.0 变更摘要
+
+| 项 | 改法 |
+| --- | --- |
+| **列表按轮分组** | 每轮首行显示「第 N 轮」+ 细分组线；行高仍 46px（标签塞进序号列）。轮号按时间顺序编号，**组头按显示顺序**判定 |
+| **工具行可读** | `[tool] bash` → `[tool] bash · cd /path && grep -n …`：白名单实参（`command/query/url/file_path/pattern/path/name`），单行化 + 79 字符截断；**不做**通用 JSON 序列化（体积与泄密面） |
+| 修 bug ① | `tool/call` 行此前没有 `turnStartSeq`（服务端只标了 user/assistant/system）→ 面板里**一行一轮**的怪相。两条派生路径（全量 + 增量）都补上，增量对拍用例防止再漏 |
+| 修 bug ② | 组头若按时间顺序算，标签会落到列表**最底部**（降序列表）+ 单行轮直接滚出屏幕。改为按显示顺序 |
 
 ## 0.71.0 变更摘要
 

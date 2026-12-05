@@ -73,7 +73,12 @@ test('行可访问名 = 可见文本（不覆盖 aria-label），语义走 descr
       // 2) 可见文本 ≤ 名称（名称就是内容），且行文本里有行号/字形/摘要/时间
       const visible = h.textOf(row)
       // 0.71.0：角色不再是单字母 U/A/T（用户反馈难认），改成中文字典词（用户/助手/工具/系统）。
-      assert.match(visible, /^#\d+\s?(用户|助手|工具|系统|U|A|T|S)/, '可见文本以行号 + 角色词开头：' + visible)
+      // 0.72.0：每轮首行前面多一个「第 N 轮」标签（按轮分组），名称仍由内容决定。
+      assert.match(
+        visible,
+        /^(第 \d+ 轮)?\s*#\d+\s?(用户|助手|工具|系统|U|A|T|S)/,
+        '可见文本以（可选的轮标签）+ 行号 + 角色词开头：' + visible,
+      )
       assert.match(visible, /\s?\d{1,2}:\d{2} (AM|PM)$/, '可见文本以时间结尾：' + visible)
       // 3) 语义（本地化角色词等）在 describedby 指向的隐藏节点里
       const descId = String(row.props['aria-describedby'] || '')

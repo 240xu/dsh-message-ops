@@ -48,8 +48,14 @@ const ROW_EVENT_TYPES = new Set(['user/message', 'assistant/message', 'system/me
 /** 计入 surface 节点表的类型（foldSurfaceNodes 的 isSurfaceType）。 */
 const SURFACE_EVENT_TYPES = new Set(['user/message', 'assistant/message', 'system/message', 'developer/message', 'tool/result'])
 
-/** 参与 turnStartSeq（enclosingTurnStart）的事件类型（deriveFromEvents 原样）。 */
-const ENCLOSING_EVENT_TYPES = new Set(['user/message', 'assistant/message', 'system/message'])
+/**
+ * 参与 turnStartSeq（enclosingTurnStart）的事件类型。
+ *
+ * 0.72.0：加入 `tool/call`（与 deriveFromEvents 同步）。旧实现漏了它，工具行的
+ * `turnStartSeq` 恒为 null —— 面板按轮分组时每个工具行都被当成新的一轮。
+ * 两条派生路径（全量 / 增量）必须用**同一套类型集合**，否则对拍会红。
+ */
+const ENCLOSING_EVENT_TYPES = new Set(['user/message', 'assistant/message', 'system/message', 'tool/call'])
 
 /**
  * 批次里允许出现的事件类型（materializeDisk / applyScriptLive 只产出这些）。

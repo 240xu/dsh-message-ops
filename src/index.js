@@ -1822,7 +1822,17 @@ function deriveFromEvents(header, events) {
       openTurnStart = null
       continue
     }
-    if (e.type !== 'user/message' && e.type !== 'assistant/message' && e.type !== 'system/message') continue
+    // 0.72.0：`tool/call` 也要标所属轮。旧实现直接跳过它 → 工具行 `turnStartSeq`
+    // 恒为 null，面板按轮分组时每个工具行都被当成「新的一轮」（实测截图里
+    // Turn 127/126/125… 一行一轮的怪相）。工具调用显然在某一轮里，一并标注。
+    if (
+      e.type !== 'user/message' &&
+      e.type !== 'assistant/message' &&
+      e.type !== 'system/message' &&
+      e.type !== 'tool/call'
+    ) {
+      continue
+    }
     const ownTurn = e.data && e.data.turn
     const startSeq = Number.isSafeInteger(ownTurn) && turnStartSeq[ownTurn] != null ? turnStartSeq[ownTurn] : openTurnStart
     enclosingTurnStart.set(e.seq, startSeq ?? null)
