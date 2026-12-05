@@ -238,6 +238,24 @@
     const PANEL_TEXT_DEBOUNCE_MS = 150
     const PANEL_TEXT_CANCELLED = Object.freeze({ cancelled: true })
     const PANEL_TEXT_TIMEOUT = Object.freeze({ timeout: true })
+    /**
+     * 客户端缓存上限（0.70.1）。
+     *
+     * 用户问「内存占用实际有多少」时审计出来的一处**无界增长**：这两个 Map 原先只
+     * 增不减 —— 一页里翻过多少个会话，行缓存就留多少个；读过多少条全文，全文缓存就
+     * 留多少条（6000 行会话 ≈ 0.7MB 行数据 + 每条全文若干 KB）。上限按「够用就好」
+     * 取：只保留最近 8 个会话的行缓存、最近 400 条全文（超出按插入序淘汰最旧）。
+     */
+    const PANEL_MESSAGES_CACHE_MAX = 8
+    const PANEL_TEXT_CACHE_MAX = 400
+    /** 写入并维持上限（Map 的插入序即使用序；命中时不重排，简单足够）。 */
+    const capMap = (map, max) => {
+      while (map.size > max) {
+        const oldest = map.keys().next().value
+        if (oldest === undefined) break
+        map.delete(oldest)
+      }
+    }
     var __panelTextCache = new Map()
     /**
      * 0.55.0：`/text` 的只读尾窗标记（会话日志过大时，尾窗内的 seq 也能取到全文，
@@ -321,6 +339,8 @@
             // 已被作废的请求晚到也不许回填缓存：那份全文可能是写操作前的旧数据。
             if (full != null && !entry.settled) {
               __panelTextCache.set(key, full)
+              capMap(__panelTextCache, PANEL_TEXT_CACHE_MAX)
+              capMap(__panelTextMeta, PANEL_TEXT_CACHE_MAX)
               if (r.data.partial === true) {
                 __panelTextMeta.set(key, {
                   partial: true,
@@ -771,6 +791,7 @@
           running: data.running === true,
           partialFromSeq: Number.isSafeInteger(data.partialFromSeq) ? data.partialFromSeq : null,
         })
+        capMap(__panelMessages, PANEL_MESSAGES_CACHE_MAX)
       } else __panelMessages.delete(key)
       return { data, rows: merged.slice() }
     }

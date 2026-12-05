@@ -91,11 +91,11 @@ import {
 // 0.60.0（跨进程写互斥）：磁盘写路径在进程内锁**之内**再取一把落盘的锁文件。
 // live 路径由宿主引擎写（自带 session.lock），不经过这里。
 import {
-  withXprocLock,
   xprocLockPathOf,
   xprocLockObservability,
   resetXprocLockObservability,
   DEFAULT_XPROC_LOCK_STALE_MS,
+  withXprocLock,
 } from './xproc-lock.js'
 import { readPrefs, writePrefs, TRASH_LOCATIONS } from './prefs.js'
 import {
@@ -247,39 +247,6 @@ async function readJsonBody(req) {
   } catch {
     return null
   }
-}
-
-/**
- * 判定请求是否来自**显式配置**的可信 Host（0.47.1，srv-audit E19）。
- *
- * 0.61.0 起来源校验已不再拦截请求（见围栏注释），本函数仅保留为
- * `_internals` 观测口与兼容测试的纯函数；`config.trustedHosts` 仍解析并校验
- * （部署自述 + 允许的配置面），但不再决定 403。判定条件与原实现一致：
- * Host 命中列表、`sec-fetch-site` 非 cross-site、`Origin` 与 Host 同源。
- *
- * @param {object} req Node HTTP 请求（需 headers）
- * @returns {boolean} 是否命中配置的可信 Host
- */
-function isConfiguredTrustedHost(req) {
-  if (__trustedHosts.length === 0) return false
-  const headers = (req && req.headers) || {}
-  const hostHeader = String(headers.host || '').toLowerCase()
-  if (!hostHeader) return false
-  const hostnameOnly = hostHeader.split(':')[0]
-  if (!__trustedHosts.includes(hostHeader) && !__trustedHosts.includes(hostnameOnly)) return false
-  const site = String(headers['sec-fetch-site'] || '').toLowerCase()
-  if (site && site !== 'same-origin' && site !== 'none') return false
-  const origin = String(headers.origin || '').toLowerCase()
-  if (origin) {
-    let originHost = ''
-    try {
-      originHost = new URL(origin).host
-    } catch {
-      return false
-    }
-    if (originHost !== hostHeader && originHost !== hostnameOnly) return false
-  }
-  return true
 }
 
 /**
@@ -3098,7 +3065,6 @@ const opIdStore = new OpIdStore()
 /** 会话 id → 在途提交（双击「提交」/ 定时器与 pre-step 撞车时共享同一个结果）。 */
 const stageCommits = new Map()
 /** 闸内部用的 stage 清理（clearStage 的别名，避免与局部变量同名）。 */
-const _internalsClearStage = sessionId => clearStage(sessionId)
 /** 磁盘写「读-规划-追加」冲突时的重试次数（冲突来自宿主自己的 live flush）。 */
 const DISK_WRITE_ATTEMPTS = 3
 /** 0.66.0 测试钩子：在「追加前校验」之前执行（测试用它模拟宿主中途追加）。 */
@@ -3127,16 +3093,11 @@ export const _internals = {
   // 观测口同样只有计数与毫秒，不含路径 / 会话 id / 会话内容。
   DEFAULT_XPROC_LOCK_STALE_MS,
   xprocLockPathOf,
-  withXprocLock,
   xprocLockObservability,
   resetXprocLockObservability,
   strictIntParam,
   deriveFromEvents,
   validateConfig,
-  isConfiguredTrustedHost,
-  setTrustedHostsForTests: hosts => {
-    __trustedHosts = hosts
-  },
   publicErrorOf,
   runningSourceOf: () => __runningSource,
   // 0.65.0（seq 单基准）测试钩子：把「等宿主刷盘」的窗口缩短/配置。
@@ -3148,8 +3109,6 @@ export const _internals = {
   writeStage,
   clearStage,
   listStages,
-  commitStage,
-  stageOverlayForTests: (payload, stage) => stageOverlayOf(payload, stage),
   setStageCommitDelayMsForTests: ms => {
     __stageCommitDelayMs = Number.isSafeInteger(ms) && ms >= 0 ? ms : DEFAULT_STAGE_COMMIT_DELAY_MS
   },
@@ -3162,10 +3121,7 @@ export const _internals = {
   setDiskWritePhaseHookForTests: hook => {
     __diskWritePhaseHook = typeof hook === 'function' ? hook : null
   },
-  diskTailMaxSeq,
-  assertDiskNotAhead,
   clearPendingLiveWrites: () => pendingLiveWrites.clear(),
-  stageCommitsForTests: () => stageCommits,
   // 0.68.2（幂等）：观测/清空（测试用）。
   opIdStore,
   sweepStagesOnStartForTests: () => {
@@ -3204,12 +3160,9 @@ export const _internals = {
   tailInFlight,
   tailCacheBytes,
   trimTailCache,
-  tailWindowKeyOf,
-  tailCacheKeyOf,
   setTailCacheEnabledForTests: enabled => {
     __tailCacheEnabled = enabled === true
   },
-  TAIL_CACHE_MAX,
   TAIL_CACHE_MAX_BYTES,
   fence,
   diskAppend,
@@ -3229,9 +3182,6 @@ export const _internals = {
   LOG_INDEX_MAX_ENTRIES,
   LOG_INDEX_PREFIX_BYTES,
   // 0.58.0（since 增量）：游标水位表 + 参数解析 + 摘要（测试/诊断用，非公开 API）。
-  cursorStore,
-  digestPrefixes,
-  parseSinceParam,
   // 0.49.0：缓存字节预算的观测口（测试与 bench/memory.mjs 用来验证「按规模淘汰」）。
   derivedBytesOf: derived => derivedBytes.get(derived),
   derivedCorpusBytesOf: derived => derivedCorpusBytes.get(derived),
@@ -3244,7 +3194,6 @@ export const _internals = {
   trimDerivedCache,
   derivedBytes,
   estimateDerivedBytes,
-  DERIVED_CACHE_MAX,
   DERIVED_CACHE_MAX_BYTES,
   searchCorpusOf,
 }
@@ -3995,12 +3944,8 @@ export function validateConfig(config) {
 
 
 
-/** 本插件进程内生效的可信 Host 列表（apply 时写入；测试可重置）。 */
-let __trustedHosts = []
-
 export function apply(ctx, config) {
   const __cfg = validateConfig(config)
-  __trustedHosts = __cfg.trustedHosts
   __maxLogBytes = __cfg.maxLogBytes
   setLockWaitTimeoutMs(__cfg.lockWaitTimeoutMs)
   __stageCommitDelayMs = __cfg.stageCommitDelayMs

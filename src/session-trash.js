@@ -1679,9 +1679,6 @@ export function detachLiveSession(ctx, sessionId) {
   return { detached: false, via: null }
 }
 
-/** 永久删除时清元数据的 `what` 文案（与回收站路径区分，便于排障）。 */
-const PURGE_META_WHAT = 'the session record'
-
 /**
  * **永久删除**一个会话（0.70.0）：不进回收站、当场彻底删掉、live 也无需重启。
  *
