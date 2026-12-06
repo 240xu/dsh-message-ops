@@ -46,6 +46,11 @@
         },
       }
       var rowsCache = { sid: null, rows: null, at: 0, running: false }
+      // 0.73.0：索引快照的代数。只有**新响应**落地才递增，纯缓存复用沿用旧值；
+      // `ensureAssign` 的签名包含它，保证「新索引到了」一定重跑一次配对。
+      var surfaceIdxRev = 0
+      // 0.73.0：缺锚点强制刷新的节流（同一会话 500ms 内只绕一次读合并）。
+      var missingForce = { sid: null, at: 0 }
       __peekRowsCache = () => rowsCache
 
       /**
@@ -57,7 +62,8 @@
        * （回合 chrome 与 assistant/tool 行的 node-key 映射），compact 不投影它们。
        * @param {string} sid 会话 id（两种拼写都接受）
        * @param {{rows:Array, turnEndSeq?:object|null, running?:boolean, partial?:boolean,
-       *   partialReason?:string|null, partialFromSeq?:number|null}} entry 行表与响应元数据
+       *   partialReason?:string|null, partialFromSeq?:number|null, rev?:number}} entry
+       *   行表与响应元数据；`rev` 缺省沿用当前会话的旧代数（纯缓存复用）。
        * @returns {object} 重建后的 node-key 索引
        */
       var adoptSurfaceRows = (sid, entry) => {
@@ -65,6 +71,11 @@
         // 这样 `since` 增量不必因为「有人点了回撤」而全部降级成全量。
         const allRows = applyStageToRows(Array.isArray(entry && entry.rows) ? entry.rows : [], entry && entry.stage)
         const sideSid = bareSessionId(sid)
+        const rev = Number.isSafeInteger(entry && entry.rev)
+          ? entry.rev
+          : rowsCache.sid === sideSid && Number.isSafeInteger(rowsCache.rev)
+            ? rowsCache.rev
+            : 0
         const idx = buildIndex({ messages: allRows, turnEndSeq: (entry && entry.turnEndSeq) || null })
         // `rowsCache.rows` 的读者（/undo、就地编辑、行内按钮）要的是**用户消息行表**
         // （`revertRowsOf` 的 `{seq, sourceKind, fullText…}` 投影），不是全部消息行 ——
@@ -79,6 +90,7 @@
           rows: rows,
           idx: idx,
           at: Date.now(),
+          rev: rev,
           running: !!(entry && entry.running === true),
           partial: partial,
           partialFromSeq: entry && Number.isSafeInteger(entry.partialFromSeq) ? entry.partialFromSeq : null,
@@ -93,22 +105,60 @@
         return idx
       }
 
-      var fetchRows = sidIn => {
+      /**
+       * @param {string} sidIn 会话 id（两种拼写都接受）
+       * @param {{force?:boolean}} [opts] 点击路径传 `force` —— 绕过 500ms 缺锚点节流，
+       *   保证一次点击必定拿到（或至少发起）一次真实增量请求。
+       */
+      var fetchRows = (sidIn, opts) => {
         // 0.9.7：统一按**裸 uuid** 作缓存键。调用方有的传 `session-xxx`（scan /
         // /undo 的 rawSid）有的传裸 uuid（/redo 的 bareSessionId）—— 混用会让
         // rowsCache.sid 在两个键之间来回横跳，每次都是缓存未命中（白白多发 GET）。
         const sid = bareSessionId(sidIn)
-        if (rowsCache.sid === sid && rowsCache.rows && Date.now() - rowsCache.at < 8000) return Promise.resolve(rowsCache)
+        const sameSession = rowsCache.sid === sid && Array.isArray(rowsCache.rows)
+        // 0.52.0/0.55.0：只读尾窗（partial）没有可写目标，取数路径保持原样，
+        // 也不拿「缺 seq」去触发刷新（尾窗本来就不覆盖全部消息）。
+        if (sameSession && rowsCache.partial) return Promise.resolve(rowsCache)
+        // 0.73.0：8s 缓存只在**当前渲染块都能在索引里找到**时才复用。普通发送不会
+        // 推进 __surfaceChangeAt，旧实现因此把「发送前的行表」当成终局复用到用户
+        // 手动回撤/写盘/刷新之前 —— 新消息永远 unmatched（按钮暗、点了报定位不到）。
+        // 点击路径（force）必须穿透 8s 缓存：running 状态是写前判断的一部分，
+        // 旧快照里的 running=true 会把「回合已结束、可以回撤」误报成运行中。
+        if (!(opts && opts.force) && sameSession && Date.now() - rowsCache.at < 8000 && !anchorsMissingFromIndex(rowsCache.idx)) {
+          return Promise.resolve(rowsCache)
+        }
         // 0.59.0：取数走 00-core 的**全量视图**增量缓存（贴条/注入器刷新同源）。
         // 命中游标时只回 `seq > since` 的增量行（前缀变化才 full:true），
         // 不再每次扫描都整表重拉；`cursor:null`（只读尾窗）自动退回全量。
         // 行表判据单点仍由 adoptSurfaceRows → buildIndex/revertRowsOf 同口径处理。
         const cached = peekPanelMessages(sid, 'full')
+        let forcedNow = false
         if (cached && cached.at >= __surfaceChangeAt) {
           // 0.66.4（F6）：缓存条目只存 rows/data，没有 stage —— 这里补读一次
           // stage 状态再并入，否则「缓存命中」路径下 staged 行仍是可点击的目标。
-          adoptSurfaceRows(sid, { ...cached, stage: (cached.data && cached.data.stage) || null })
-          return Promise.resolve(rowsCache)
+          adoptSurfaceRows(sid, {
+            ...cached,
+            stage: (cached.data && cached.data.stage) || null,
+            rev: sameSession ? rowsCache.rev : 0,
+          })
+          if (!(opts && opts.force) && (rowsCache.partial || !anchorsMissingFromIndex(rowsCache.idx))) {
+            return Promise.resolve(rowsCache)
+          }
+          // 缺锚点：这份快照不能当终局。绕过 1s 读合并（否则同 URL 的已结算响应
+          // 会原样返回旧行），继续走 since 增量；hover 抖动时按 500ms 节流收敛。
+          const now = Date.now()
+          const mayForce = !!(opts && opts.force) || missingForce.sid !== sid || now - missingForce.at >= 500
+          // 节流命中：不拿已结算的读合并响应冒充新数据，直接交回旧行表
+          // （按钮保持亮态，下一次 scan / 点击会再试）。
+          if (!mayForce) return Promise.resolve(rowsCache)
+          missingForce = { sid: sid, at: now }
+          invalidateMessagesMemo()
+          forcedNow = true
+        }
+        // force 且没有全量快照可 adopt：仍要绕过 1s 读合并，否则 running 可能是旧值。
+        if (opts && opts.force && !forcedNow) {
+          invalidateMessagesMemo()
+          forcedNow = true
         }
         return loadPanelMessages(sid, 'full')
           .then(({ data, rows }) => {
@@ -120,6 +170,7 @@
               partial: data && data.partial,
               partialReason: data && data.partialReason,
               partialFromSeq: data && data.partialFromSeq,
+              rev: ++surfaceIdxRev,
             })
             return rowsCache
           })
@@ -342,8 +393,27 @@
         }
         return out
       }
+      /**
+       * 0.73.0：当前渲染的用户块里，有没有 node-key 的 id 不在索引里。
+       *
+       * 只看 `input-message` 锚点（回撤/编辑按钮的目标）；hidden 行（已被 replace
+       * 遮蔽）不参与 —— 它们不是可写目标，拿它们触发刷新只会变成无休止请求。
+       * @param {object} idx adoptSurfaceRows 返回的 node-key 索引
+       * @returns {boolean} 有块缺 seq 映射
+       */
+      var anchorsMissingFromIndex = idx => {
+        if (!idx || !idx.byMessageId) return true
+        for (const b of userAnchors()) {
+          if (b.hasAttribute && b.hasAttribute('hidden')) continue
+          const parsed = parseNodeKey(b.getAttribute('data-chat-node-key'))
+          if (!parsed || parsed.kind !== 'input-message') continue
+          if (!idx.byMessageId.has(parsed.id)) return true
+        }
+        return false
+      }
       // 0.9.0：把配对结果反映到按钮可用性上。
-      // 配不上（data-mops-unmatched）→ 禁用 + 说明原因，绝不留装饰按钮。
+      // 0.73.0：配不上（data-mops-unmatched）不再禁用/置灰 —— 点击路径会先补配对；
+      // 只有 busy（写请求在途）才禁用，避免重复提交。
       var syncEnabled = (block, btn) => {
         if (!btn) return
         // 0.18.0/0.20.0：两种按钮各有自己的提示文案（编辑按钮不能写 revert 的 hint）
@@ -388,13 +458,25 @@
               btn.setAttribute('aria-label', __t('slot.edit'))
             }
           } else {
-            btn.title = __t(hintKey)
-            btn.removeAttribute('data-mops-running')
+            // 0.73.0：运行中把原因写在 title/aria（不置灰）—— 服务端写路径必 409，
+            // 但入口仍可点，点击后本地提示先停止。
+            btn.title = running ? __t('slot.revertRunning') : __t(hintKey)
+            if (running) {
+              btn.setAttribute('data-mops-running', '1')
+              btn.setAttribute('aria-label', __t('slot.revertRunning'))
+            } else {
+              btn.removeAttribute('data-mops-running')
+              btn.setAttribute('aria-label', __t('slot.revert'))
+            }
           }
           btn.removeAttribute('data-mops-unmatched')
         } else {
-          btn.disabled = true
-          btn.title = __t(isEdit ? 'slot.editUnmatched' : 'slot.revertUnmatched')
+          // 0.73.0：未配到 seq 不再禁用/置灰。按钮保持亮态可点 —— 点击路径会先
+          // ensureAssign，fetchRows 见到「当前块缺 seq」就强制增量刷新再取 seq；
+          // 配不上才由点击路径给出本地化提示。只有 busy 时刻禁用（防重复提交）。
+          btn.disabled = btn.getAttribute('data-mops-busy') === '1'
+          btn.title = __t(hintKey)
+          btn.removeAttribute('data-mops-running')
           btn.setAttribute('data-mops-unmatched', '1')
         }
       }
@@ -429,7 +511,8 @@
       // 0.9.7（P2-1）三签名门控。scan **无条件**调 ensureAssign 是故意的
       // （早先做成「只在没打标时刷」→ 界面停在旧状态），所以门控只放在
       // assignSeqs 的全量 DOM 改写上，三者全等才跳过：
-      //   dataSig   —— idx.total / shadowed.size / visibleTurns.size（数据变了必须重算）
+      //   dataSig   —— 索引代数 rev / idx.total / shadowed.size / visibleTurns.size
+      //                （数据变了或新索引落地都必须重算）
       //   domSig    —— transcript 行数（行集合变了必须重算）
       //   anchorSig —— 每个 user 块的 node-key + 打标状态（宿主重建块 / CHANGED
       //               摘牌后 node-key 相同但打标为空，靠这里发现）
@@ -448,8 +531,8 @@
         return s
       }
       var sigOf = (sid, dataSig, rowsLen, anchors) => bareSessionId(sid) + '|' + dataSig + '|' + rowsLen + '|' + anchorSigOf(anchors)
-      var ensureAssign = sid =>
-        fetchRows(sid).then(cache => {
+      var ensureAssign = (sid, opts) =>
+        fetchRows(sid, opts).then(cache => {
           if (!cache || !cache.idx) return cache
           // 0.48.2：会话已切走就别把旧会话的 idx 应用到新会话的 DOM。
           // node-key 跨会话不重合，旧 idx 只会把新会话所有块打成 unmatched（一帧
@@ -459,7 +542,9 @@
           if (__currentSessionId && bareSessionId(sid) !== bareSessionId(__currentSessionId)) return cache
           const idx = cache.idx
           const rows = document.querySelectorAll('[data-chat-node-key]')
-          const dataSig = idx.total + '/' + idx.shadowed.size + '/' + idx.visibleTurns.size
+          // 0.73.0：rev 进签名 —— 缺 id 的快照与补齐后的快照即便 total 相同，
+          // 也必须重跑一次 assignSeqs，否则 unmatched 会被签名门控钉死。
+          const dataSig = (cache.rev || 0) + '/' + idx.total + '/' + idx.shadowed.size + '/' + idx.visibleTurns.size
           const anchors = userAnchors()
           const before = sigOf(sid, dataSig, rows.length, anchors)
           if (before !== assignSig) {
@@ -491,16 +576,25 @@
         // 复用返回值即可；只有 ensureAssign 彻底拿不到数据（网络失败 → null）
         // 时才补一次，避免「一次抖动就让这次点击变成点了没用」。
         Promise.resolve()
-          .then(() => ensureAssign(rawSid))
-          .then(cache => cache || fetchRows(rawSid))
+          .then(() => ensureAssign(rawSid, { force: true }))
+          .then(cache => cache || fetchRows(rawSid, { force: true }))
           .then(cache => {
             const rows = cache && cache.rows
+            // 0.73.0：运行中服务端必 409（session is running; stop it first）。
+            // 放在**强制刷新之后**判断：take 的是这次响应里的 running，而不是可能
+            // 过期的旧缓存（否则回合刚结束时会把可回撤误报成运行中）。
+            const cacheSid = rowsCache.sid
+            const sameSession = !cacheSid || bareSessionId(cacheSid) === bareSessionId(rawSid)
+            if (sameSession && rowsCache.running === true) {
+              notifyDone(__t('slot.revertRunning'), 'warn')
+              return undefined
+            }
             // 0.9.1：seq 来自 node-key 精确查表，**不再**做文本前缀匹配验证
             // （旧的前缀包含匹配实测 4 条错 2 条 —— "继续" 命中 "继续，…"）。
             const seq = Number(block.getAttribute('data-mops-seq'))
             const row = rows && rows.find(r => r.seq === seq)
             if (!row) {
-              ensureAssign(rawSid)
+              ensureAssign(rawSid, { force: true })
               notifyDone(__t('errorPrefix') + __t('slot.revertUnmatched'), 'error')
               return undefined
             }
@@ -531,6 +625,14 @@
           // 0.32.2：外层补 catch —— ensureAssign/fetchRows 的拒绝此前会逸出成
           // unhandled rejection，且按钮停在 disabled。
           .catch(reason => {
+            // 0.73.0：服务端 409 的运行中文案本地化（缓存里的 running 可能已过期，
+            // 这条分支是服务端兜底）。
+            const status = reason && (reason.status || (reason.data && reason.data.status))
+            const message = String((reason && (reason.message || (reason.data && reason.data.error))) || '')
+            if (Number(status) === 409 && /running/i.test(message)) {
+              notifyDone(__t('slot.revertRunning'), 'warn')
+              return
+            }
             notifyDone(timeoutText(reason, __t('errorPrefix')), 'error')
           })
           .finally(release)
@@ -629,8 +731,8 @@
         }
         btn.disabled = true
         Promise.resolve()
-          .then(() => ensureAssign(sid))
-          .then(() => fetchRows(sid))
+          .then(() => ensureAssign(sid, { force: true }))
+          .then(() => fetchRows(sid, { force: true }))
           .then(cache => {
             const rows = cache && cache.rows
             const seq = Number(block.getAttribute('data-mops-seq'))
@@ -652,8 +754,8 @@
             notifyDone(errText(reason, __t('errorPrefix')), 'error')
           })
           .finally(() => {
-            // 0.26.0：收尾交给 syncEnabled 而不是无条件 disabled=false ——
-            // 配对失败的块必须保持 disabled（抛 true 会让装饰按钮可点且点了报错）。
+            // 0.26.0/0.73.0：收尾交给 syncEnabled（按 busy 与配对状态决定可用性）。
+            // 0.73.0 起未配对不再置灰：点击会先强制增量刷新再取 seq。
             if (btn && btn.removeAttribute) btn.removeAttribute('data-mops-busy')
             syncEnabled(block, btn)
           })

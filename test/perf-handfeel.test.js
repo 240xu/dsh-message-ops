@@ -375,12 +375,20 @@ test('1d 真执行：尾随刷新跨会话必须丢弃（不把旧会话 idx 刷
 // ═══════════════════════════════════════════════════════════════════════════
 // 2 · ensureAssign 之后不再重复 fetchRows（只改 runUserRevert）
 // ═══════════════════════════════════════════════════════════════════════════
-test('2a 形状：runUserRevert 复用 ensureAssign 的返回值，不再 .then(() => fetchRows(rawSid))', () => {
+test('2a 形状：runUserRevert 复用 ensureAssign 的返回值，且点击强制刷新绕过节流', () => {
   const body = blockAt(src, 'var runUserRevert = (btn, block) =>')
   assert.ok(body, '找不到 runUserRevert')
   assert.doesNotMatch(body, /\.then\(\(\) => fetchRows\(rawSid\)\)/, '重复的第二次 fetchRows 必须删掉')
-  assert.match(body, /\.then\(cache => cache \|\| fetchRows\(rawSid\)\)/, '必须复用 ensureAssign 返回的 cache（仅 null 时补一次）')
-  assert.match(body, /\.then\(\(\) => ensureAssign\(rawSid\)\)/, 'ensureAssign 仍是点击时的同步配对入口')
+  assert.match(
+    body,
+    /\.then\(cache => cache \|\| fetchRows\(rawSid, \{ force: true \}\)\)/,
+    '必须复用 ensureAssign 返回的 cache（仅 null 时补一次），且补的那次也强制刷新',
+  )
+  assert.match(
+    body,
+    /\.then\(\(\) => ensureAssign\(rawSid, \{ force: true \}\)\)/,
+    'ensureAssign 仍是点击时的同步配对入口，且不受 500ms 缺锚点节流限制',
+  )
 })
 
 test('2b 真执行：ensureAssign 命中数据时，一次点击 0 次额外 fetchRows', async () => {

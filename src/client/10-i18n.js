@@ -11,6 +11,7 @@
       'dialog.cancel': '关闭',
       'slot.revert': '回滚到此条',
       'slot.revertPrivacyHint': '回滚到此条（不是删除：AI 看不到，但原文仍在本地会话文件）',
+      'slot.revertRunning': '会话运行中，先停止会话再回撤',
       'slot.revertUnmatched': '在日志里定位不到这条消息的 seq（通常是模型写的摘要与渲染文本偏差过大）——请改用「消息操作」对话框。',
       'slot.forkUnavailable': '分叉不可用：会话正在运行，或宿主未提供 session/fork',
       // 0.24.0（P3 入口收敛）：改名消除与外部插件 message-edit 的「同名不同义」。
@@ -251,6 +252,7 @@
       'dialog.cancel': 'Close',
       'slot.revert': 'Revert to here',
       'slot.revertPrivacyHint': 'Revert to here (not deletion: hidden from the AI, but the original text stays in the local session file)',
+      'slot.revertRunning': 'The session is running — stop it before reverting',
       'slot.revertUnmatched':
         'Cannot locate this message seq in the log (usually the model-written summary drifted too far from the rendered text) — use the Message ops dialog instead.',
       'slot.forkUnavailable': 'Branch unavailable: the session is running, or the host provides no session/fork',

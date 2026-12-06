@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.72.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.73.0
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -189,7 +189,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.72.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.73.0
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -261,7 +261,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.72.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.73.0
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2323,6 +2323,18 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `lockWaitTimeoutMs` | 10000 | 同会话写排队上限（0–300000；0=不限） |
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.73.0 变更摘要
+
+**回撤 / 原地编辑按钮的可用性**（用户反馈「按钮一直是暗的、回撤不了；亮暗时机不像官方 Copy」）。
+
+| 项 | 改法 |
+| --- | --- |
+| 根因 A | `fetchRows` 把「普通发送前」的全量行表按 `cached.at >= __surfaceChangeAt` 一直复用（只有插件写 / 跨标签页才推进该时刻）→ 新消息不在索引 → `data-mops-seq` 永远打不上 → 按钮 `disabled`。改为：当前渲染的用户块有 id 不在索引 → 绕过 1s 读合并、带 `since` 增量刷新（后台 500ms 节流；点击路径 `force` 不受限） |
+| 根因 B | 未配对不再置灰：按钮保持亮态可点，点击先补配对再取 seq；只有 busy（写请求在途）才禁用。与官方 Copy 的「可见即可用」一致 |
+| 索引代数 | `adoptSurfaceRows` 记录 `rev`，`ensureAssign` 的 `dataSig` 含 rev：新索引落地必重跑一次配对，避免「签名相等 → 跳过 → unmatched 钉死」 |
+| 运行中 | 运行中点击回撤给本地化「先停止会话再回撤」提示（不发必 409 的 POST）；服务端 409 文案也本地化 |
+| 测试 | 新增 3 条真执行用例（缺锚点亮态 + `since` 增量 + 补齐打标、hidden 行不触发刷新、运行中零 POST）；全量 1390 项 |
 
 ## 0.72.0 变更摘要
 

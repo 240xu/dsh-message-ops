@@ -1033,3 +1033,150 @@ test('13 行内回滚成功后焦点送回 composer；用户在别处时不抢',
   await flush()
   assert.equal(env.document.activeElement, other, '用户在别的元素上持有焦点时不许抢')
 })
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 0.73.0 · 动作可用性：缺锚点立即增量刷新 + 未配对不再是禁用态
+//
+// 实机复现：新会话发送一条消息，2s 后 Copy 亮、Revert/Edit 均 disabled=true，
+// title「Cannot locate this message seq」；10s 后 hover 才自愈。根因是
+// `fetchRows` 把「发送前的全量行表」按 `cached.at >= __surfaceChangeAt` 一直复用
+// （普通发送不推进 __surfaceChangeAt），新消息永远 unmatched。
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** 可切换「新消息是否已落盘」的消息接口桩（含 since 增量分支）。 */
+function availabilityFetch(all, state) {
+  return async url => {
+    const u = String(url)
+    if (!u.includes('/api/message-ops/messages')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true }) }
+    }
+    state.messageCalls.push(u)
+    const visible = state.committed ? all : all.filter(m => m.seq <= state.priorMaxSeq)
+    const total = visible.length
+    const cursor = visible.reduce((a, m) => Math.max(a, m.seq), 0)
+    const sinceMatch = /[?&]since=(\d+)/.exec(u)
+    if (sinceMatch) {
+      const since = Number(sinceMatch[1])
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          running: state.running === true,
+          full: false,
+          messages: visible.filter(m => m.seq > since),
+          total,
+          cursor,
+        }),
+      }
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        running: state.running === true,
+        full: true,
+        messages: visible.slice(),
+        total,
+        cursor,
+      }),
+    }
+  }
+}
+
+const AVAIL_ROWS = sessionPayload('aaaaaaaa-1111-4222-8333-444455556666', [
+  { seq: 5, id: 'A' },
+  { seq: 9, id: 'B' },
+]).messages
+
+test('0.73.0 A：新消息缺索引 → 按钮亮态 + 立即 since 增量；补齐后打标可用', async () => {
+  const state = { committed: false, priorMaxSeq: 5, running: false, messageCalls: [] }
+  const env = createEnv(availabilityFetch(AVAIL_ROWS, state))
+  const api = loadModule(env)
+  const { slots } = applyPlugin(api)
+  setSession(slots, SID_A)
+
+  const ma = buildMessage(env, { kind: 'user', key: '13:input-messageA' })
+  env.window.dispatchEvent({ type: 'scroll' })
+  await flush()
+  assert.equal(ma.block.getAttribute('data-mops-seq'), '5', '已落盘消息先打标')
+  assert.equal(state.messageCalls.length, 1, '首拉是全量')
+
+  // 用户刚发出的新消息：宿主已渲染块，但落盘快照里还没有它
+  const mb = buildMessage(env, { kind: 'user', key: '13:input-messageB' })
+  env.window.dispatchEvent({ type: 'scroll' })
+  await flush()
+
+  const btnB = mb.block.querySelector('.mopsUserRevert')
+  assert.ok(btnB, '必须注入回滚按钮')
+  assert.equal(btnB.disabled, false, '未配对也必须亮态可点（旧实现是 disabled）')
+  assert.equal(btnB.hasAttribute('data-mops-unmatched'), true, '诊断标记保留（不参与禁用）')
+  assert.ok(state.messageCalls.some(u => /[?&]since=/.test(u)), '缺锚点必须绕过缓存走 since 增量，不等 8s')
+
+  // 落盘完成：下一次 scan 的增量必须把 id B 补进索引
+  state.committed = true
+  // 缺锚点强制刷新按 500ms 节流（后台扫描）；点击路径另有 force，不受此限。
+  await new Promise(r => setTimeout(r, 520))
+  env.window.dispatchEvent({ type: 'scroll' })
+  await flush()
+  assert.equal(mb.block.getAttribute('data-mops-seq'), '9', '增量补齐后必须打标')
+  assert.equal(btnB.disabled, false, '配对后按钮仍然亮')
+  assert.equal(btnB.hasAttribute('data-mops-unmatched'), false, '配对后必须清掉 unmatched')
+
+  // 已配对后再扫 / 再 hover：复用缓存，不再打 /messages
+  const before = state.messageCalls.length
+  env.window.dispatchEvent({ type: 'scroll' })
+  await flush()
+  assert.equal(state.messageCalls.length, before, '全部配对后必须复用缓存，零额外请求')
+
+  // 点击路径用刚配到的 seq 发 POST（不再出现「点了报定位不到」）
+  btnB.dispatch('click')
+  await flush()
+  const post = env.fetchCalls.filter(c => String(c.url).includes('/api/message-ops/revert'))
+  assert.equal(post.length, 1, '点击必须发出一次 /revert')
+  assert.equal(JSON.parse(post[0].init.body).seq, 9, 'POST 的 seq 必须是增量补齐后的 9')
+})
+
+test('0.73.0 B：hidden 的回滚遮罩行不触发强制刷新（防请求风暴）', async () => {
+  const state = { committed: false, priorMaxSeq: 5, running: false, messageCalls: [] }
+  const env = createEnv(availabilityFetch(AVAIL_ROWS, state))
+  const api = loadModule(env)
+  const { slots } = applyPlugin(api)
+  setSession(slots, SID_A)
+  const ma = buildMessage(env, { kind: 'user', key: '13:input-messageA' })
+  env.window.dispatchEvent({ type: 'scroll' })
+  await flush()
+  assert.equal(state.messageCalls.length, 1)
+
+  // 一条已被 replace 遮蔽的行：没有可写目标，它的 id 缺失不得触发刷新
+  const hidden = buildMessage(env, { kind: 'user', key: '13:input-messageC' })
+  hidden.block.setAttribute('hidden', 'until-found')
+  env.window.dispatchEvent({ type: 'scroll' })
+  await flush()
+  assert.equal(state.messageCalls.length, 1, 'hidden 行不参与缺锚点判定，不得新增 /messages 请求')
+})
+
+test('0.73.0 C：运行中点击回撤 → 本地提示，零 POST', async () => {
+  const state = { committed: true, priorMaxSeq: 5, running: true, messageCalls: [] }
+  const env = createEnv(availabilityFetch(AVAIL_ROWS, state))
+  const api = loadModule(env)
+  const { slots } = applyPlugin(api)
+  setSession(slots, SID_A)
+  const m = buildMessage(env, { kind: 'user', key: '13:input-messageA' })
+  env.window.dispatchEvent({ type: 'scroll' })
+  await flush()
+  const btn = m.block.querySelector('.mopsUserRevert')
+  assert.ok(btn)
+  assert.equal(btn.disabled, false, '运行中入口不置灰')
+  assert.equal(btn.hasAttribute('data-mops-running'), true, '运行中必须有可见提示标记')
+  assert.match(btn.title, /运行|running/i, 'title 必须说明运行中')
+
+  btn.dispatch('click')
+  await flush()
+  assert.equal(
+    env.fetchCalls.filter(c => String(c.url).includes('/api/message-ops/revert')).length,
+    0,
+    '运行中不得发必 409 的 POST（必须先提示停止会话）',
+  )
+})
