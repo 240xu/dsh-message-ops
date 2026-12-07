@@ -21,10 +21,8 @@
       if (!__locale) {
         ctx.inject(['locale'], sub => {
           adoptLocale(sub.locale, ctx)
-          refreshSidebarDeleteLabel()
         })
       }
-      ctx.on('locale/change', refreshSidebarDeleteLabel)
       if (window.__MOPS_DISABLE_HEADER !== true)
         ctx.slots.inject(SLOT, () =>
           ctx.slots.register(
@@ -87,22 +85,6 @@
           TrashChip,
         ),
       )
-      // 0.64.0：回收站搬进设置页 —— 注册「消息操作」分区（列表 + 显示位置切换）。
-      // 分区在设置导航里常驻（它是配置处，位置选到别处也能从这里切回来）。
-      ctx.slots.inject('settings.section', () =>
-        ctx.slots.register(
-          {
-            name: 'settings.section',
-            // ⚠️ id 不能与 `conversation.session.header.actions` 的 `message-ops` 重名：
-            // 宿主按插槽分命名空间注册没问题，但测试 harness 与排障时常按 id 直取组件。
-            id: 'message-ops-settings',
-            order: 40,
-            label: () => __t('settings.nav'),
-            ...(__locale ? { locale: NS } : {}),
-          },
-          SettingsSection,
-        ),
-      )
       // 0.64.0：可选快捷入口 —— 侧栏 footer（与宿主 Settings 行同排）。
       // 组件自身按偏好为空时返回 null，因此这里无条件注册。
       ctx.slots.inject('sidebar.footer.action', () =>
@@ -116,43 +98,6 @@
           TrashSidebarShortcut,
         ),
       )
-      // 0.67.0（删除菜单）：优先用宿主的官方 seam —— `contextMenus.register` 的
-      // `danger:true` 会得到宿主自己的红字 + 危险 hover + `role=separator` + 键盘可达，
-      // 且「选中后宿主先关菜单再执行」；这些都是自绘 DOM 项拿不到的。
-      // 只有宿主没有该服务时（极老版本）才回落到自绘项（兜底路径已修正归属判定）。
-      try {
-        ctx.inject(['contextMenus'], sub => {
-          const menus = sub.contextMenus || sub
-          if (!menus || typeof menus.register !== 'function') return
-          ctx.slots.inject('contextMenu.icon', function* () {
-            yield ctx.slots.register({ name: 'contextMenu.icon', key: 'message-ops.trash' }, TrashIcon)
-          })
-          ctx.effect(
-            () =>
-              menus.register({
-                id: 'message-ops.delete-session',
-                target: 'session',
-                order: 700,
-                resolve: ({ sessionId, displayTitle }) => [
-                  {
-                    id: 'delete-session',
-                    label: __t('menu.deleteSession'),
-                    icon: { key: 'message-ops.trash' },
-                    danger: true,
-                    separatorBefore: true,
-                    afterContent: true,
-                    run: () => openSessionDeleteDialog({ sessionId, title: displayTitle }),
-                  },
-                ],
-              }),
-            'dsh-message-ops: session delete menu action',
-          )
-          setOfficialSessionMenu()
-        })
-      } catch {
-        /* 老宿主没有 contextMenus：继续用自绘兜底 */
-      }
-      installSidebarOps()
       installUserRevertInjector()
     }
 

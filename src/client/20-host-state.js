@@ -118,27 +118,9 @@
     }
 
     // 删除图标：宿主 `trash-outline` 同一套几何（16 viewBox / 描边 1.2）。
-    // 唯一数据源：侧栏菜单项（80-inject）与后续任何删除入口都从这里取。
+    // 唯一数据源：回收站芯片（88-trash-chip）的 TrashIcon。
     const TRASH_PATH =
       'M5.5 4.5h5M3.5 4.5h9M4.5 4.5V3a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 .5.5v1.5M5 4.5v8a.5.5 0 0 1-.5.5h-.5a.5.5 0 0 1-.5-.5V4.5M11 4.5v8M7 6.5v4M9 6.5v4'
-
-    /** 生成删除图标的 SVG 标记（供 innerHTML 场景复用）。 */
-    function trashIconMarkup(size) {
-      const px = size || 16
-      return (
-        '<svg width="' +
-        px +
-        '" height="' +
-        px +
-        '" viewBox="0 0 16 16" fill="none"' +
-        ' xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false"' +
-        ' style="flex:none"><path d="' +
-        TRASH_PATH +
-        '" fill="none"' +
-        ' stroke="currentColor" stroke-width="1.2"' +
-        ' stroke-linecap="round" stroke-linejoin="round"/></svg>'
-      )
-    }
 
     /**
      * 面板唤起按钮的图标：官方 `list-pen-outline`（列表 + 笔）。
@@ -153,8 +135,6 @@
      * 几何取自宿主 icon sprite 的 `dsw-icon-list-pen-outline-regular`
      * （16 viewBox，描边 1.2，与宿主动作行图标同一套视觉）。
      */
-    // 0.62.0 清理：分叉图标（`BRANCH_PATH` / `branchIconMarkup`）已随侧栏菜单项改造删除——
-    // 侧栏现在注入的是「删除会话」，图标走 `trashIconMarkup()`。
     function OpsPanelIcon() {
       return React.createElement(
         'svg',
@@ -405,23 +385,6 @@
           '.mopsTrashShortcut:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14));color:var(--dsw-alias-label-primary,#0f1115)}',
           '.mopsTrashShortcut:focus-visible{outline:2px solid var(--dsw-alias-interactive-border-focus,#2f6feb);outline-offset:2px}',
           '.mopsTrashShortcutLabel{font-variant-numeric:tabular-nums}',
-          // 0.64.0：设置页「消息操作」分区（设置面板的内容列里，不套面板自己的框）。
-          '.mopsSettingsSection{display:flex;flex-direction:column;gap:18px;padding:4px 2px 18px}',
-          '.mopsSettingsTitle{margin:0;font-size:16px;font-weight:600;line-height:22px}',
-          '.mopsSettingsSub{margin:-10px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b)}',
-          '.mopsSettingsBlock{display:flex;flex-direction:column;gap:8px}',
-          '.mopsSettingsBlockTitle{margin:0;font-size:13px;font-weight:600;line-height:20px}',
-          '.mopsSettingsBlockHint{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b)}',
-          '.mopsSettingsBlockHead{display:flex;align-items:center;justify-content:space-between;gap:12px}',
-          '.mopsSettingsOption{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);border-radius:8px;cursor:pointer}',
-          '.mopsSettingsOption:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.08))}',
-          '.mopsSettingsOption:focus-within{outline:2px solid var(--dsw-alias-interactive-border-focus,#2f6feb);outline-offset:1px}',
-          '.mopsSettingsOption input{margin:3px 0 0;flex:none}',
-          '.mopsSettingsOptionText{display:flex;flex-direction:column;gap:2px}',
-          '.mopsSettingsOptionTitle{font-size:13px;line-height:19px}',
-          '.mopsSettingsOptionHint{font-size:12px;line-height:17px;color:var(--dsw-alias-label-secondary,#61666b)}',
-          '.mopsSettingsAck{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:20px;cursor:pointer}',
-          '.mopsSettingsAck input{margin:2px 0 0;flex:none;width:16px;height:16px;accent-color:var(--dsw-alias-state-error-primary,#ec1313)}',
           '.mopsBannerHint{margin-left:6px;font-size:11px;opacity:.85}',
           '.mopsTrashItem{display:flex;align-items:center;gap:10px;padding:11px 18px;border-bottom:1px solid var(--dsw-alias-border-l1,#f0f0f0)}',
           '.mopsTrashMain{flex:1;min-width:0}',

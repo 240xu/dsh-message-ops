@@ -4,12 +4,12 @@
     // 用户把工作区里**最后一个**会话删进回收站后，侧栏空、主区回「选择工作区」，
     // 手里没有任何 UI 入口能进回收站恢复 —— 回收站里的会话在 UI 上等于永久丢失。
     //
-    // 0.64.0：回收站本体搬进设置页的「消息操作」分区，这里只剩**快捷入口**：
-    //   · `settings`（默认）→ 不渲染（设置页本身就是入口）；
-    //   · `floating` → 右下角常驻胶囊（0.54.0 的形态）；
-    //   · `sidebar` → 侧栏 footer 的小入口（与宿主 Settings 行同排）。
-    // 三处都只在回收站非空时出现；点击都派发同一个 open 事件（回收站视图，不需要
-    // sessionId）。展开/收起与计数都走 `useTrashEntries`（与设置分区同源）。
+    // 0.74.0：设置分区移除后，这里就是回收站的常驻快捷入口：
+    //   · `floating`（默认）→ 右下角常驻胶囊（0.54.0 的形态）；
+    //   · `sidebar` → 侧栏 footer 的小入口（与宿主 Settings 行同排）；
+    //   · 旧值 `settings` → 客户端按 `floating` 兜底（87-trash-shared 归一）。
+    // 两处都只在回收站非空时出现；点击都派发同一个 open 事件（回收站视图，不需要
+    // sessionId）。展开/收起与计数都走 `useTrashEntries`（与面板回收站 Tab 同源）。
     function TrashIcon(props) {
       return React.createElement(
         'svg',

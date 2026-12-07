@@ -85,7 +85,7 @@ test('validateConfig：exposeAgentTool 只接受布尔，默认 false，未知�
 test('默认关闭不影响 HTTP 面：路由仍全部注册', () => {
   const h = makeCtx()
   apply(h.ctx)
-  assert.equal(h.ctx.registrations.length, 19, 'HTTP 端点与工具开关无关（0.66.0 新增 stage/commit/cancel）')
+  assert.equal(h.ctx.registrations.length, 18, 'HTTP 端点与工具开关无关（0.74.0 移除仅对话框使用的 session/info）')
 })
 
 test('工具定义本身未被削弱：开关关闭时 createMessageOpsTool 仍可构造（能力保留）', async () => {

@@ -102,13 +102,12 @@ test('3 · 回填路径仍按会话取 InputActions（不得回退到「最后�
 // ═══════════════════════════════════════════════════════════════════════════
 // 4 · BranchIcon React 组件（0 处渲染，分叉几何只留 branchIconMarkup）
 // ═══════════════════════════════════════════════════════════════════════════
-test('4 · trashIconMarkup 是侧栏删除项的唯一直写入口（0.62.0 起）', () => {
-  // 0.62.0：侧栏菜单项由「消息操作」换成「删除会话」，唯一图标入口随之改为
-  // `trashIconMarkup`。分叉图标已无消费方（面板头部用 list-pen 的 React 图标），
-  // 因此 branch 那套常量与工厂一并删除 —— 留着就是死代码。
+test('4 · 侧栏删除项已移交 session-delete；删除图标只剩 TrashIcon 的 TSX 渲染', () => {
+  // 0.74.0：侧栏删除菜单项与设置分区移除后，innerHTML 图标工厂失去唯一消费方，
+  // 删除几何只剩回收站芯片的 TrashIcon（React.createElement，不拼字符串）。
   assert.match(code, /const TRASH_PATH\s*=\s*'M5\.5 4\.5h5/, 'TRASH_PATH 必须保留（唯一几何来源）')
-  assert.match(code, /function trashIconMarkup\(size\)/, 'markup 工厂必须保留（侧栏菜单在在用）')
-  assert.match(code, /item\.innerHTML = trashIconMarkup\(16\)/, '侧栏菜单项必须用该工厂')
+  assert.equal(/function trashIconMarkup\(size\)/.test(code), false, 'innerHTML 图标工厂已无消费方，必须删除')
+  assert.equal(/data-dsh-message-ops-delete/.test(code), false, '侧栏删除项不得复活')
   assert.equal(/function branchIconMarkup/.test(code), false, '已无消费方的分叉图标工厂必须删除')
 })
 

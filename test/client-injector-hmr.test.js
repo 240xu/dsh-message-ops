@@ -605,16 +605,13 @@ test('1 apply 两次：DOM 监听器 / MutationObserver 不翻倍，安装记录
   const winScroll = env.window.listenerCount('scroll')
   const observers = env.observers.length
   const install = env.g.window.__MOPS_USER_REVERT_INSTALLED
-  const sidebar = env.g.window.__dshMessageOpsSidebarInstalled
   assert.equal(docMouseover, 1, '第一次 apply 后 mouseover 监听器恰好 1 个')
   assert.equal(winScroll, 1, '第一次 apply 后 scroll 监听器恰好 1 个')
-  assert.equal(observers, 2, '第一次 apply 后恰好 2 个 MutationObserver（注入器 + 侧栏）')
+  assert.equal(observers, 1, '第一次 apply 后恰好 1 个 MutationObserver（注入器；侧栏入口已移交 dsh-session-delete）')
   // 记录对象光「是对象」抓不到「布尔标记」回归：必须点名 token + dispose 两项能力
   // （HMR 判重靠同 token、接管靠旧 dispose），否则 `= true` 的一次性标记也能过。
   assert.deepEqual(Object.keys(install).sort(), ['dispose', 'token'], '安装记录必须恰好是 {token, dispose}（布尔标记无法支撑 HMR 判重/接管）')
   assert.equal(typeof install.dispose, 'function', '安装记录必须带 dispose（HMR 时旧监听器才卸得掉）')
-  assert.deepEqual(Object.keys(sidebar).sort(), ['dispose', 'token'], '侧栏安装记录必须恰好是 {token, dispose}')
-  assert.equal(typeof sidebar.dispose, 'function', '侧栏安装记录必须带 dispose')
 
   // 同一 ctx 再 apply 一次（profile 重复 insert / 测试重复调用）
   api.apply(ctx)
@@ -623,7 +620,6 @@ test('1 apply 两次：DOM 监听器 / MutationObserver 不翻倍，安装记录
   assert.equal(env.window.listenerCount('scroll'), winScroll, '重复 apply 不许再挂 scroll')
   assert.equal(env.observers.length, observers, '重复 apply 不许再建 MutationObserver')
   assert.equal(env.g.window.__MOPS_USER_REVERT_INSTALLED, install, '同一模块重复 apply 必须复用同一个安装记录（不 dispose 重装）')
-  assert.equal(env.g.window.__dshMessageOpsSidebarInstalled, sidebar, '侧栏同理')
   // 行为：重复 apply 后注入器仍工作（没被自己 dispose 掉）
   setSession(slots, SID_A)
   const m = buildMessage(env, { kind: 'user', key: '13:input-messageA' })
@@ -763,22 +759,6 @@ test('4 插件自己的写入不命中 MO_SEL / attributeFilter：注入期 0 �
         const hitSelf = matches(n, MO_SEL)
         const hitInside = typeof n.querySelector === 'function' ? !!n.querySelector(MO_SEL) : false
         assert.equal(hitSelf || hitInside, false, '插件插入的节点不得命中 MO_SEL（否则自触发成环）')
-      }
-    }
-  }
-  // 侧栏观察器只认 [role=menu] 新增节点，收到我们的 childList 也不会调度扫描：
-  // 这里直接验证它的过滤判据不会把插件按钮当成菜单。
-  const sidebarMO = env.observers.find(o => o.options && o.options.childList && !o.options.attributes)
-  assert.ok(sidebarMO, '侧栏观察器必须存在')
-  const sidebarHits = delivery.perObserver.filter(x => x.mo === sidebarMO)
-  for (const hit of sidebarHits) {
-    for (const rec of hit.records) {
-      for (const n of rec.addedNodes || []) {
-        assert.equal(
-          n.matches && n.matches('[role=menu]'),
-          false,
-          '插件插入的节点不得被侧栏观察器当成菜单（否则会多一次 ensureSidebarOpsItem）',
-        )
       }
     }
   }

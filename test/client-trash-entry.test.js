@@ -138,13 +138,17 @@ test('源码契约：入口注册在 shell.overlay（不是 per-session 槽）',
 // ═══════════════════════════════════════════════════════════════════════════
 const SIDEBAR_ID = 'message-ops-trash'
 
-test('默认位置 = 设置页：有回收站条目也不渲染右下角胶囊', async () => {
+test('旧偏好 settings → 按浮层胶囊兜底（设置分区已移除）', async () => {
   const timers = quarantineTimers()
   const h = mountClient(src, { fetch: backend({ entries: [entry(1)], trashLocation: 'settings' }) })
   try {
     h.mount(h.component(CHIP_ID), {})
     await h.settle()
-    assert.equal(h.findAll(n => n.type === 'button' && n.props.className === 'mopsTrashChip').length, 0, '设置页位置不得再出胶囊')
+    assert.equal(
+      h.findAll(n => n.type === 'button' && n.props.className === 'mopsTrashChip').length,
+      1,
+      '旧 settings 偏好必须归一为 floating，否则最后一个会话删掉后没有回收站入口',
+    )
   } finally {
     h.dispose()
     timers.restore()

@@ -210,7 +210,7 @@ test('apply：无 webServer、无 tools 时走 inject 等待，不抛错', () =>
   assert.equal(ctx.registrations.length, 0)
 })
 
-test('apply：webServer 存在时注册全部 19 条路由；tools 缺失走 inject 等待', () => {
+test('apply：webServer 存在时注册全部 18 条路由；tools 缺失走 inject 等待', () => {
   const ctx = mockCtx({ webServer: { register: (route) => ctx.registrations.push(route) } })
   assert.doesNotThrow(() => apply(ctx))
   const paths = ctx.registrations.map((r) => r.path).sort()
@@ -223,7 +223,6 @@ test('apply：webServer 存在时注册全部 19 条路由；tools 缺失走 inj
     '/api/message-ops/search',
     '/api/message-ops/session/delete',
     '/api/message-ops/session/delete-batch',
-    '/api/message-ops/session/info',
     '/api/message-ops/session/purge',
     '/api/message-ops/session/purge-all',
     '/api/message-ops/session/restore',

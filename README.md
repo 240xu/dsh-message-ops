@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.73.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.74.0
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -32,8 +32,8 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 | 位置 | 用途 |
 | --- | --- |
 | 会话头部 **Message ops** 按钮 | 消息面板：回滚到任意消息 / 只删一条 / 恢复 / 编辑并重发 / 回收站 |
-| 侧栏会话右键菜单 **删除会话** | 整条会话移入回收站（**一个勾选**确认，7 天可恢复；危险项由宿主菜单渲染成红字） |
-| 设置 → **Message ops** | 回收站（恢复 / 永久删除 / 一键清空）+ **会话清理**（批量删除，可连带子代理会话）+ 入口显示位置切换 |
+| 面板回收站 Tab / 浮层胶囊 | 回收站（恢复 / 永久删除 / 一键清空）；设置分区已移交 dsh-session-manager |
+| 设置 → **会话管理**（由 `dsh-session-manager` 提供） | 全部/归档会话列表、搜索、归档/移出归档、批量删除、目录与文件管理 |
 
 卸载与升级：
 
@@ -124,7 +124,7 @@ dsh plugin --profile web add @240xu/dsh-message-ops@<新版本>
 - **侧栏会话行**的 `...` 菜单
 
 面板流程：**选一条消息 → 回滚 / 仅删除 / 编辑并重发 / 分叉 → 破坏性操作二次确认**；
-整会话删除走侧栏会话菜单或「设置 → 会话清理」，确认方式是**一个勾选**（0.67.0 起不再抄标题）。
+整会话删除走面板底部按钮（输入会话标题确认）或「设置 → 会话管理」（批量/永久删除，勾选确认）。
 
 ### 0.12.0 · 动作收敛到用户消息（opencode 对齐）
 
@@ -189,7 +189,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.73.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.74.0
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -261,7 +261,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.73.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.74.0
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -275,14 +275,13 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.73.0
 
 - 回滚/删除不重写日志：通过一条承载 `surfaceOp: replace` 的 system 事件实现，
   约束由 DSH 引擎 `assertProvenance` 校验，违规如实上报（HTTP 409）。
-- **破坏性操作的确认分三处**：面板里回滚/仅删除需二次确认；整会话删除是**一个勾选**
-  （「我知道该会话将被移入回收站，7 天后自动清理」，未勾选时删除键 disabled）；
-  批量删除与清空回收站同样是「勾选 + 二次点击」。运行中的会话在打开对话框时就被禁用。
+- **破坏性操作的确认**：面板里回滚/仅删除需二次确认；面板底部的整会话删除需输入标题
+  （`confirmTitle` 与 `/messages` 同源）；批量删除与清空回收站是「勾选 + 二次点击」。
+  运行中的会话在打开删除确认时就被禁用。
   会话里**行内动作行**的回滚/铅笔按钮**单击即执行**（与 opencode 的手感一致）——
   误操作由「恢复贴条 / `/redo`」兜底，不是二次确认兜底。
-- **服务端仍然校验 `confirmTitle`**（0.62.0 起，0.67.0 改用勾选后依然保留）：
-  客户端把 `/session/info` 给出的标题原样回传，所以「对话框打开后会话被改名/替换」
-  会 400 而不是删错版本 —— 勾选只是 UI 环节，不是服务端的防线。
+- **服务端仍然校验 `confirmTitle`**（0.62.0 起）：
+  客户端把会话标题原样回传，所以「对话框打开后会话被改名/替换」会 400 而不是删错版本。
 - 运行中的会话一律拒绝（提示先停止）。
 - 分支走官方 `sessions.fork`（要求先停止运行中的会话），插件不再写磁盘分支。
 - 插件 GET 与宿主 `/api` 同条件校验 BrowserAuth cookie；有 `credentials` 服务但
@@ -339,8 +338,7 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.73.0
 | POST | `/api/message-ops/stage/cancel` | `{sessionId}` 撤销（= opencode 的 `/redo`）：只删 stage 文件，日志零改动；返回 `{cancelled}`（无 stage 时 `false`） |
 | GET | `/api/message-ops/prefs` | 只读：界面偏好（`trashLocation`: `settings`/`sidebar`/`floating`），默认 `settings` |
 | POST | `/api/message-ops/prefs` | `{trashLocation}` 保存回收站入口显示位置（原子写偏好文件；非法值 400） |
-| GET | `/api/message-ops/session/info` | `?sessionId=` 删除对话框所需的只读信息：`session.confirmTitle`（与 `/messages` 同源的标题链）与 `running`；不读整段消息 |
-| POST | `/api/message-ops/session/delete` | `{sessionId, confirmTitle, mode?}` 整会话删除：`mode:'trash'`（缺省）移入回收站（7 天保留）；`mode:'purge'` **永久删除**（不进回收站、当场彻底、live 会话也不需要重启宿主 —— 先 flush 再摘除内存 store，然后删目录/投影/工作区记账并重扫两轮）。`confirmTitle` 必须等于 `session/info` 给出的标题；运行中 409；`mode` 非法 400；宿主不支持摘除时返回 `degraded:'detach-unavailable'` 并改为移入回收站 |
+| POST | `/api/message-ops/session/delete` | `{sessionId, confirmTitle, mode?}` 整会话删除：`mode:'trash'`（缺省）移入回收站（7 天保留）；`mode:'purge'` **永久删除**（不进回收站、当场彻底、live 会话也不需要重启宿主 —— 先 flush 再摘除内存 store，然后删目录/投影/工作区记账并重扫两轮）。`confirmTitle` 必须等于面板 `/messages` 给出的会话标题；运行中 409；`mode` 非法 400；宿主不支持摘除时返回 `degraded:'detach-unavailable'` 并改为移入回收站 |
 | POST | `/api/message-ops/session/restore` | `{trashId}` 从回收站恢复目录与投影/工作区元数据 |
 | POST | `/api/message-ops/session/purge-all` | `{confirm: true, force?}` **一键清空回收站**：`confirm` 必须为 `true`（缺 → 400）；逐条部分成功，返回 `{total, purged[], deferred[], forced[], failed[]}`；`deferred` = 会话仍被宿主加载、重启后自动删；`force:true` 连这些也立即删；超过 500 条 → 413 |
 | POST | `/api/message-ops/session/restore-batch` | `{trashIds: [...]}` **批量还原**：按 `cascadeOf` 把「根在前、后代在后」排序后逐条恢复，逐条部分成功（缺失/损坏条目只进 `failed`），上限 500 → 413 |
@@ -2323,6 +2321,18 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `lockWaitTimeoutMs` | 10000 | 同会话写排队上限（0–300000；0=不限） |
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.74.0 变更摘要
+
+**会话管理入口收口**（按用户指令：设置页由「会话管理」代替「消息操作」；侧栏只留一个删除项）。
+
+| 项 | 改法 |
+| --- | --- |
+| 设置分区移除 | 删除 `settings.section`「Message ops」分区（回收站列表 / 会话清理 / 入口位置切换）；设置页只保留 `dsh-session-manager` 的「会话管理」 |
+| 侧栏删除项移除 | message-ops 不再注册 `contextMenus` 会话删除项、不再注入自绘兜底项、删除 86 对话框与侧栏观察器；会话删除统一由 `dsh-session-delete` 承担 |
+| 回收站入口兜底 | 旧偏好 `settings` 归一为 `floating`，回收站胶囊默认常驻（否则最后一个会话删掉后无入口） |
+| 死端点清理 | 删除仅被侧栏对话框使用的 `GET /api/message-ops/session/info` 路由 |
+| 保留 | 面板、消息级回撤/编辑/删除、面板回收站 Tab、浮层胶囊、面板底部整会话删除与批量/清空 API 均保留 |
 
 ## 0.73.0 变更摘要
 

@@ -4463,34 +4463,6 @@ export function apply(ctx, config) {
       }
       return purgeAllTrash(c, { ...opts, confirm: true, force: b.force === true })
     })
-    // 0.62.0：删除对话框的两级确认需要「面板同源」的确认标题与运行状态，
-    // 但不应该为此把整段 `/messages`（大日志可达数 MB）拉下来。只读 GET，
-    // 走同一套标题链（`resolveDeleteConfirmation` 与删除共用唯一实现）。
-    targetCtx.effect(
-      () =>
-        host.register({
-          kind: 'exact',
-          path: '/api/message-ops/session/info',
-          handler: async (req, res) => {
-            if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
-            if (!(await fence(targetCtx, req, res))) return
-            try {
-              const url = new URL(req.url || '/', 'http://localhost')
-              const sessionId = url.searchParams.get('sessionId') || ''
-              const { title, confirmTitle } = await resolveDeleteConfirmation(targetCtx, sessionId)
-              return sendJson(res, 200, {
-                ok: true,
-                session: { id: sessionId, title, confirmTitle },
-                running: isRunning(targetCtx, sessionId),
-              })
-            } catch (err) {
-              const pub = publicErrorOf(err, errorStatusOf(err))
-              return sendJson(res, pub.status, { ok: false, error: pub.error })
-            }
-          },
-        }),
-      'dsh-message-ops: session info route',
-    )
     sessionAction('/api/message-ops/session/restore', (c, b, opts) => restoreTrash(c, b.trashId, opts))
     // 0.64.0：`force` 是显式的危险动作 —— 宿主仍加载着会话时立刻删掉整个会话目录
     // （不删目录只删日志会被宿主下一次 `open(path,'a')` 重新创建成无 header 的半截
