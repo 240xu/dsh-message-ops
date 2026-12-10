@@ -22,6 +22,7 @@
 
 | 日期 | 版本 | 主题 | 报告 |
 | --- | --- | --- | --- |
+| 2026-12-10 | 0.75.3 | 回撤后失败回合/注入上下文残留 | [2026-12-10-0.75.3-revert-turn-chrome.md](2026-12-10-0.75.3-revert-turn-chrome.md) |
 | 2026-11-27 | 0.39.7 | 回撤/恢复/丢弃全流程 11 项 + 面板计数 | [2026-11-27-0.39.7-revert-restore.md](2026-11-27-0.39.7-revert-restore.md) |
 | 2026-11-29 | 0.40.4 | 并发写锁、部分失败可重试、回收站、frames/partial、console 0 | [2026-11-29-0.40.4-concurrency-trash.md](2026-11-29-0.40.4-concurrency-trash.md) |
 | 2026-11-29 | 0.46.1 | **P0**：0.2.3 服务隔离致 admit 抛错 → 全站 401；修复后 9 项 PASS | [2026-11-29-0.46.1-p0-service-isolation.md](2026-11-29-0.46.1-p0-service-isolation.md) |

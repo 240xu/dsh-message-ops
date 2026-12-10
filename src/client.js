@@ -6228,7 +6228,10 @@ window.__ModuleLoader__.load({
           // visible 在 live 路径下对 tool/call 恒 false → 拿它当判据会把整页工具行全藏，
           // 故这里连集合都不建（判据样本见 test/surface-visibility.test.js）。
           if (m.shadowed === true) shadowed.add(m.seq)
-          else if (m.turn != null) visibleTurns.add(String(m.turn))
+          // system/message 是系统提示（含 turn 号但从不出现在 transcript），
+          // 不能拿它作为「本轮还有可见消息」的证据，否则整轮回撤后
+          // turn-process / turn-error chrome 会残留。
+          else if (m.turn != null && m.type !== 'system/message') visibleTurns.add(String(m.turn))
         }
         // turnEnd 优先：它对「该 turn 内一条消息都没有」的情况仍然有效
         if (turnEnd) for (const k in turnEnd) if (Object.prototype.hasOwnProperty.call(turnEnd, k)) byTurn.set(k, turnEnd[k])
@@ -6324,6 +6327,42 @@ window.__ModuleLoader__.load({
           } else {
             shown++
             if (row.hasAttribute('hidden')) row.removeAttribute('hidden')
+          }
+        }
+        // 过程分组（data-step-process）没有 data-chat-node-key：例如
+        // 「已注入上下文」组。它挂在 data-chat-flow-key 的 input-message 上，
+        // 该输入消息被回撤时整组必须隐藏，否则失败回合的状态行没了、注入上下文还在。
+        if (typeof document !== 'undefined') {
+          var processRows = document.querySelectorAll('[data-step-process="true"]')
+          for (var p = 0; p < processRows.length; p++) {
+            var processRow = processRows[p]
+            if (processRow.hasAttribute('data-chat-node-key')) continue
+            var flowKey = processRow.getAttribute('data-chat-flow-key')
+            var shouldHideGroup = false
+            if (typeof flowKey === 'string' && flowKey !== '') {
+              try {
+                var parts = JSON.parse(flowKey)
+                if (Array.isArray(parts)) {
+                  for (var q = 0; q < parts.length; q++) {
+                    if (typeof parts[q] !== 'string') continue
+                    var partHit = seqOfNodeKey(parts[q], idx)
+                    if (partHit !== null && idx.shadowed.has(partHit.seq)) {
+                      shouldHideGroup = true
+                      break
+                    }
+                  }
+                }
+              } catch {
+                // Non-JSON flow key: leave the group visible rather than guess.
+              }
+            }
+            if (shouldHideGroup) {
+              hidden++
+              if (processRow.getAttribute('hidden') !== 'until-found') processRow.setAttribute('hidden', 'until-found')
+            } else {
+              shown++
+              if (processRow.hasAttribute('hidden')) processRow.removeAttribute('hidden')
+            }
           }
         }
         return { hidden, unresolved, shown }
