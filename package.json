@@ -1,6 +1,6 @@
 {
   "name": "@240xu/dsh-message-ops",
-  "version": "0.75.3",
+  "version": "0.75.4",
   "description": "DSH web 插件：消息级回滚 / 删除 / 恢复 / 分叉 / 编辑重发（补 dsh 官方没有的部分）。",
   "type": "module",
   "license": "MIT",
@@ -55,7 +55,7 @@
     "bench:gate": "node bench/gate.mjs"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": "^0.1.0-rc.6 || ^0.2.0-rc.1 || ^0.2.2-rc.5 || ^0.2.3-alpha.3",
-    "@deepseek-ai/dsh": "^0.1.0-rc.6 || ^0.2.0-rc.1 || ^0.2.2-rc.5 || ^0.2.3-alpha.3"
+    "@deepseek-ai/dsh-tools": "^0.1.0-rc.6 || ^0.2.0-rc.1 || ^0.2.2-rc.5 || ^0.2.3-alpha.3 || ^0.3.0-alpha.1",
+    "@deepseek-ai/dsh": "^0.1.0-rc.6 || ^0.2.0-rc.1 || ^0.2.2-rc.5 || ^0.2.3-alpha.3 || ^0.3.0-alpha.1"
   }
 }

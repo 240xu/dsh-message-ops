@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.75.3
+dsh plugin --profile web add @240xu/dsh-message-ops@0.75.4
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -48,12 +48,13 @@ dsh plugin --profile web add @240xu/dsh-message-ops@<新版本>
 
 ## 版本要点
 
-> **最新版本 0.75.3**：整轮回撤后，失败回合的状态卡片、动作栏和「已注入上下文」
+> **最新版本 0.75.4**：整轮回撤后，失败回合的状态卡片、动作栏和「已注入上下文」
 > 过程组不再残留；只保留可恢复的「待恢复」条。修复见
 > [验证报告](docs/verification/2026-12-10-0.75.3-revert-turn-chrome.md)。
-> 已在 **DSH 0.2.2-rc.5** 与 **0.2.3-alpha.4** 实测回撤/恢复/面板/旧宿主动作行，
-> 见 [RC 兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md)。
-> 版本摘要按版本倒序排在文末 → [0.75.3](#0753-变更摘要) · [0.74.0](#0740-变更摘要) ·
+> 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1**，已在三线上实测
+> 回撤/恢复/面板/旧宿主动作行，见
+> [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md)。
+> 版本摘要按版本倒序排在文末 → [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要) · [0.74.0](#0740-变更摘要) ·
 > [0.73.0](#0730-变更摘要) · [0.72.0](#0720-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
@@ -192,7 +193,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.75.3
+dsh plugin --profile web add @240xu/dsh-message-ops@0.75.4
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -264,7 +265,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.75.3
+dsh plugin --profile web add @240xu/dsh-message-ops@0.75.4
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2324,6 +2325,11 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `lockWaitTimeoutMs` | 10000 | 同会话写排队上限（0–300000；0=不限） |
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.75.4 变更摘要
+
+- 兼容声明扩展到 **DSH 0.3.0-alpha.1**；代码与 0.75.3 相同，仅放开 peer 范围，
+  避免升级到 0.3.0 后被版本豁免保护。
 
 ## 0.75.3 变更摘要
 
