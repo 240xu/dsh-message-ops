@@ -192,3 +192,36 @@ test('空/畸形 payload 不抛异常', () => {
   assert.equal(idx.total, 0)
   assert.equal(seqOfNodeKey(K.user('x'), idx), null)
 })
+
+test('整轮回撤后 system/message 不能把 turn chrome 留住', () => {
+  const idx = buildIndex([
+    { seq: 1, type: 'system/message', id: 'sys', shadowed: false, turn: 1 },
+    { seq: 9, type: 'user/message', id: 'u', shadowed: true, turn: 1 },
+    { seq: 10, type: 'developer/message', id: 'ctx', shadowed: true, turn: 1 },
+  ])
+  assert.equal(idx.visibleTurns.has('1'), false, '只剩 system/message 时 turn 1 的 chrome 必须藏')
+  assert.equal(idx.visibleTurns.has('2'), false)
+})
+
+test('被整轮回撤的 turn-process 行落下 hidden', () => {
+  const src = readSource()
+  const fn = new Function('seqOfNodeKey', blockAt(src, 'var applySurfaceVisibility = ') + '; return applySurfaceVisibility')(seqOfNodeKey)
+  const idx = buildIndex([
+    { seq: 1, type: 'system/message', id: 'sys', shadowed: false, turn: 1 },
+    { seq: 9, type: 'user/message', id: 'u', shadowed: true, turn: 1 },
+    { seq: 10, type: 'developer/message', id: 'ctx', shadowed: true, turn: 1 },
+  ])
+  let hidden = null
+  const row = {
+    getAttribute: (name) => (name === 'data-chat-node-key' ? '12:turn-process1' : null),
+    hasAttribute: (name) => hidden !== null,
+    getAttributeHidden: () => hidden,
+    setAttribute: (name, value) => { if (name === 'hidden') hidden = value },
+    removeAttribute: () => { hidden = null },
+  }
+  // hasAttribute is called with 'hidden'; adapt to the closure variable.
+  row.hasAttribute = () => hidden !== null
+  const out = fn([row], idx)
+  assert.equal(out.hidden, 1, 'turn-process 必须被判为隐藏')
+  assert.equal(hidden, 'until-found')
+})

@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.74.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.75.3
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -48,10 +48,11 @@ dsh plugin --profile web add @240xu/dsh-message-ops@<新版本>
 
 ## 版本要点
 
-> **最新版本 0.68.3**：回撤「秒响应」（服务端 stage → 发消息前提交）+ 写操作幂等
-> （`opId`）+ 删除菜单红字与勾选确认 + 批量删除/一键清空/批量还原 + 极端条件整改。
-> 完整摘要按时间升序排在文末 → [0.68.3](#0683-变更摘要) · [0.68.0](#0680-变更摘要) ·
-> [0.67.0](#0670-变更摘要) · [0.66.0](#0660-变更摘要)。
+> **最新版本 0.75.3**：整轮回撤后，失败回合的状态卡片、动作栏和「已注入上下文」
+> 过程组不再残留；只保留可恢复的「待恢复」条。修复见
+> [验证报告](docs/verification/2026-12-10-0.75.3-revert-turn-chrome.md)。
+> 版本摘要按版本倒序排在文末 → [0.75.3](#0753-变更摘要) · [0.74.0](#0740-变更摘要) ·
+> [0.73.0](#0730-变更摘要) · [0.72.0](#0720-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -189,7 +190,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.74.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.75.3
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -261,7 +262,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.74.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.75.3
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2321,6 +2322,19 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `lockWaitTimeoutMs` | 10000 | 同会话写排队上限（0–300000；0=不限） |
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.75.3 变更摘要
+
+- **回撤后失败回合不再残留**：整轮回撤后，`visibleTurns` 不再把
+  `system/message`（系统提示）当成「本轮还有可见消息」，因此 `turn-process` /
+  `turn-error` chrome（处理失败卡片、复制/点赞/分享/数据库/时间动作栏）会随回合隐藏。
+- **「已注入上下文」过程组隐藏**：这类 `data-step-process` 组没有
+  `data-chat-node-key`，只有 `data-chat-flow-key`；现在按 flow-key 里的
+  `input-message` 命中 `shadowed` 时整组设为 `hidden="until-found"`，恢复时解除。
+- 回归：`surface-visibility` 11/11、相关客户端锁 36/36 PASS；demo 失败回合回撤后
+  只剩 `1 轮待恢复（共 4 条仍被回撤）`。
+
+> [验证报告](docs/verification/2026-12-10-0.75.3-revert-turn-chrome.md)。
 
 ## 0.74.0 变更摘要
 
