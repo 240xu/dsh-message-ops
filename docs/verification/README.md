@@ -22,6 +22,7 @@
 
 | 日期 | 版本 | 主题 | 报告 |
 | --- | --- | --- | --- |
+| 2026-12-12 | 0.75.3 | RC 0.2.2-rc.5 / alpha 0.2.3-alpha.4 兼容性：单代码线 PASS，manager 0.2.7 configEditor 回退 | [2026-12-12-0.2.2-rc.5-compat.md](2026-12-12-0.2.2-rc.5-compat.md) |
 | 2026-12-10 | 0.75.3 | 回撤后失败回合/注入上下文残留 | [2026-12-10-0.75.3-revert-turn-chrome.md](2026-12-10-0.75.3-revert-turn-chrome.md) |
 | 2026-11-27 | 0.39.7 | 回撤/恢复/丢弃全流程 11 项 + 面板计数 | [2026-11-27-0.39.7-revert-restore.md](2026-11-27-0.39.7-revert-restore.md) |
 | 2026-11-29 | 0.40.4 | 并发写锁、部分失败可重试、回收站、frames/partial、console 0 | [2026-11-29-0.40.4-concurrency-trash.md](2026-11-29-0.40.4-concurrency-trash.md) |
