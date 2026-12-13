@@ -38,12 +38,9 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 合并版（0.76.0，npm 单包安装）
 
-0.76.0 起，安装一个 `@240xu/dsh-message-ops` 就同时得到消息操作、会话管理、侧栏删除。
-bundle 仍然只有一个，manager/delete 是内部依赖，不注册独立 bundle：
-
-```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.76.0
-```
+0.76.0 起，安装一个 `@240xu/dsh-message-ops` 就同时得到消息操作、会话管理、侧栏删除
+（安装命令见上方「快速安装」）。bundle 仍然只有一个，manager/delete 是内部依赖，
+不注册独立 bundle：
 
 - 内部依赖：`@240xu/dsh-session-manager` **0.2.9**、`@240xu/dsh-session-delete` **0.1.6**（npm 自动安装）；
 - 一个 bundle 同时提供 Message ops 面板、设置「会话管理」和侧栏「Archive / delete session」；
