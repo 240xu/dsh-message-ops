@@ -6,13 +6,14 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 
 ## 快速安装（10 秒）
 
-**一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
+**一条命令装好；DSH 0.3.0-rc.1 实测热加载，页面未生效时再重启。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
 dsh plugin --profile web add @240xu/dsh-message-ops@0.76.0
 ```
 
-装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
+装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
+（Ctrl+C 停掉当前 `dsh web` 或桌面端，再按平时命令启动）。
 
 装完自检（可选，30 秒；三条都应是期望值，在 `~/.dsh/profiles/web` 下执行）：
 
@@ -189,8 +190,9 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.76.0
 > 本包发布在 npm（`registry.npmjs.org`）**只是分发载体**，让 `dsh plugin add` 能取到包，
 > 不构成 npm 安装的许可。
 
-零 npm 依赖（只用 `node:fs` / `node:zlib` / `node:path` / `node:url`；zstd 压缩走
-Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows 通用）。
+运行时只使用 Node 内建模块（`node:fs` / `node:zlib` / `node:path` / `node:url`；
+zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows 通用）。
+0.76.0 另有两个内部 npm 依赖（manager/delete），由 `dsh plugin add` 自动安装。
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
@@ -202,7 +204,8 @@ dsh plugin --profile web add C:/path/to/dsh-message-ops
 
 `--profile` 的值按实际 profile 填（Web 端通常是 `web`，桌面端是 `desktop`）。写
 `@latest` 不一定拿到你要的版本（作者可能把稳定线放在 latest），且 pnpm 会把版本存成 `^`；
-**要精确版本就显式写 `@<版本>`**。装完**重启 DSH 进程**（JS 模块代换不热加载）。
+**要精确版本就显式写 `@<版本>`**。装完先刷新页面；DSH 0.3.0-rc.1 实测热加载，
+若路由或设置页仍未出现再重启进程。
 
 ```sh
 # 卸载
