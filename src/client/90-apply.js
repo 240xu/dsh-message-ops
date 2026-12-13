@@ -99,6 +99,9 @@
         ),
       )
       installUserRevertInjector()
+      // 代码级合并：会话管理 / 侧栏删除的客户端插件在同一模块/同一 ctx 内装配。
+      __mergedManagerClient.apply(ctx)
+      __mergedDeleteClient.apply(ctx)
     }
 
     return {

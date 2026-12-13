@@ -43,12 +43,19 @@ test('OpsPanel 的 hook 全部在 `if (!open) return null` 之前（React #310�
 })
 
 test('每个 ref 的首次使用必须晚于 useRef 声明（防 TDZ 崩组件）', () => {
-  const decls = [...src.matchAll(/const\s+([A-Za-z_$][\w$]*)\s*=\s*useRef\s*\(/g)].map(m => ({ name: m[1], at: m.index }))
+  // 合并进来的 manager/delete 客户端各有独立 IIFE 作用域；全局按变量名配对会
+  // 把 message-ops 的同名 ref 与它们混在一起（假阳性）。这里只检查 message-ops
+  // 自身片段；合并客户端在浏览器装配测试中单独验证。
+  const mergedStart = src.indexOf('// ══ 86-merged-clients')
+  const mergedEnd = src.indexOf('// ══ 87-trash-shared', mergedStart)
+  assert.ok(mergedStart >= 0 && mergedEnd > mergedStart, '找不到合并客户端片段边界')
+  const own = src.slice(0, mergedStart) + src.slice(mergedEnd)
+  const decls = [...own.matchAll(/const\s+([A-Za-z_$][\w$]*)\s*=\s*useRef\s*\(/g)].map(m => ({ name: m[1], at: m.index }))
   assert.ok(decls.length > 0, '找不到任何 useRef 声明')
   const bad = []
   for (const d of decls) {
     // `X.current` 或 `X.current =` 的首次出现
-    const use = new RegExp(`\\b${d.name}\\.current\\b`).exec(src)
+    const use = new RegExp(`\\b${d.name}\\.current\\b`).exec(own)
     if (use && use.index < d.at) bad.push(`${d.name}（首次使用 ${use.index} < 声明 ${d.at}）`)
   }
   assert.deepEqual(bad, [], `ref 在声明前被使用（TDZ）：${bad.join('; ')}`)

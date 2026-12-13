@@ -1,0 +1,368 @@
+/**
+ * dsh-session-manager — Host half.
+ *
+ * Owns the `/session-manager/api` JSON endpoint used by the Settings section:
+ *   list        { }                 → every stored/live session row
+ *   details     { sessionId }       → bounded per-session snapshot
+ *   archive     { sessionId }       → add to the workspace archive set
+ *   unarchive   { sessionId }       → remove from the archive set
+ *   delete      { sessionId }       → shared deletion implementation
+ *   delete-file { sessionId, path } → delete one produced file
+ *   open-folder { sessionId }       → open the record directory in the OS
+ *   folder-path { sessionId }       → record directory path (legacy helper)
+ *   session-file-path { sessionId } → exact stored log-file path
+ *   agent-tools { }                 → state of the two optional agent-tool switches
+ *   set-agent-tool { id, enabled }  → enable/disable one optional agent tool
+ *
+ * The endpoint trusts the Host's route admission completely (Host/Origin
+ * fencing and authentication are the Harness's responsibility); this plugin
+ * adds no request-trust fence of its own.
+ *
+ * @module dsh-session-manager
+ */
+import z from '@deepseek-ai/schemastery'
+import { stat } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { dirname } from 'node:path'
+import {
+  OpsError,
+  assertSessionId,
+  buildDetails,
+  captureServices,
+  findSessionDirs,
+  listSessions,
+  sessionLogFilePath,
+  serviceOf,
+  sessionExists,
+  snapshotOf,
+  variantsOf,
+} from './session-data.js'
+import { deleteProducedFile, deleteSession } from './delete-core.js'
+import { agentToolsState, setAgentTool } from './agent-tools.js'
+
+const name = 'dsh-session-manager'
+/** No hard service dependency: every service is captured through `ctx.inject`. */
+const inject = []
+/** Empty configuration schema: the plugin owns no loader config. */
+const Config = z.object({})
+
+/** Methods the endpoint answers; anything else is a 404. */
+const API_METHODS = new Set(['list', 'details', 'archive', 'unarchive', 'delete', 'delete-file', 'open-folder', 'folder-path', 'session-file-path', 'agent-tools', 'set-agent-tool'])
+/** JSON request bodies above this size are rejected. */
+const MAX_BODY_BYTES = 1024 * 1024
+/** Repeated "open folder" clicks on one directory inside this window are ignored. */
+const OPEN_FOLDER_THROTTLE_MS = 500
+
+/**
+ * Read one HTTP header as a string.
+ * @param headers - incoming headers.
+ * @param key - lowercase header name.
+ * @returns the value, or `undefined`.
+ */
+function headerValue(headers, key) {
+  const value = headers[key]
+  if (typeof value === 'string') return value
+  if (Array.isArray(value) && typeof value[0] === 'string') return value[0]
+  return undefined
+}
+
+/**
+ * Write one JSON response.
+ * @param res - response to own.
+ * @param status - HTTP status.
+ * @param body - JSON-serializable body.
+ * @returns nothing.
+ */
+function sendJson(res, status, body) {
+  if (res.headersSent) return
+  res.writeHead(status, { 'content-type': 'application/json' })
+  res.end(JSON.stringify(body))
+}
+
+/**
+ * Write the success envelope.
+ * @param res - response to own.
+ * @param value - payload.
+ * @returns nothing.
+ */
+function sendOk(res, value) {
+  sendJson(res, 200, { ok: true, value })
+}
+
+/**
+ * Write the failure envelope.
+ * @param res - response to own.
+ * @param error - thrown value.
+ * @returns nothing.
+ */
+function sendFailure(res, error) {
+  const status = error instanceof OpsError ? error.status : 500
+  const code = error instanceof OpsError ? error.code : 'internal'
+  const message = error instanceof Error ? error.message : String(error)
+  sendJson(res, status, { ok: false, error: { code, message } })
+}
+
+/**
+ * Read and parse one JSON request body.
+ * @param req - incoming request.
+ * @returns the parsed object.
+ * @throws {OpsError} 415/413/400 for an unusable body.
+ */
+async function readJsonBody(req) {
+  const contentType = headerValue(req.headers, 'content-type')
+  if (contentType !== undefined && !/^application\/json\b/i.test(contentType.trim())) {
+    throw new OpsError('content-type must be application/json', 415, 'unsupported-media-type')
+  }
+  const chunks = []
+  let total = 0
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+    total += buffer.length
+    if (total > MAX_BODY_BYTES) throw new OpsError('request body too large', 413, 'body-too-large')
+    chunks.push(buffer)
+  }
+  const raw = Buffer.concat(chunks).toString('utf8')
+  if (raw.trim() === '') return {}
+  try {
+    const parsed = JSON.parse(raw)
+    return parsed !== null && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    throw new OpsError('invalid JSON body', 400, 'bad-json')
+  }
+}
+
+/**
+ * Archive one session through the registry's serialized public method.
+ * @param ctx - plugin context.
+ * @param id - session id in either spelling.
+ * @returns the spelling the registry accepted.
+ * @throws {OpsError} 404/409 on unknown or active sessions.
+ */
+async function archiveSession(ctx, id) {
+  const registry = serviceOf(ctx, 'workspaceRegistry')
+  if (registry === undefined || typeof registry.archiveSession !== 'function') {
+    throw new OpsError('this Harness cannot archive sessions', 501, 'unsupported')
+  }
+  if (!(await sessionExists(ctx, id))) throw new OpsError('session not found', 404, 'session-not-found')
+  let lastError
+  for (const variant of variantsOf(id)) {
+    try {
+      await registry.archiveSession(variant)
+      return { sessionId: variant, archived: true }
+    } catch (error) {
+      if (error?.name === 'WorkspaceActiveSessionError') {
+        throw new OpsError('session is running; stop it before archiving', 409, 'session-active')
+      }
+      if (error?.name === 'WorkspaceUnknownSessionError') {
+        lastError = error
+        continue
+      }
+      throw new OpsError(error instanceof Error ? error.message : String(error), 500, 'archive-failed')
+    }
+  }
+  throw new OpsError(lastError instanceof Error ? lastError.message : 'session not found', 404, 'session-not-found')
+}
+
+/**
+ * Remove one session from the registry-global archive set. Every spelling is
+ * tried because the registry stores whichever spelling the Host recorded.
+ * @param ctx - plugin context.
+ * @param id - session id.
+ * @returns `{ sessionId, archived: false }`.
+ * @throws {OpsError} 501 when the registry cannot unarchive.
+ */
+async function unarchiveSession(ctx, id) {
+  const registry = serviceOf(ctx, 'workspaceRegistry')
+  if (registry === undefined || typeof registry.unarchiveSession !== 'function') {
+    throw new OpsError('this Harness cannot unarchive sessions', 501, 'unsupported')
+  }
+  for (const variant of variantsOf(id)) {
+    try {
+      await registry.unarchiveSession(variant)
+    } catch (error) {
+      if (error?.name === 'WorkspaceUnknownSessionError') continue
+      throw new OpsError(error instanceof Error ? error.message : String(error), 500, 'unarchive-failed')
+    }
+  }
+  return { sessionId: id, archived: false }
+}
+
+/** Last directory opened by this process, for click throttling. */
+let lastOpenedDir = ''
+/** Time of the last accepted open request. */
+let lastOpenedAt = 0
+
+/**
+ * Open a directory in the operating system's file manager.
+ * @param dir - absolute directory.
+ * @returns `{ throttled: true }` when the same directory was opened moments ago.
+ * @throws {OpsError} 500 when the command cannot be spawned.
+ */
+function openInFileManager(dir) {
+  const now = Date.now()
+  if (dir === lastOpenedDir && now - lastOpenedAt < OPEN_FOLDER_THROTTLE_MS) return { throttled: true }
+  lastOpenedDir = dir
+  lastOpenedAt = now
+  const command = process.platform === 'win32' ? 'explorer' : process.platform === 'darwin' ? 'open' : 'xdg-open'
+  return new Promise((resolveOpen, rejectOpen) => {
+    let settled = false
+    const child = spawn(command, [dir], { detached: true, stdio: 'ignore', shell: false })
+    child.once('error', (error) => {
+      if (settled) return
+      settled = true
+      rejectOpen(new OpsError(`cannot open the file manager: ${error.message}`, 500, 'open-failed'))
+    })
+    child.once('spawn', () => {
+      if (settled) return
+      settled = true
+      resolveOpen({})
+    })
+    child.unref()
+  })
+}
+
+/**
+ * Resolve one session's record directory.
+ * @param ctx - plugin context.
+ * @param id - session id.
+ * @returns the existing directory path.
+ * @throws {OpsError} 404 when the directory does not exist.
+ */
+async function resolveSessionFolder(ctx, id) {
+  const dirs = await findSessionDirs(id)
+  if (dirs.length === 0) {
+    const snapshot = await snapshotOf(ctx, id)
+    const location = snapshot?.location?.path
+    if (typeof location === 'string') dirs.push(dirname(location))
+  }
+  if (dirs.length === 0) throw new OpsError('session record folder not found', 404, 'folder-not-found')
+  const dir = dirs[0]
+  let info
+  try {
+    info = await stat(dir)
+  } catch {
+    throw new OpsError('session record folder not found (it may have been deleted)', 404, 'folder-not-found')
+  }
+  if (!info.isDirectory()) throw new OpsError('session record path is not a directory', 404, 'folder-not-found')
+  return dir
+}
+
+/**
+ * Return one session's record directory without opening the OS file manager.
+ * @param ctx - plugin context.
+ * @param id - session id.
+ * @returns the directory.
+ * @throws {OpsError} 404 when the directory does not exist.
+ */
+async function sessionFolderPath(ctx, id) {
+  const path = await resolveSessionFolder(ctx, id)
+  return { sessionId: id, path }
+}
+
+/**
+ * Open one session's record directory.
+ * @param ctx - plugin context.
+ * @param id - session id.
+ * @returns the directory and whether the OS call was throttled.
+ * @throws {OpsError} 404 when the directory does not exist.
+ */
+async function openSessionFolder(ctx, id) {
+  const dir = await resolveSessionFolder(ctx, id)
+  const result = await openInFileManager(dir)
+  return { sessionId: id, path: dir, opened: true, ...result }
+}
+
+/**
+ * Dispatch one whitelisted API method.
+ * @param ctx - plugin context.
+ * @param method - validated method name.
+ * @param payload - parsed JSON body.
+ * @returns the method's value.
+ */
+async function dispatch(ctx, method, payload) {
+  if (method === 'list') return await listSessions(ctx)
+  if (method === 'delete-file') {
+    const path = typeof payload.path === 'string' ? payload.path : ''
+    if (path === '') throw new OpsError('path is required', 400, 'bad-request')
+    const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : ''
+    if (sessionId === '') throw new OpsError('sessionId is required', 400, 'bad-request')
+    return await deleteProducedFile(ctx, path, sessionId)
+  }
+  if (method === 'agent-tools') return agentToolsState(ctx)
+  if (method === 'set-agent-tool') return await setAgentTool(ctx, payload.id, payload.enabled)
+  const sessionId = assertSessionId(payload.sessionId)
+  switch (method) {
+    case 'details':
+      return await buildDetails(ctx, sessionId)
+    case 'archive':
+      return await archiveSession(ctx, sessionId)
+    case 'unarchive':
+      return await unarchiveSession(ctx, sessionId)
+    case 'delete':
+      return await deleteSession(ctx, sessionId)
+    case 'open-folder':
+      return await openSessionFolder(ctx, sessionId)
+    case 'folder-path':
+      return await sessionFolderPath(ctx, sessionId)
+    case 'session-file-path':
+      return { sessionId, path: await sessionLogFilePath(ctx, sessionId) }
+    default:
+      throw new OpsError(`unknown session manager method "${method}"`, 404, 'not-found')
+  }
+}
+
+/**
+ * Handle one HTTP request under `/session-manager/api`.
+ * @param ctx - plugin context.
+ * @param req - incoming request.
+ * @param res - response to own.
+ * @returns nothing.
+ */
+async function handleRequest(ctx, req, res) {
+  if (req.method !== 'POST') {
+    sendFailure(res, new OpsError('method not allowed', 405, 'method-error'))
+    return
+  }
+  const pathname = new URL(req.url ?? '/', 'http://dsh.internal').pathname
+  const method = pathname.startsWith('/session-manager/api/') ? pathname.slice('/session-manager/api/'.length) : ''
+  if (method === '' || method.includes('/')) {
+    sendFailure(res, new OpsError('unknown session manager method', 404, 'not-found'))
+    return
+  }
+  if (!API_METHODS.has(method)) {
+    sendFailure(res, new OpsError(`unknown session manager method "${method}"`, 404, 'not-found'))
+    return
+  }
+  try {
+    const payload = await readJsonBody(req)
+    const value = await dispatch(ctx, method, payload)
+    sendOk(res, value)
+  } catch (error) {
+    sendFailure(res, error)
+  }
+}
+
+/**
+ * Register the plugin's HTTP endpoint once a web surface exists.
+ * @param ctx - plugin context.
+ * @returns nothing.
+ */
+function apply(ctx) {
+  captureServices(ctx, ['sessions', 'sessionPersistence', 'workspaceRegistry', 'storageDomain', 'agents', 'configEditor'])
+  try {
+    ctx.inject(['webServer'], (sub) => {
+      sub.effect(() => sub.webServer.register({
+        kind: 'prefix',
+        path: '/session-manager/api',
+        handler: async (req, res) => {
+          await handleRequest(ctx, req, res)
+        },
+      }), 'dsh-session-manager: /session-manager/api routes')
+    })
+  } catch {
+    // No web surface in this composition: the plugin still loads for the shared
+    // deletion core consumed by dsh-session-delete.
+  }
+}
+
+export { Config, apply, inject, name }

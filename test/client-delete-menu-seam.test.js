@@ -57,3 +57,14 @@ test('打开会话行菜单也不再注入自绘删除项（无侧栏安装记�
     h.dispose()
   }
 })
+
+test('代码级合并：session-manager / session-delete 客户端的槽在同一模块内注册', () => {
+  const h = mountClient(src, { fetch: okFetch })
+  try {
+    assert.equal(h.slots.has('session-manager'), true, '设置「会话管理」分区必须由本模块注册')
+    assert.equal(h.slots.has('session-delete'), true, '侧栏删除菜单必须由本模块注册')
+    assert.equal(h.slots.has('session-delete-dialog'), true, '删除确认弹窗必须由本模块注册')
+  } finally {
+    h.dispose()
+  }
+})

@@ -206,7 +206,19 @@ test('apply：无 webServer、无 tools 时走 inject 等待，不抛错', () =>
   assert.doesNotThrow(() => apply(ctx))
   // 0.37.4：新增会话/agents 服务预捕获（inject 命名空间是唯一可靠取法）
   // 0.62.0：默认不注册 agent 工具 → 不再有 ['tools'] 注入等待。
-  assert.deepEqual(ctx.injects.map((i) => i[0]), [['sessions'], ['agents'], ['webServer']])
+  assert.deepEqual(ctx.injects.map((i) => i[0]), [
+    ['sessions'],
+    ['agents'],
+    ['webServer'],
+    // 代码级合并后的 session-manager 捕获（同一 ctx 内装配）
+    ['sessions'],
+    ['sessionPersistence'],
+    ['workspaceRegistry'],
+    ['storageDomain'],
+    ['agents'],
+    ['configEditor'],
+    ['webServer'],
+  ])
   assert.equal(ctx.registrations.length, 0)
 })
 

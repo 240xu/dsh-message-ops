@@ -140,6 +140,11 @@ import {
   maskSessionId,
 } from './errors.js'
 
+// 代码级合并：原 dsh-session-manager / dsh-session-delete 的宿主实现已作为
+// 本包内部模块维护；下面在同一个 ctx 内装配，不再依赖外部插件行或 npm 依赖。
+import { apply as sessionManagerApply } from './merged/manager/index.js'
+import { apply as sessionDeleteApply } from './merged/delete/index.js'
+
 export const name = 'dsh-message-ops'
 // 保持 inject 为空：tools 是可选增强而非硬依赖（cordis 的 inject 是
 // 硬依赖声明，缺服务会让整个插件 apply 永远不执行）。工具注册在
@@ -4531,6 +4536,15 @@ export function apply(ctx, config) {
   // 0.62.0：模型侧工具默认关闭（见 validateConfig 的 exposeAgentTool 注释）。
   if (__cfg.exposeAgentTool) registerToolTolerantly(ctx)
   else console.log('[message-ops] agent tool disabled (config.exposeAgentTool=false)')
+
+  // 代码级合并：会话管理 Host 路由与原 dsh-session-delete 的 Host 装配。
+  // 两者都直接使用本插件的 ctx；客户端也由同一个 client bundle 装配。
+  try { sessionManagerApply(ctx) } catch (err) {
+    console.warn('[message-ops] merged session-manager apply failed:', err && err.message ? err.message : String(err))
+  }
+  try { sessionDeleteApply(ctx, { exposeAgentTool: false }) } catch (err) {
+    console.warn('[message-ops] merged session-delete apply failed:', err && err.message ? err.message : String(err))
+  }
 
   // 0.66.0（opencode 级回撤）：`agent/pre-step` 是 DSH 的 `prompt() → cleanup()`。
   // 该会话还有未提交 stage → 先提交，再放行这一轮（模型永远看不到未提交的回撤）。

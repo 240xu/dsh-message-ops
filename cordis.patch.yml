@@ -1,9 +1,6 @@
-# dsh-message-ops bundle layer: inserts message-ops plus the session management
-# and session-delete rows so one bundle provides all three entry points.
+# dsh-message-ops bundle layer: one row now carries the message ops panel plus the
+# code-merged session manager and sidebar delete entry points. No separate plugin
+# package or extra bundle row is required.
 - insert:
     - id: dsh-message-ops
       name: '@240xu/dsh-message-ops'
-    - id: dsh-session-manager
-      name: '@240xu/dsh-session-manager'
-    - id: dsh-session-delete
-      name: '@240xu/dsh-session-delete'
