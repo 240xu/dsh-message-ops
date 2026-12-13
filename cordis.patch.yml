@@ -4,6 +4,6 @@
     - id: dsh-message-ops
       name: '@240xu/dsh-message-ops'
     - id: dsh-session-manager
-      name: 'dsh-session-manager'
+      name: '@240xu/dsh-session-manager'
     - id: dsh-session-delete
-      name: 'dsh-session-delete'
+      name: '@240xu/dsh-session-delete'

@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好，重启 DSH 生效。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.75.4
+dsh plugin --profile web add @240xu/dsh-message-ops@0.76.0
 ```
 
 装完**重启 DSH 进程**（Ctrl+C 停掉当前的 `dsh web` 或桌面端，再按平时的命令启动；JS 模块不热加载）。
@@ -35,45 +35,28 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 | 面板回收站 Tab / 浮层胶囊 | 回收站（恢复 / 永久删除 / 一键清空） |
 | 设置 → **会话管理** | 全部/归档会话列表、搜索、归档/移出归档、批量删除、目录与文件管理 |
 
-## 本机合并版（0.75.5，一个 bundle）
+## 合并版（0.76.0，npm 单包安装）
 
-当前本机部署使用一个合并 tarball，把消息操作、会话管理、侧栏删除收进同一个
-`@240xu/dsh-message-ops` bundle；`dsh.profile.bundles` 只有这一项，不再分别安装
-`dsh-session-manager` / `dsh-session-delete`：
+0.76.0 起，安装一个 `@240xu/dsh-message-ops` 就同时得到消息操作、会话管理、侧栏删除。
+bundle 仍然只有一个，manager/delete 是内部依赖，不注册独立 bundle：
 
 ```sh
-dsh plugin --profile web add /home/dsh/plugin-tarballs/240xu-dsh-message-ops-0.75.5.tgz \
-  --registry=https://registry.npmjs.org
+dsh plugin --profile web add @240xu/dsh-message-ops@0.76.0
 ```
 
-- 内部依赖 manager **0.2.8**、delete **0.1.5**，只作为 message-ops 的依赖安装，不注册独立 bundle；
+- 内部依赖：`@240xu/dsh-session-manager` **0.2.9**、`@240xu/dsh-session-delete` **0.1.6**（npm 自动安装）；
 - 一个 bundle 同时提供 Message ops 面板、设置「会话管理」和侧栏「Archive / delete session」；
-- 删除 message-ops 会同时移除这三个入口；不要再单独安装或删除 manager/delete bundle；
-- 该 tarball 带本机绝对 `file:` 依赖，**不发布到 npm**；npm 上的 0.75.4 仍是独立三包形态。
-
-
-
-卸载与升级：
-
-```sh
-dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@<新版本>
-```
-
-> **升级必须先 `remove` 再 `add`**：对已存在的依赖再 `add` 一次不会补进 `dsh.profile.bundles`，
-> 表现为「装了新版本但没生效」。为什么只能用 `dsh plugin`（不能用 npm 装）、三条验收的完整口径、
-> npm 误装后的迁移步骤：见下方 **「安装细节（为什么必须用 dsh plugin，不要用 npm）」**。
+- 删除 message-ops 会同时移除这三个入口；不要单独安装/删除内部包；
+- 已在全新 profile 上验证：一条命令安装后 `dsh.profile.bundles` 只有 message-ops，boot 同时加载三个 client。
 
 ## 版本要点
 
-> **最新公开版本 0.75.4**：整轮回撤后，失败回合的状态卡片、动作栏和「已注入上下文」
-> 过程组不再残留；只保留可恢复的「待恢复」条。修复见
+> **最新版本 0.76.0**：一个 npm 包安装全部入口（消息操作 + 会话管理 + 侧栏删除）；
+> 回撤后失败回合、动作栏和「已注入上下文」不残留。修复见
 > [验证报告](docs/verification/2026-12-10-0.75.3-revert-turn-chrome.md)。
-> 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.1**，已在四线上实测
-> 回撤/恢复/面板/旧宿主动作行，见
-> [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md)。
-> **本机部署版本 0.75.5** 是合并 bundle（见上）；版本摘要按版本倒序 →
-> [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要) · [0.74.0](#0740-变更摘要)。
+> 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.1**，已在四线上实测，
+> 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md)。
+> 版本摘要按版本倒序 → [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -211,7 +194,7 @@ Node 内建 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.75.4
+dsh plugin --profile web add @240xu/dsh-message-ops@0.76.0
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -283,7 +266,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.75.4
+dsh plugin --profile web add @240xu/dsh-message-ops@0.76.0
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2343,6 +2326,13 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `lockWaitTimeoutMs` | 10000 | 同会话写排队上限（0–300000；0=不限） |
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.76.0 变更摘要
+
+- **npm 单包安装**：安装 `@240xu/dsh-message-ops@0.76.0` 即包含 manager/delete；
+  内部包改为 `@240xu/dsh-session-manager@0.2.9`、`@240xu/dsh-session-delete@0.1.6`。
+- 一个 profile bundle 注册三条 host row；全新 profile 实测一条命令安装，boot 同时加载三个 client。
+- 仍复用 manager 的 `delete-core`，没有复制删除实现。
 
 ## 0.75.5 变更摘要
 
