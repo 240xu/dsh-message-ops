@@ -32,8 +32,26 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 | 位置 | 用途 |
 | --- | --- |
 | 会话头部 **Message ops** 按钮 | 消息面板：回滚到任意消息 / 只删一条 / 恢复 / 编辑并重发 / 回收站 |
-| 面板回收站 Tab / 浮层胶囊 | 回收站（恢复 / 永久删除 / 一键清空）；设置分区已移交 dsh-session-manager |
-| 设置 → **会话管理**（由 `dsh-session-manager` 提供） | 全部/归档会话列表、搜索、归档/移出归档、批量删除、目录与文件管理 |
+| 面板回收站 Tab / 浮层胶囊 | 回收站（恢复 / 永久删除 / 一键清空） |
+| 设置 → **会话管理** | 全部/归档会话列表、搜索、归档/移出归档、批量删除、目录与文件管理 |
+
+## 本机合并版（0.75.5，一个 bundle）
+
+当前本机部署使用一个合并 tarball，把消息操作、会话管理、侧栏删除收进同一个
+`@240xu/dsh-message-ops` bundle；`dsh.profile.bundles` 只有这一项，不再分别安装
+`dsh-session-manager` / `dsh-session-delete`：
+
+```sh
+dsh plugin --profile web add /home/dsh/plugin-tarballs/240xu-dsh-message-ops-0.75.5.tgz \
+  --registry=https://registry.npmjs.org
+```
+
+- 内部依赖 manager **0.2.8**、delete **0.1.5**，只作为 message-ops 的依赖安装，不注册独立 bundle；
+- 一个 bundle 同时提供 Message ops 面板、设置「会话管理」和侧栏「Archive / delete session」；
+- 删除 message-ops 会同时移除这三个入口；不要再单独安装或删除 manager/delete bundle；
+- 该 tarball 带本机绝对 `file:` 依赖，**不发布到 npm**；npm 上的 0.75.4 仍是独立三包形态。
+
+
 
 卸载与升级：
 
@@ -48,14 +66,14 @@ dsh plugin --profile web add @240xu/dsh-message-ops@<新版本>
 
 ## 版本要点
 
-> **最新版本 0.75.4**：整轮回撤后，失败回合的状态卡片、动作栏和「已注入上下文」
+> **最新公开版本 0.75.4**：整轮回撤后，失败回合的状态卡片、动作栏和「已注入上下文」
 > 过程组不再残留；只保留可恢复的「待恢复」条。修复见
 > [验证报告](docs/verification/2026-12-10-0.75.3-revert-turn-chrome.md)。
-> 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1**，已在三线上实测
+> 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.1**，已在四线上实测
 > 回撤/恢复/面板/旧宿主动作行，见
 > [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md)。
-> 版本摘要按版本倒序排在文末 → [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要) · [0.74.0](#0740-变更摘要) ·
-> [0.73.0](#0730-变更摘要) · [0.72.0](#0720-变更摘要)。
+> **本机部署版本 0.75.5** 是合并 bundle（见上）；版本摘要按版本倒序 →
+> [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要) · [0.74.0](#0740-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -2325,6 +2343,15 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `lockWaitTimeoutMs` | 10000 | 同会话写排队上限（0–300000；0=不限） |
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.75.5 变更摘要
+
+- **合并 bundle**：`@240xu/dsh-message-ops` 通过内部依赖和 `cordis.patch.yml`
+  同时注册 message-ops、`dsh-session-manager`、`dsh-session-delete` 三条 host row；
+  profile 只保留一个 bundle，客户端仍加载三个 client module。
+- 目的是消除“删除、归档、会话管理分散在三个插件”的误删风险；会话管理/侧栏删除
+  仍复用 `dsh-session-manager/delete-core`，没有复制删除实现。
+- 兼容 DSH **0.3.0-rc.1**；本机部署使用本地 tarball，未发布 npm。
 
 ## 0.75.4 变更摘要
 
