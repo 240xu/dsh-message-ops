@@ -54,7 +54,7 @@ test('工具描述不再声称「隐藏行没有正文」（与真实行为相�
   // 工具输出没有 fullText（只渲染 snippet）—— 描述不得再承诺它（这就是被修掉的谎）
   assert.doesNotMatch(String(spec.description), /fullText/, '不得承诺工具输出含 fullText')
   assert.match(String(spec.description), /snippet/, '必须点明 list 只给 snippet')
-  assert.match(String(spec.description), /marker event/, 'restore 的 seq 语义必须写清（marker 而不是消息 seq）')
+  assert.match(String(spec.parameters.seq.description), /marker event/, 'restore 的 seq 语义必须写清（marker 而不是消息 seq）')
 })
 
 test('行为锁定：回滚后的用户行仍带 fullText（客户端回填依赖它）', async () => {

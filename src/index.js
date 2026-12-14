@@ -3630,7 +3630,7 @@ export function createMessageOpsTool({ defineTool, ops, ctx, authorizeTarget = a
     // 回撤的产品语义就是「从上下文移除」，所以工具**不**返回已回滚原文；需要原文请用
     // `search`/`text` 只读动作（HTTP `/messages` 仍保留 shadowed 行给恢复 UI）。
     description:
-      'Manage DSH conversation messages: list messages with visibility, search within a session, read one full message text, revert to a seq (surface replace shadows the tail), delete a single message, restore (replay) messages shadowed by a previous revert. Listing shows only messages still in context (rolled-back rows are omitted; snippets are ~160 chars — use search/text to read more). Restore takes the seq of the revert/delete marker event, not the message seq. Sessions must not be running for mutating actions. The target session must belong to the caller workspace (same cwd).',
+      'Manage DSH conversation messages. list shows messages currently in context; search and text read message content; revert hides the selected message and all later messages from context; delete hides one message; restore replays messages hidden by a revert/delete marker. Listing shows only visible rows (rolled-back rows are omitted) and ~160-character snippets, so use search/text for full content. Mutating actions require an idle session and a caller workspace cwd matching the session cwd. Restore remains available only while the marker is present.',
     parameters: {
       action: {
         type: 'string',
