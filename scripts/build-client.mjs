@@ -22,6 +22,11 @@ import { fileURLToPath } from 'node:url'
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const PARTS_DIR = join(ROOT, 'src', 'client')
 export const OUTPUT = join(ROOT, 'src', 'client.js')
+export const MERGED_PART = join(PARTS_DIR, '86-merged-clients.js')
+export const MERGED_SOURCES = [
+  ['manager', join(ROOT, 'src', 'merged', 'manager', 'client.js'), '__mergedManagerClient'],
+  ['delete', join(ROOT, 'src', 'merged', 'delete', 'client.js'), '__mergedDeleteClient'],
+]
 
 const HEADER = `/* global window, document, fetch, navigator */
 /**
@@ -43,23 +48,52 @@ const FOOTER = `  },
 `
 
 /**
+ * 从合并进来的 manager/delete 浏览器源生成一个客户端片段。
+ *
+ * 这两个客户端原本是独立包的 `window.__ModuleLoader__.load(...)` 包装；合并后
+ * 必须变成同一 factory 内的两个独立 IIFE，才能共享宿主注入的 `require` 而不
+ * 互相污染作用域。生成物 `src/client/86-merged-clients.js` 由构建脚本重写，
+ * 避免手工复制后源改动不生效。
+ * @returns {string} 片段源码
+ */
+export function buildMergedClientsPart() {
+  const parts = MERGED_SOURCES.map(([name, path, variable]) => {
+    const text = readFileSync(path, 'utf8')
+    const marker = 'factory: (require) => {'
+    const start = text.indexOf(marker)
+    if (start < 0) throw new Error(`找不到 ${name} client factory：${path}`)
+    const bodyStart = start + marker.length
+    const end = text.lastIndexOf('\n  },\n})')
+    if (end < bodyStart) throw new Error(`找不到 ${name} client factory 结束：${path}`)
+    const body = text.slice(bodyStart, end).replace(/\n+$/u, '')
+    return `    // ── merged ${name} client plugin ──\n    const ${variable} = (() => {\n${body}\n    })()`
+  })
+  return `    // ══ 86-merged-clients · 会话管理 / 侧栏删除客户端（代码级并入 message-ops） ══\n${parts.join('\n\n')}\n`
+}
+
+/**
  * 生成客户端源码（纯函数，供构建与漂移测试共用）。
  * @returns {string} `src/client.js` 的完整内容
  */
 export function buildClientSource() {
   const files = readdirSync(PARTS_DIR)
-    .filter(name => name.endsWith('.js'))
+    .filter(name => name.endsWith('.js') && name !== '86-merged-clients.js')
     .sort()
   if (files.length === 0) throw new Error('src/client/ 下没有片段')
   const parts = files.map(name => {
     const text = readFileSync(join(PARTS_DIR, name), 'utf8').replace(/\n+$/u, '')
     if (text.trim() === '') throw new Error(`片段为空：${name}`)
-    return text
+    return { name, text }
   })
-  return HEADER + parts.join('\n\n') + '\n' + FOOTER
+  // 合并客户端由 src/merged/*/client.js 现场生成；不读取磁盘上的 86 片段，
+  // 否则源改了而生成物没重跑时会静默带旧 UI。
+  parts.push({ name: '86-merged-clients.js', text: buildMergedClientsPart().replace(/\n+$/u, '') })
+  parts.sort((a, b) => a.name.localeCompare(b.name, 'en'))
+  return HEADER + parts.map(part => part.text).join('\n\n') + '\n' + FOOTER
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  writeFileSync(MERGED_PART, buildMergedClientsPart())
   writeFileSync(OUTPUT, buildClientSource())
   process.stdout.write('built src/client.js from ' + readdirSync(PARTS_DIR).filter(n => n.endsWith('.js')).length + ' parts\n')
 }

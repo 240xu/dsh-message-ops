@@ -6,10 +6,10 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 
 ## 快速安装（10 秒）
 
-**一条命令装好；DSH 0.3.0-rc.1 实测热加载，页面未生效时再重启。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
+**一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.77.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.77.3
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -36,9 +36,9 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 | 面板回收站 Tab / 浮层胶囊 | 回收站（恢复 / 永久删除 / 一键清空） |
 | 设置 → **会话管理** | 全部/归档会话列表、搜索、归档/移出归档、批量删除、目录与文件管理 |
 
-## 代码级合并（0.77.0，npm 单包）
+## 代码级合并（0.77.3，npm 单包）
 
-0.77.0 起，安装一个 `@240xu/dsh-message-ops` 就同时得到消息操作、会话管理、侧栏删除
+0.77.3 起，安装一个 `@240xu/dsh-message-ops` 就同时得到消息操作、会话管理、侧栏删除
 （安装命令见上方「快速安装」）。manager/delete 的 Host 与 Client 源码已直接并入本包，
 不再作为 npm 依赖，也没有独立 bundle row：
 
@@ -46,15 +46,16 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 - 一个 bundle 同时提供 Message ops 面板、设置「会话管理」和侧栏「Archive / delete session」；
 - 删除 message-ops 会同时移除这三个入口；不要单独安装/删除内部包；
 - 已在全新 profile 上验证：一条命令安装后 `dsh.profile.bundles` 只有 message-ops，boot 只加载这一个 client 模块，设置页/侧栏入口由同一模块内的合并代码注册。
+- **从 ≤0.76 升级**：旧 manager/delete client module 会被运行中的宿主进程缓存；`remove`/`add` 后必须重启 DSH 一次，否则 boot 仍可能同时带旧模块。
 
 ## 版本要点
 
-> **最新版本 0.77.0**：代码级合并；一个 npm 包安装全部入口（消息操作 + 会话管理 + 侧栏删除）；
+> **最新版本 0.77.3**：代码级合并；一个 npm 包安装全部入口（消息操作 + 会话管理 + 侧栏删除）；
 > 回撤后失败回合、动作栏和「已注入上下文」不残留。修复见
 > [验证报告](docs/verification/2026-12-10-0.75.3-revert-turn-chrome.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.1**，已在四线上实测，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md)。
-> 版本摘要按版本倒序 → [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> 版本摘要按版本倒序 → [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -193,7 +194,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.77.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.77.3
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -201,8 +202,9 @@ dsh plugin --profile web add C:/path/to/dsh-message-ops
 
 `--profile` 的值按实际 profile 填（Web 端通常是 `web`，桌面端是 `desktop`）。写
 `@latest` 不一定拿到你要的版本（作者可能把稳定线放在 latest），且 pnpm 会把版本存成 `^`；
-**要精确版本就显式写 `@<版本>`**。装完先刷新页面；DSH 0.3.0-rc.1 实测热加载，
-若路由或设置页仍未出现再重启进程。
+**要精确版本就显式写 `@<版本>`**。全新安装后先刷新页面；DSH 0.3.0-rc.1 实测热加载，
+若路由或设置页仍未出现再重启进程。从 ≤0.76 升级则直接重启一次，清掉旧的
+manager/delete client graph。
 
 ```sh
 # 卸载
@@ -266,7 +268,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.77.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.77.3
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2325,7 +2327,23 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `maxLogBytes` | 64MB | 全量读盘上限（1MB–1GB）；超限的会话走只读尾窗 |
 | `lockWaitTimeoutMs` | 10000 | 同会话写排队上限（0–300000；0=不限） |
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
+| `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.77.3 变更摘要
+
+- 修复 manager「工具提供」开关写错配置键：现在 delete 开关写
+  `exposeSessionDeleteTool`，message-ops 开关写 `exposeAgentTool`。
+- 合并客户端片段由构建脚本从 `src/merged/*/client.js` 生成，避免手工副本漂移。
+- 升级说明：从 ≤0.76 升级必须重启 DSH 一次，清掉旧 client graph。
+
+## 0.77.1 变更摘要
+
+- 恢复 `workbench_session_delete` 开关：manager 的「工具提供」页现在把 delete 开关写入
+  message-ops 的 `exposeSessionDeleteTool` 配置；打开后仍按需注入 tools 服务注册。
+- 合并客户端片段改为由 `scripts/build-client.mjs` 从 `src/merged/*/client.js` 现场生成，
+  不再依赖手工复制的 86 片段。
+- 文档补充：从 ≤0.76 升级需重启一次，清掉 host 进程里的旧 manager/delete client graph。
 
 ## 0.77.0 变更摘要
 
@@ -2335,6 +2353,7 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 - 设置「会话管理」、侧栏删除菜单、会话头部 Message ops 都由同一个插件提供。
 - 合并后 manager 的「工具提供」页不再能单独开关已移除的 delete 插件行；侧栏删除与
   `/session-manager/api/delete` 仍可用，`workbench_session_delete` 模型工具默认不注册。
+  （**0.77.1 已通过 message-ops 的 `exposeSessionDeleteTool` 恢复该开关**。）
 
 ## 0.76.1 变更摘要
 

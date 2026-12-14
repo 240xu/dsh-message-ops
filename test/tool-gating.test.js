@@ -74,10 +74,13 @@ test('exposeAgentTool:true 且 tools 已存在 → 直接进入注册路径', ()
 
 test('validateConfig：exposeAgentTool 只接受布尔，默认 false，未知键仍 fail-loud', () => {
   assert.equal(validateConfig(undefined).exposeAgentTool, false)
+  assert.equal(validateConfig(undefined).exposeSessionDeleteTool, false)
   assert.equal(validateConfig({}).exposeAgentTool, false)
   assert.equal(validateConfig({ exposeAgentTool: true }).exposeAgentTool, true)
   assert.equal(validateConfig({ exposeAgentTool: false }).exposeAgentTool, false)
   assert.throws(() => validateConfig({ exposeAgentTool: 'true' }), /exposeAgentTool must be a boolean/)
+  assert.equal(validateConfig({ exposeSessionDeleteTool: true }).exposeSessionDeleteTool, true)
+  assert.throws(() => validateConfig({ exposeSessionDeleteTool: 'true' }), /exposeSessionDeleteTool must be a boolean/)
   assert.throws(() => validateConfig({ exposeAgentTool: 1 }), /exposeAgentTool must be a boolean/)
   assert.throws(() => validateConfig({ exposeTool: true }), /unknown config key/)
 })

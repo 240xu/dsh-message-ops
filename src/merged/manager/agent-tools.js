@@ -13,14 +13,18 @@ import { OpsError, serviceOf } from './session-data.js'
 export const AGENT_TOOLS = [
   {
     id: 'session-delete',
-    pluginId: 'dsh-session-delete',
-    module: 'dsh-session-delete',
+    // 0.77.0 代码级合并：delete 不再是独立插件行；开关写进 message-ops 的
+    // 合并配置键，由 message-ops apply 重新装配 delete Host。
+    pluginId: '@240xu/dsh-message-ops',
+    module: '@240xu/dsh-message-ops',
+    configKey: 'exposeSessionDeleteTool',
     tool: 'workbench_session_delete',
   },
   {
     id: 'message-ops',
-    pluginId: 'dsh-message-ops',
+    pluginId: '@240xu/dsh-message-ops',
     module: '@240xu/dsh-message-ops',
+    configKey: 'exposeAgentTool',
     tool: 'message_ops',
   },
 ]
@@ -57,13 +61,13 @@ function findRow(editor, target) {
 }
 
 /** @param row - configuration() row. @returns whether its effective config enables the tool. */
-function enabledOf(row) {
+function enabledOf(row, target) {
   const config = {
     ...(row.inherited ?? {}),
     ...(row.entry?.options?.config ?? {}),
     ...(row.override ?? {}),
   }
-  return config.exposeAgentTool === true
+  return config[target.configKey] === true
 }
 
 /**
@@ -94,7 +98,7 @@ export function agentToolsState(ctx) {
         id: target.id,
         tool: target.tool,
         plugin: target.module,
-        enabled: row === null ? false : enabledOf(row),
+        enabled: row === null ? false : enabledOf(row, target),
         available: row !== null,
         reason: row === null ? '插件行未加载或不是唯一匹配' : undefined,
       }
@@ -125,7 +129,7 @@ export async function setAgentTool(ctx, id, enabled) {
     await edit(row.entry, (current, inherited) => ({
       ...inherited,
       ...current,
-      exposeAgentTool: enabled,
+      [target.configKey]: enabled,
     }))
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)

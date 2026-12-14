@@ -7525,6 +7525,7 @@ window.__ModuleLoader__.load({
     // ══ 86-merged-clients · 会话管理 / 侧栏删除客户端（代码级并入 message-ops） ══
     // ── merged manager client plugin ──
     const __mergedManagerClient = (() => {
+
     const React = require('react')
     const { useState, useEffect, useMemo, useRef, useCallback } = React
     let reactDom = null
@@ -8951,6 +8952,7 @@ window.__ModuleLoader__.load({
 
     // ── merged delete client plugin ──
     const __mergedDeleteClient = (() => {
+
     const React = require('react')
     const { useState, useEffect, useCallback, useRef } = React
     let reactDom = null

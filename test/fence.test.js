@@ -395,6 +395,7 @@ test('validateConfig：形状非法 fail loud，合法配置规范化（含端�
     maxLogBytes: DEFAULT_MAX,
     lockWaitTimeoutMs: DEFAULT_LOCK,
     exposeAgentTool: false,
+    exposeSessionDeleteTool: false,
     stageCommitDelayMs: DEFAULT_STAGE_DELAY,
   })
   assert.deepEqual(validateConfig({ trustedHosts: ['Ops.Example.COM', 'a.example'] }), {
@@ -402,6 +403,7 @@ test('validateConfig：形状非法 fail loud，合法配置规范化（含端�
     maxLogBytes: DEFAULT_MAX,
     lockWaitTimeoutMs: DEFAULT_LOCK,
     exposeAgentTool: false,
+    exposeSessionDeleteTool: false,
     stageCommitDelayMs: DEFAULT_STAGE_DELAY,
   })
   assert.deepEqual(validateConfig({ maxLogBytes: 2 * 1024 * 1024 }), {
@@ -409,6 +411,7 @@ test('validateConfig：形状非法 fail loud，合法配置规范化（含端�
     maxLogBytes: 2 * 1024 * 1024,
     lockWaitTimeoutMs: DEFAULT_LOCK,
     exposeAgentTool: false,
+    exposeSessionDeleteTool: false,
     stageCommitDelayMs: DEFAULT_STAGE_DELAY,
   })
   assert.deepEqual(validateConfig({ exposeAgentTool: true }), {
@@ -416,12 +419,14 @@ test('validateConfig：形状非法 fail loud，合法配置规范化（含端�
     maxLogBytes: DEFAULT_MAX,
     lockWaitTimeoutMs: DEFAULT_LOCK,
     exposeAgentTool: true,
+    exposeSessionDeleteTool: false,
     stageCommitDelayMs: DEFAULT_STAGE_DELAY,
   })
   assert.equal(validateConfig({ stageCommitDelayMs: 0 }).stageCommitDelayMs, 0, '0 = 不自动提交')
   assert.throws(() => validateConfig({ stageCommitDelayMs: -1 }), /stageCommitDelayMs must be an integer/)
   assert.throws(() => validateConfig({ stageCommitDelayMs: 120001 }), /stageCommitDelayMs must be an integer/)
   assert.throws(() => validateConfig({ exposeAgentTool: 'yes' }), /exposeAgentTool must be a boolean/)
+  assert.throws(() => validateConfig({ exposeSessionDeleteTool: 'yes' }), /exposeSessionDeleteTool must be a boolean/)
   assert.throws(() => validateConfig({ trustedHosts: 'ops.example.com' }), /must be an array/)
   assert.throws(() => validateConfig({ trustedHosts: [''] }), /non-empty/)
   assert.throws(() => validateConfig({ trustedHosts: ['ops.example.com:443'] }), /bare host/)

@@ -3897,6 +3897,7 @@ export function validateConfig(config) {
       maxLogBytes: DEFAULT_MAX_LOG_BYTES,
       lockWaitTimeoutMs: DEFAULT_LOCK_WAIT_TIMEOUT_MS,
       exposeAgentTool: false,
+      exposeSessionDeleteTool: false,
       stageCommitDelayMs: DEFAULT_STAGE_COMMIT_DELAY_MS,
     }
   }
@@ -3907,6 +3908,7 @@ export function validateConfig(config) {
       key !== 'maxLogBytes' &&
       key !== 'lockWaitTimeoutMs' &&
       key !== 'exposeAgentTool' &&
+      key !== 'exposeSessionDeleteTool' &&
       key !== 'stageCommitDelayMs',
   )
   if (unknown.length > 0) throw new Error(`dsh-message-ops: unknown config key "${unknown[0]}"`)
@@ -3945,8 +3947,13 @@ export function validateConfig(config) {
     if (typeof config.exposeAgentTool !== 'boolean') throw new Error('dsh-message-ops: exposeAgentTool must be a boolean')
     exposeAgentTool = config.exposeAgentTool
   }
+  let exposeSessionDeleteTool = false
+  if (config.exposeSessionDeleteTool !== undefined) {
+    if (typeof config.exposeSessionDeleteTool !== 'boolean') throw new Error('dsh-message-ops: exposeSessionDeleteTool must be a boolean')
+    exposeSessionDeleteTool = config.exposeSessionDeleteTool
+  }
   const raw = config.trustedHosts
-  if (raw === undefined) return { trustedHosts: [], maxLogBytes, lockWaitTimeoutMs, exposeAgentTool, stageCommitDelayMs }
+  if (raw === undefined) return { trustedHosts: [], maxLogBytes, lockWaitTimeoutMs, exposeAgentTool, exposeSessionDeleteTool, stageCommitDelayMs }
   if (!Array.isArray(raw)) throw new Error('dsh-message-ops: trustedHosts must be an array of host names')
   const hosts = []
   for (const item of raw) {
@@ -3954,7 +3961,7 @@ export function validateConfig(config) {
     if (/^[^:/]*:/.test(item) || item.includes('/')) throw new Error(`dsh-message-ops: trustedHosts entry "${item}" must be a bare host name (no port, no scheme)`)
     hosts.push(item.trim().toLowerCase())
   }
-  return { trustedHosts: hosts, maxLogBytes, lockWaitTimeoutMs, exposeAgentTool, stageCommitDelayMs }
+  return { trustedHosts: hosts, maxLogBytes, lockWaitTimeoutMs, exposeAgentTool, exposeSessionDeleteTool, stageCommitDelayMs }
 }
 
 
@@ -4542,8 +4549,12 @@ export function apply(ctx, config) {
   try { sessionManagerApply(ctx) } catch (err) {
     console.warn('[message-ops] merged session-manager apply failed:', err && err.message ? err.message : String(err))
   }
-  try { sessionDeleteApply(ctx, { exposeAgentTool: false }) } catch (err) {
-    console.warn('[message-ops] merged session-delete apply failed:', err && err.message ? err.message : String(err))
+  if (__cfg.exposeSessionDeleteTool) {
+    try {
+      ctx.inject(['tools'], sub => sessionDeleteApply(sub, { exposeAgentTool: true }))
+    } catch (err) {
+      console.warn('[message-ops] merged session-delete tool apply failed:', err && err.message ? err.message : String(err))
+    }
   }
 
   // 0.66.0（opencode 级回撤）：`agent/pre-step` 是 DSH 的 `prompt() → cleanup()`。
