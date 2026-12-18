@@ -172,7 +172,8 @@
                       : '') +
                   (item.state === 'pending-move'
                     ? ' · ' + t(item.purgePending ? 'panel.trashPendingPurge' : 'panel.trashPendingMove')
-                    : ''),
+                    : '') +
+                  (item.cascadeOf ? ' · ' + t('panel.trashSubagent') : ''),
               ),
             ),
             item.state === 'moving' || item.state === 'corrupt' || item.corrupt === true

@@ -198,3 +198,46 @@ test('404 后重拉自身失败：不崩，操作横幅仍在（回收站落到�
     h.dispose()
   }
 })
+
+test('恢复父条目时成组恢复 cascadeOf 子代理条目（走 restore-batch）', async () => {
+  const parent = { trashId: 'tP', sessionId: 'session-parent', title: '父会话', state: 'trashed', deletedAt: 1, expiresAt: 2 }
+  const child = { trashId: 'tC', sessionId: 'session-child', title: '子代理会话', state: 'trashed', deletedAt: 1, expiresAt: 2, cascadeOf: 'session-parent' }
+  const calls = []
+  const fetch = async (url, init) => {
+    const s = String(url)
+    if (s.startsWith('/api/message-ops/messages')) {
+      return res(200, {
+        ok: true,
+        session: { id: SID, title: '面板会话', confirmTitle: '面板会话' },
+        running: false,
+        total: 0,
+        visibleCount: 0,
+        shadowedCount: 0,
+        messages: [],
+      })
+    }
+    if (s.startsWith('/api/message-ops/session/trash')) return res(200, { ok: true, entries: [parent, child] })
+    if (s === '/api/message-ops/session/restore-batch') {
+      const body = JSON.parse(init.body)
+      calls.push(body)
+      return res(200, { ok: true, restored: body.trashIds, failed: [] })
+    }
+    if (s === '/api/message-ops/session/restore') {
+      calls.push({ single: true })
+      return res(200, { ok: true })
+    }
+    return res(200, { ok: true })
+  }
+  const h = mountClient(src, { fetch })
+  try {
+    await openTrashTab(h)
+    assert.match(h.text(), /子代理会话（随父会话删除）/, '子代理条目要有说明')
+    h.click(restoreBtns(h)[0]) // 第一行是父会话
+    await h.settle()
+    assert.deepEqual(calls, [{ trashIds: ['tP', 'tC'] }], '必须通过 restore-batch 同时恢复父与子')
+    assert.doesNotMatch(h.text(), /父会话/)
+    assert.doesNotMatch(h.text(), /子代理会话/)
+  } finally {
+    h.dispose()
+  }
+})

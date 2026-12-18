@@ -105,7 +105,7 @@
       unarchiveConfirmTitle: '移出归档？',
       unarchiveConfirmBody: '将 {n} 个会话移出归档，它们会重新出现在「所有对话」中。',
       deleteConfirmTitle: '永久删除所选会话？',
-      deleteConfirmBody: '将永久删除 {n} 个会话的记录（会话日志、统计与工作区记账），此操作无法恢复。',
+      deleteConfirmBody: '将永久删除 {n} 个会话及其子代理会话的记录（会话日志、统计与工作区记账），此操作无法恢复。',
       deleteConfirmRunning: '其中 {n} 个会话正在运行，删除会先停止它们的任务。',
       ackDelete: '我已了解后果，确认删除',
       cancel: '取消',
@@ -205,7 +205,7 @@
       unarchiveConfirmTitle: 'Unarchive the selected sessions?',
       unarchiveConfirmBody: '{n} sessions will return to All conversations.',
       deleteConfirmTitle: 'Permanently delete the selected sessions?',
-      deleteConfirmBody: 'This permanently deletes {n} sessions and their records (logs, statistics and workspace accounting). It cannot be undone.',
+      deleteConfirmBody: 'This permanently deletes {n} sessions and their subagent sessions (logs, statistics and workspace accounting). It cannot be undone.',
       deleteConfirmRunning: '{n} of them are running; deleting stops their tasks first.',
       ackDelete: 'I understand the consequences. Confirm deletion',
       cancel: 'Cancel',
@@ -1113,8 +1113,11 @@
               else if (kind === 'archive') await api('archive', { sessionId: id })
               else await api('unarchive', { sessionId: id })
               ok += 1
-            } catch {
-              fail += 1
+            } catch (reason) {
+              // 0.78.0：删除父会话会级联删除它的子代理；若本次也勾选了那些子代理，
+              // 轮到它们时服务端返回 404 —— 视为已随父删除，不记失败。
+              if (kind === 'delete' && reason && reason.status === 404) ok += 1
+              else fail += 1
             }
           }
         }
@@ -1459,7 +1462,7 @@
       'dialog.sessionId': '序列号',
       'dialog.runningWarn': '该会话正在运行：勾选「永久删除」会先停止其任务；归档需要先停止（或使用侧栏的「归档会话」）。',
       'dialog.archiveDesc': '「{title}」将移入归档会话：可在归档视图里移出归档，日志与统计不会被删除。',
-      'dialog.deleteDesc': '将永久删除该会话及其全部对话记录（会话日志、统计与工作区记账），此操作不可恢复。',
+      'dialog.deleteDesc': '将永久删除该会话及其全部对话记录（含其子代理会话；会话日志、统计与工作区记账），此操作不可恢复。',
       'dialog.ack': '永久删除（不进入归档，不可恢复）',
       'dialog.archive': '移入归档',
       'dialog.archiving': '正在归档…',
@@ -1481,7 +1484,7 @@
       'dialog.sessionId': 'Session ID',
       'dialog.runningWarn': 'This session is running: ticking permanent delete stops its task first; archiving needs it stopped (or use the sidebar Archive session action).',
       'dialog.archiveDesc': '"{title}" will be moved to archived sessions: restore it from the archive view; its log and statistics are kept.',
-      'dialog.deleteDesc': 'This permanently deletes the session and all of its records (log, statistics and workspace accounting). It cannot be undone.',
+      'dialog.deleteDesc': 'This permanently deletes the session, its subagent sessions and all of their records (logs, statistics and workspace accounting). It cannot be undone.',
       'dialog.ack': 'Delete permanently — skip the archive (cannot be undone)',
       'dialog.archive': 'Move to archive',
       'dialog.archiving': 'Archiving…',

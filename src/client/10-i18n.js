@@ -141,7 +141,7 @@
       'panel.deleteDone': '已遮蔽',
       'panel.count': '共 {n} 条 · 可见 {v} · 已回滚 {s}',
       'panel.deleteSession': '删除整条会话',
-      'panel.deleteSessionHint': '移入回收站，7 天内可恢复。请输入标题确认：',
+      'panel.deleteSessionHint': '移入回收站，7 天内可恢复；其子代理会话会一并删除。请输入标题确认：',
       'panel.cancel': '取消',
       'panel.confirmDelete': '确认删除',
       'panel.deleting': '删除中…',
@@ -154,6 +154,7 @@
       // 0.56.0（a11y）：回收站每行的两个按钮可见文案完全相同（恢复 / 永久删除），
       // 读屏按名字列按钮时无法区分是哪一条会话 —— 这两条模板给按钮带上标题。
       'panel.restoreEntry': '恢复会话「{title}」',
+      'panel.trashSubagent': '子代理会话（随父会话删除）',
       'panel.purgeEntry': '永久删除会话「{title}」',
       'panel.purgeConfirmEntry': '再次点击永久删除会话「{title}」（不可撤销）',
       // 0.42.0（srv-audit D9/D10）：回收站条目异常态（moving=删除中断留孤本；corrupt=清单损坏）
@@ -323,7 +324,7 @@
       'panel.deleteDone': 'Hidden',
       'panel.count': 'Total {n} · visible {v} · shadowed {s}',
       'panel.deleteSession': 'Delete whole session',
-      'panel.deleteSessionHint': 'Moves it to trash for 7 days. Type the title to confirm:',
+      'panel.deleteSessionHint': 'Moves it to trash for 7 days (subagent sessions are deleted too). Type the title to confirm:',
       'panel.cancel': 'Cancel',
       'panel.confirmDelete': 'Delete',
       'panel.deleting': 'Deleting…',
@@ -337,6 +338,7 @@
       // Delete forever), so a screen reader listing buttons cannot tell which session an
       // entry belongs to. These templates put the title into the name of each button.
       'panel.restoreEntry': 'Restore session "{title}"',
+      'panel.trashSubagent': 'Subagent session (deleted with its parent)',
       'panel.purgeEntry': 'Delete session "{title}" forever',
       'panel.purgeConfirmEntry': 'Click again to delete session "{title}" forever (cannot be undone)',
       'panel.trashMoving': 'Delete was interrupted; the only copy is kept for manual recovery',

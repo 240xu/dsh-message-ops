@@ -30,7 +30,7 @@ function apply(ctx, config) {
   captureServices(ctx, ['sessions', 'sessionPersistence', 'workspaceRegistry', 'storageDomain', 'agents'])
   ctx.tools.register(defineTool({
     name: 'workbench_session_delete',
-    description: 'Permanently delete one session of this workbench: stops its running task when needed, flushes and detaches the live session, removes both on-disk id spellings, drops the projection-cache row, then cleans the workspace accounting. Refuses only an invalid or unknown id; a running session is stopped first. Subagent children and produced files are left untouched. The client list reloads on its next refresh.',
+    description: 'Permanently delete one session of this workbench: stops its running task when needed, flushes and detaches the live session, removes both on-disk id spellings, drops the projection-cache row, then cleans the workspace accounting. Refuses only an invalid or unknown id; a running session is stopped first. Subagent descendant sessions are deleted along with it; produced files are left untouched. The client list reloads on its next refresh.',
     parameters: {
       sessionId: {
         type: 'string',

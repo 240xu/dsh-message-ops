@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.77.4
+dsh plugin --profile web add @240xu/dsh-message-ops@0.78.0
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -36,9 +36,9 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 | 面板回收站 Tab / 浮层胶囊 | 回收站（恢复 / 永久删除 / 一键清空） |
 | 设置 → **会话管理** | 全部/归档会话列表、搜索、归档/移出归档、批量删除、目录与文件管理 |
 
-## 代码级合并（0.77.4，npm 单包）
+## 代码级合并（0.78.0，npm 单包）
 
-0.77.4 起，安装一个 `@240xu/dsh-message-ops` 就同时得到消息操作、会话管理、侧栏删除
+0.78.0 起，安装一个 `@240xu/dsh-message-ops` 就同时得到消息操作、会话管理、侧栏删除
 （安装命令见上方「快速安装」）。manager/delete 的 Host 与 Client 源码已直接并入本包，
 不再作为 npm 依赖，也没有独立 bundle row：
 
@@ -50,12 +50,12 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.77.4**：代码级合并；一个 npm 包安装全部入口（消息操作 + 会话管理 + 侧栏删除）；
+> **最新版本 0.78.0**：代码级合并；一个 npm 包安装全部入口（消息操作 + 会话管理 + 侧栏删除）；
 > 回撤后失败回合、动作栏和「已注入上下文」不残留。修复见
 > [验证报告](docs/verification/2026-12-10-0.75.3-revert-turn-chrome.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.1**，已在四线上实测，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md)。
-> 版本摘要按版本倒序 → [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> 版本摘要按版本倒序 → [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -194,7 +194,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.77.4
+dsh plugin --profile web add @240xu/dsh-message-ops@0.78.0
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -268,7 +268,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.77.4
+dsh plugin --profile web add @240xu/dsh-message-ops@0.78.0
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -345,7 +345,7 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.77.4
 | POST | `/api/message-ops/stage/cancel` | `{sessionId}` 撤销（= opencode 的 `/redo`）：只删 stage 文件，日志零改动；返回 `{cancelled}`（无 stage 时 `false`） |
 | GET | `/api/message-ops/prefs` | 只读：界面偏好（`trashLocation`: `settings`/`sidebar`/`floating`），默认 `settings` |
 | POST | `/api/message-ops/prefs` | `{trashLocation}` 保存回收站入口显示位置（原子写偏好文件；非法值 400） |
-| POST | `/api/message-ops/session/delete` | `{sessionId, confirmTitle, mode?}` 整会话删除：`mode:'trash'`（缺省）移入回收站（7 天保留）；`mode:'purge'` **永久删除**（不进回收站、当场彻底、live 会话也不需要重启宿主 —— 先 flush 再摘除内存 store，然后删目录/投影/工作区记账并重扫两轮）。`confirmTitle` 必须等于面板 `/messages` 给出的会话标题；运行中 409；`mode` 非法 400；宿主不支持摘除时返回 `degraded:'detach-unavailable'` 并改为移入回收站 |
+| POST | `/api/message-ops/session/delete` | `{sessionId, confirmTitle, mode?}` 整会话删除：`mode:'trash'`（缺省）移入回收站（7 天保留）；`mode:'purge'` **永久删除**（不进回收站、当场彻底、live 会话也不需要重启宿主 —— 先 flush 再摘除内存 store，然后删目录/投影/工作区记账并重扫两轮）。**默认连带删除 `origin='subagent'` 的子代理后代**（深先，回收站条目带 `cascadeOf`；fork 独立会话不连带；子代理运行中 409 且不改动任何东西），响应带 `cascaded` 列表。`confirmTitle` 必须等于面板 `/messages` 给出的会话标题；运行中 409；`mode` 非法 400；宿主不支持摘除时返回 `degraded:'detach-unavailable'` 并改为移入回收站 |
 | POST | `/api/message-ops/session/restore` | `{trashId}` 从回收站恢复目录与投影/工作区元数据 |
 | POST | `/api/message-ops/session/purge-all` | `{confirm: true, force?}` **一键清空回收站**：`confirm` 必须为 `true`（缺 → 400）；逐条部分成功，返回 `{total, purged[], deferred[], forced[], failed[]}`；`deferred` = 会话仍被宿主加载、重启后自动删；`force:true` 连这些也立即删；超过 500 条 → 413 |
 | POST | `/api/message-ops/session/restore-batch` | `{trashIds: [...]}` **批量还原**：按 `cascadeOf` 把「根在前、后代在后」排序后逐条恢复，逐条部分成功（缺失/损坏条目只进 `failed`），上限 500 → 413 |
@@ -2329,6 +2329,14 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.78.0 变更摘要
+
+- **会话删除级联子代理**：所有删除入口（面板「删除整条会话」、侧栏删除、设置页「会话管理」删除/删除选中、`mode:'purge'`、批量接口）默认连带删除 `origin='subagent'` 的后代，不再留下父会话已删、子代理会话还留在磁盘的孤儿；fork 独立会话不连带。
+- 子代理按深先后删；根标题不符或任一子代理运行中时整个删除中止、零改动；批量删除中子代理失败也不删父会话。
+- 回收站条目记录 `cascadeOf`；面板恢复父条目时自动成组恢复子代理；永久删除不留回收站条目。
+- 修复批量永久删除（`mode:'purge'`）对子代理仍做标题校验导致失败的问题。
+- 界面文案与 `workbench_session_delete` 工具描述同步说明级联行为。
 
 ## 0.77.4 变更摘要
 

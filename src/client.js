@@ -952,7 +952,7 @@ window.__ModuleLoader__.load({
       'panel.deleteDone': '已遮蔽',
       'panel.count': '共 {n} 条 · 可见 {v} · 已回滚 {s}',
       'panel.deleteSession': '删除整条会话',
-      'panel.deleteSessionHint': '移入回收站，7 天内可恢复。请输入标题确认：',
+      'panel.deleteSessionHint': '移入回收站，7 天内可恢复；其子代理会话会一并删除。请输入标题确认：',
       'panel.cancel': '取消',
       'panel.confirmDelete': '确认删除',
       'panel.deleting': '删除中…',
@@ -965,6 +965,7 @@ window.__ModuleLoader__.load({
       // 0.56.0（a11y）：回收站每行的两个按钮可见文案完全相同（恢复 / 永久删除），
       // 读屏按名字列按钮时无法区分是哪一条会话 —— 这两条模板给按钮带上标题。
       'panel.restoreEntry': '恢复会话「{title}」',
+      'panel.trashSubagent': '子代理会话（随父会话删除）',
       'panel.purgeEntry': '永久删除会话「{title}」',
       'panel.purgeConfirmEntry': '再次点击永久删除会话「{title}」（不可撤销）',
       // 0.42.0（srv-audit D9/D10）：回收站条目异常态（moving=删除中断留孤本；corrupt=清单损坏）
@@ -1134,7 +1135,7 @@ window.__ModuleLoader__.load({
       'panel.deleteDone': 'Hidden',
       'panel.count': 'Total {n} · visible {v} · shadowed {s}',
       'panel.deleteSession': 'Delete whole session',
-      'panel.deleteSessionHint': 'Moves it to trash for 7 days. Type the title to confirm:',
+      'panel.deleteSessionHint': 'Moves it to trash for 7 days (subagent sessions are deleted too). Type the title to confirm:',
       'panel.cancel': 'Cancel',
       'panel.confirmDelete': 'Delete',
       'panel.deleting': 'Deleting…',
@@ -1148,6 +1149,7 @@ window.__ModuleLoader__.load({
       // Delete forever), so a screen reader listing buttons cannot tell which session an
       // entry belongs to. These templates put the title into the name of each button.
       'panel.restoreEntry': 'Restore session "{title}"',
+      'panel.trashSubagent': 'Subagent session (deleted with its parent)',
       'panel.purgeEntry': 'Delete session "{title}" forever',
       'panel.purgeConfirmEntry': 'Click again to delete session "{title}" forever (cannot be undone)',
       'panel.trashMoving': 'Delete was interrupted; the only copy is kept for manual recovery',
@@ -2789,9 +2791,27 @@ window.__ModuleLoader__.load({
           setError(null)
           setDone('')
           try {
-            const r = await postWithLockRetry('/api/message-ops/session/restore', { trashId })
-            if (!r.ok) throw opsError(r.status, r.data)
-            setTrash(prev => prev.filter(x => x.trashId !== trashId))
+            // 0.78.0：级联删除的父条目在回收站里带 cascadeOf 子条目；恢复父会话时
+            // 一并恢复它的子代理会话，避免只恢复一半。
+            const entry = trash.find(x => x.trashId === trashId)
+            const childIds = entry && !entry.cascadeOf
+              ? trash.filter(x => x.cascadeOf === entry.sessionId).map(x => x.trashId)
+              : []
+            if (childIds.length > 0) {
+              const r = await postRestoreBatch([trashId, ...childIds])
+              if (!r.ok) throw opsError(r.status, r.data)
+              const restored = Array.isArray(r.data && r.data.restored) ? r.data.restored : []
+              const failed = Array.isArray(r.data && r.data.failed) ? r.data.failed : []
+              if (restored.length > 0) setTrash(prev => prev.filter(x => !restored.includes(x.trashId)))
+              if (failed.length > 0) {
+                loadTrash()
+                throw new Error((failed[0] && failed[0].error) || 'restore incomplete')
+              }
+            } else {
+              const r = await postWithLockRetry('/api/message-ops/session/restore', { trashId })
+              if (!r.ok) throw opsError(r.status, r.data)
+              setTrash(prev => prev.filter(x => x.trashId !== trashId))
+            }
             // 0.47.3：面板内已有绿色横幅，不要再弹同文案 toast（真机复核 finding #1）。
             setDone(t('panel.restored'))
             // 0.56.0（a11y）：这条成功**没有** toast，横幅又不是 live region（下面统一
@@ -2809,7 +2829,7 @@ window.__ModuleLoader__.load({
             setBusy('')
           }
         },
-        [busy, loadTrash, t],
+        [busy, loadTrash, t, trash],
       )
 
       const purgeEntry = useCallback(
@@ -7629,7 +7649,7 @@ window.__ModuleLoader__.load({
       unarchiveConfirmTitle: '移出归档？',
       unarchiveConfirmBody: '将 {n} 个会话移出归档，它们会重新出现在「所有对话」中。',
       deleteConfirmTitle: '永久删除所选会话？',
-      deleteConfirmBody: '将永久删除 {n} 个会话的记录（会话日志、统计与工作区记账），此操作无法恢复。',
+      deleteConfirmBody: '将永久删除 {n} 个会话及其子代理会话的记录（会话日志、统计与工作区记账），此操作无法恢复。',
       deleteConfirmRunning: '其中 {n} 个会话正在运行，删除会先停止它们的任务。',
       ackDelete: '我已了解后果，确认删除',
       cancel: '取消',
@@ -7729,7 +7749,7 @@ window.__ModuleLoader__.load({
       unarchiveConfirmTitle: 'Unarchive the selected sessions?',
       unarchiveConfirmBody: '{n} sessions will return to All conversations.',
       deleteConfirmTitle: 'Permanently delete the selected sessions?',
-      deleteConfirmBody: 'This permanently deletes {n} sessions and their records (logs, statistics and workspace accounting). It cannot be undone.',
+      deleteConfirmBody: 'This permanently deletes {n} sessions and their subagent sessions (logs, statistics and workspace accounting). It cannot be undone.',
       deleteConfirmRunning: '{n} of them are running; deleting stops their tasks first.',
       ackDelete: 'I understand the consequences. Confirm deletion',
       cancel: 'Cancel',
@@ -8637,8 +8657,11 @@ window.__ModuleLoader__.load({
               else if (kind === 'archive') await api('archive', { sessionId: id })
               else await api('unarchive', { sessionId: id })
               ok += 1
-            } catch {
-              fail += 1
+            } catch (reason) {
+              // 0.78.0：删除父会话会级联删除它的子代理；若本次也勾选了那些子代理，
+              // 轮到它们时服务端返回 404 —— 视为已随父删除，不记失败。
+              if (kind === 'delete' && reason && reason.status === 404) ok += 1
+              else fail += 1
             }
           }
         }
@@ -8983,7 +9006,7 @@ window.__ModuleLoader__.load({
       'dialog.sessionId': '序列号',
       'dialog.runningWarn': '该会话正在运行：勾选「永久删除」会先停止其任务；归档需要先停止（或使用侧栏的「归档会话」）。',
       'dialog.archiveDesc': '「{title}」将移入归档会话：可在归档视图里移出归档，日志与统计不会被删除。',
-      'dialog.deleteDesc': '将永久删除该会话及其全部对话记录（会话日志、统计与工作区记账），此操作不可恢复。',
+      'dialog.deleteDesc': '将永久删除该会话及其全部对话记录（含其子代理会话；会话日志、统计与工作区记账），此操作不可恢复。',
       'dialog.ack': '永久删除（不进入归档，不可恢复）',
       'dialog.archive': '移入归档',
       'dialog.archiving': '正在归档…',
@@ -9005,7 +9028,7 @@ window.__ModuleLoader__.load({
       'dialog.sessionId': 'Session ID',
       'dialog.runningWarn': 'This session is running: ticking permanent delete stops its task first; archiving needs it stopped (or use the sidebar Archive session action).',
       'dialog.archiveDesc': '"{title}" will be moved to archived sessions: restore it from the archive view; its log and statistics are kept.',
-      'dialog.deleteDesc': 'This permanently deletes the session and all of its records (log, statistics and workspace accounting). It cannot be undone.',
+      'dialog.deleteDesc': 'This permanently deletes the session, its subagent sessions and all of their records (logs, statistics and workspace accounting). It cannot be undone.',
       'dialog.ack': 'Delete permanently — skip the archive (cannot be undone)',
       'dialog.archive': 'Move to archive',
       'dialog.archiving': 'Archiving…',
@@ -9565,7 +9588,8 @@ window.__ModuleLoader__.load({
                       : '') +
                   (item.state === 'pending-move'
                     ? ' · ' + t(item.purgePending ? 'panel.trashPendingPurge' : 'panel.trashPendingMove')
-                    : ''),
+                    : '') +
+                  (item.cascadeOf ? ' · ' + t('panel.trashSubagent') : ''),
               ),
             ),
             item.state === 'moving' || item.state === 'corrupt' || item.corrupt === true

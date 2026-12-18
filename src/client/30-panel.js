@@ -1201,9 +1201,27 @@
           setError(null)
           setDone('')
           try {
-            const r = await postWithLockRetry('/api/message-ops/session/restore', { trashId })
-            if (!r.ok) throw opsError(r.status, r.data)
-            setTrash(prev => prev.filter(x => x.trashId !== trashId))
+            // 0.78.0：级联删除的父条目在回收站里带 cascadeOf 子条目；恢复父会话时
+            // 一并恢复它的子代理会话，避免只恢复一半。
+            const entry = trash.find(x => x.trashId === trashId)
+            const childIds = entry && !entry.cascadeOf
+              ? trash.filter(x => x.cascadeOf === entry.sessionId).map(x => x.trashId)
+              : []
+            if (childIds.length > 0) {
+              const r = await postRestoreBatch([trashId, ...childIds])
+              if (!r.ok) throw opsError(r.status, r.data)
+              const restored = Array.isArray(r.data && r.data.restored) ? r.data.restored : []
+              const failed = Array.isArray(r.data && r.data.failed) ? r.data.failed : []
+              if (restored.length > 0) setTrash(prev => prev.filter(x => !restored.includes(x.trashId)))
+              if (failed.length > 0) {
+                loadTrash()
+                throw new Error((failed[0] && failed[0].error) || 'restore incomplete')
+              }
+            } else {
+              const r = await postWithLockRetry('/api/message-ops/session/restore', { trashId })
+              if (!r.ok) throw opsError(r.status, r.data)
+              setTrash(prev => prev.filter(x => x.trashId !== trashId))
+            }
             // 0.47.3：面板内已有绿色横幅，不要再弹同文案 toast（真机复核 finding #1）。
             setDone(t('panel.restored'))
             // 0.56.0（a11y）：这条成功**没有** toast，横幅又不是 live region（下面统一
@@ -1221,7 +1239,7 @@
             setBusy('')
           }
         },
-        [busy, loadTrash, t],
+        [busy, loadTrash, t, trash],
       )
 
       const purgeEntry = useCallback(

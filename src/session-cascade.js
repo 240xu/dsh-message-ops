@@ -112,23 +112,42 @@ export function buildLineageIndex(options = {}) {
  * @param {{includeFork?: boolean, maxDepth?: number}} [options] `includeFork` 默认 false
  * @returns {{descendants: string[], forks: string[], truncated: boolean}} 后代、被排除的 fork、是否超深
  */
+export function normCascadeId(id) {
+  const text = typeof id === 'string' ? id : ''
+  return text.startsWith('session-') ? text.slice('session-'.length) : text
+}
+
 export function subagentDescendantsOf(index, rootId, options = {}) {
   const includeFork = options.includeFork === true
   const maxDepth = Number.isSafeInteger(options.maxDepth) && options.maxDepth > 0 ? options.maxDepth : MAX_DEPTH
   const descendants = []
   const forks = []
-  const seen = new Set([rootId])
+  // 会话头的 id / parentSession 混用 uuid 与 session-<uuid> 两种拼写；按归一化 id
+  // 重建父子表，否则某些子代理会因拼写不一致漏掉。
+  const infoByNorm = new Map()
+  const childrenByNorm = new Map()
+  for (const info of index.byId.values()) {
+    if (!info || typeof info.id !== 'string') continue
+    infoByNorm.set(normCascadeId(info.id), info)
+    if (typeof info.parentSession !== 'string' || info.parentSession === '') continue
+    const parentNorm = normCascadeId(info.parentSession)
+    const list = childrenByNorm.get(parentNorm) ?? []
+    if (!list.includes(info.id)) list.push(info.id)
+    childrenByNorm.set(parentNorm, list)
+  }
+  const seen = new Set([normCascadeId(rootId)])
   let truncated = false
   const walk = (id, depth) => {
     if (depth > maxDepth) {
       truncated = true
       return
     }
-    const children = index.childrenOf.get(id) || []
+    const children = childrenByNorm.get(normCascadeId(id)) || []
     for (const childId of children) {
-      if (seen.has(childId)) continue // 防环
-      seen.add(childId)
-      const info = index.byId.get(childId)
+      const key = normCascadeId(childId)
+      if (seen.has(key)) continue // 防环
+      seen.add(key)
+      const info = infoByNorm.get(key)
       const isSubagent = !!info && info.origin === 'subagent'
       if (!isSubagent && !includeFork) {
         // 有 parentSession 但没有 origin = fork（独立会话）：不连带，只点名。
@@ -142,4 +161,15 @@ export function subagentDescendantsOf(index, rootId, options = {}) {
   }
   walk(rootId, 0)
   return { descendants, forks, truncated }
+}
+
+/**
+ * Build a lineage index and return the subagent descendants of one session.
+ * @param {string} rootId - session id in either spelling.
+ * @param {{root?: string, index?: object, includeFork?: boolean, maxDepth?: number}} [options] - optional root/index.
+ * @returns {{descendants: string[], forks: string[], truncated: boolean}} descendants in deepest-first order.
+ */
+export function cascadeDescendantsOf(rootId, options = {}) {
+  const index = options.index || buildLineageIndex({ root: options.root })
+  return subagentDescendantsOf(index, rootId, options)
 }

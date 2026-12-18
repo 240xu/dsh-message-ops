@@ -24,9 +24,11 @@ import {
   pruneEmptyDirs,
   serviceOf,
   sessionExists,
+  sessionsRoot,
   variantsOf,
   workspaceRoots,
 } from './session-data.js'
+import { cascadeDescendantsOf } from '../../session-cascade.js'
 
 /** How long one running agent gets to settle after `cancel`. */
 const STOP_TIMEOUT_MS = 15_000
@@ -222,9 +224,26 @@ async function stripWorkspaceAccounting(ctx, id) {
  * @throws {OpsError} 400 on an invalid id, 404 when nothing knows the id, 500
  *   when a directory survives the sweep.
  */
-export async function deleteSession(ctx, rawId) {
+export async function deleteSession(ctx, rawId, opts) {
   const id = assertSessionId(rawId)
   if (!(await sessionExists(ctx, id))) throw new OpsError('session not found', 404, 'session-not-found')
+  // 0.78.0: subagent descendants are part of the session tree. Deleting a parent
+  // must not leave hidden subagent sessions orphaned on disk. Descendants go
+  // first (deepest first); if one fails the parent stays so the user can retry.
+  const cascade = !(opts && opts.cascade === false)
+  const descendants = cascade ? cascadeDescendantsOf(id, { root: sessionsRoot() }).descendants : []
+  const cascaded = []
+  for (const childId of descendants) {
+    try {
+      const child = await deleteSession(ctx, childId, { cascade: false })
+      cascaded.push(child.sessionId || childId)
+    } catch (error) {
+      if (error && error.status === 404) continue
+      const status = error && Number.isSafeInteger(error.status) ? error.status : 500
+      const message = error && error.message ? error.message : String(error)
+      throw new OpsError(`failed to delete subagent session ${childId}: ${message}`, status, 'delete-cascade-failed')
+    }
+  }
   const stopped = await stopAgent(ctx, id)
   const flushed = await flushLive(ctx, id)
   const detached = detachLive(ctx, id)
@@ -253,6 +272,7 @@ export async function deleteSession(ctx, rawId) {
     projRemoved,
     workspaceRemoved,
     dirs: firstPass.dirs,
+    ...(cascaded.length > 0 ? { cascaded } : {}),
   }
 }
 

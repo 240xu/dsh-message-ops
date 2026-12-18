@@ -37,6 +37,7 @@ import {
   readSessionFileAsync,
   listMessages,
 } from './session-file.js'
+import { cascadeDescendantsOf } from './session-cascade.js'
 
 export const TRASH_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
 const TRASH_ID_RE = /^\d{10,}-[0-9a-f]{8}$/
@@ -731,7 +732,58 @@ export async function deleteSessionToTrash(ctx, sessionId, confirmTitle, opts) {
   if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
   // 0.40.3（srv-audit D7/D8）：与 commit/restore 共用按会话锁 —— 否则并发双 delete
   // 会两次 archive，失败方回滚 unarchive 掉成功方的墓碑并留下 ghost 条目。
-  return withSessionLock(sessionId, () => deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle, opts), opts)
+  //
+  // 0.78.0：单条删除默认连带子代理后代（与批量删除同一语义）。子代理会话原本不在
+  // 侧栏；父会话删了、子会话还留在磁盘上就是没人管的孤儿。级联按深先删除并记
+  // `cascadeOf`，回收站按组恢复；任何一个子代理失败都中止根会话删除。
+  // 批量删除/内部级联调用传 `cascade: false`，由调用方自己编排。
+  const cascade = !(opts && opts.cascade === false) && !(opts && opts.cascadeOf)
+  return withSessionLock(
+    sessionId,
+    async () => {
+      // 先校验根会话（存在、唯一、未运行、标题一致），再去删子代理 —— 否则一次
+      // 错误的确认标题也会把子代理先删掉，留下「父还在、子没了」的半删除。
+      const rootDirs = findAllSessionDirs(sessionId)
+      if (rootDirs.length === 0) throw new OpsError('session not found', 404)
+      if (rootDirs.length > 1) throw ambiguousSessionError(rootDirs.length)
+      if (agentRunning(ctx, sessionId)) throw new OpsError('session is running; stop it first', 409)
+      const skipTitleCheck = !!(opts && opts.skipTitleCheck === true)
+      if (!skipTitleCheck) {
+        const { confirmTitle: expected } = await resolveDeleteConfirmation(ctx, sessionId)
+        if (String(confirmTitle == null ? '' : confirmTitle).trim() !== expected) {
+          throw new OpsError(`title mismatch: type "${expected}" to delete`, 400)
+        }
+      }
+      if (liveSessionId(ctx, sessionId) !== null && !workspaceRegistry(ctx)) {
+        throw new OpsError('session is live and the workspace service is unavailable; restart the host, then delete', 409)
+      }
+      const descendants = cascade ? cascadeDescendantsOf(sessionId).descendants : []
+      // 先一次性检查所有子代理都不在运行：避免删掉一部分子代理后才发现另一个在运行，
+      // 留下半删除状态。
+      for (const childId of descendants) {
+        if (agentRunning(ctx, childId)) {
+          throw new OpsError(`subagent session ${childId} is running; stop it first`, 409)
+        }
+      }
+      for (const childId of descendants) {
+        try {
+          await deleteSessionToTrash(ctx, childId, '', {
+            ...opts,
+            cascade: false,
+            cascadeOf: sessionId,
+            skipTitleCheck: true,
+          })
+        } catch (error) {
+          const status = error && Number.isSafeInteger(error.status) ? error.status : 500
+          const message = error && error.message ? error.message : String(error)
+          throw new OpsError(`failed to delete subagent session ${childId}: ${message}`, status)
+        }
+      }
+      const out = await deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle, opts)
+      return descendants.length > 0 ? { ...out, cascaded: descendants } : out
+    },
+    opts,
+  )
 }
 
 async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle, opts) {
@@ -1701,10 +1753,55 @@ export function detachLiveSession(ctx, sessionId) {
  */
 export async function purgeSessionDirect(ctx, sessionId, confirmTitle, opts) {
   if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
-  return withSessionLock(sessionId, () => purgeSessionDirectUnderLock(ctx, sessionId, confirmTitle), opts)
+  // 0.78.0：永久删除与回收站删除同样默认级联子代理后代。子会话先删（深先），
+  // 子会话无法摘除（宿主仍加载着它）时中止，避免留下孤儿。
+  const cascade = !(opts && opts.cascade === false) && !(opts && opts.cascadeOf)
+  return withSessionLock(
+    sessionId,
+    async () => {
+      // 与回收站删除相同：先校验根会话，再级联处理子代理。
+      const rootDirs = findAllSessionDirs(sessionId)
+      const rootRunning = agentRunning(ctx, sessionId)
+      if (rootDirs.length === 0 && !rootRunning && liveSessionId(ctx, sessionId) === null) {
+        throw new OpsError('session not found', 404)
+      }
+      if (rootDirs.length > 1) throw ambiguousSessionError(rootDirs.length)
+      if (rootRunning) throw new OpsError('session is running; stop it first', 409)
+      const skipTitleCheck = !!(opts && opts.skipTitleCheck === true)
+      if (!skipTitleCheck) {
+        const { confirmTitle: expected } = await resolveDeleteConfirmation(ctx, sessionId)
+        if (String(confirmTitle == null ? '' : confirmTitle).trim() !== expected) {
+          throw new OpsError(`title mismatch: type "${expected}" to delete`, 400)
+        }
+      }
+      const descendants = cascade ? cascadeDescendantsOf(sessionId).descendants : []
+      for (const childId of descendants) {
+        if (agentRunning(ctx, childId)) {
+          throw new OpsError(`subagent session ${childId} is running; stop it first`, 409)
+        }
+      }
+      for (const childId of descendants) {
+        const childOut = await purgeSessionDirect(ctx, childId, '', {
+          ...opts,
+          cascade: false,
+          cascadeOf: sessionId,
+          skipTitleCheck: true,
+        })
+        if (childOut && childOut.degraded) {
+          throw new OpsError(
+            `subagent session ${childId} is still loaded by the host and could not be detached; nothing was purged for this session`,
+            409,
+          )
+        }
+      }
+      const out = await purgeSessionDirectUnderLock(ctx, sessionId, confirmTitle, opts)
+      return descendants.length > 0 ? { ...out, cascaded: descendants } : out
+    },
+    opts,
+  )
 }
 
-async function purgeSessionDirectUnderLock(ctx, sessionId, confirmTitle) {
+async function purgeSessionDirectUnderLock(ctx, sessionId, confirmTitle, opts) {
   const dirs = findAllSessionDirs(sessionId)
   const running = agentRunning(ctx, sessionId)
   // 目录不存在时不要立刻 404：live 会话可能还没落盘（宿主只在 flush 时建文件）。
@@ -1714,8 +1811,9 @@ async function purgeSessionDirectUnderLock(ctx, sessionId, confirmTitle) {
   if (dirs.length > 1) throw ambiguousSessionError(dirs.length)
   if (running) throw new OpsError('session is running; stop it first', 409)
 
+  const skipTitleCheck = !!(opts && opts.skipTitleCheck === true)
   const { meta, title, confirmTitle: expected } = await resolveDeleteConfirmation(ctx, sessionId)
-  if (String(confirmTitle == null ? '' : confirmTitle).trim() !== expected) {
+  if (!skipTitleCheck && String(confirmTitle == null ? '' : confirmTitle).trim() !== expected) {
     throw new OpsError(`title mismatch: type "${expected}" to delete`, 400)
   }
 

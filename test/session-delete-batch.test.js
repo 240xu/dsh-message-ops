@@ -149,3 +149,22 @@ test('cascade:false 时不连带子会话', async () => {
   assert.equal(out.summary.cascaded, 0)
   assert.equal(fs.existsSync(path.join(ROOT, 'proj', CC)), true, 'cascade:false 时子会话保留')
 })
+
+test('mode:purge 级联子代理：子会话跳过标题校验、全部永久删除且无回收站条目', async () => {
+  const R = 'session-99999999-2222-4000-8000-000000000001'
+  const CC = 'session-99999999-2222-4000-8000-000000000002'
+  seed(R, {}, '根三')
+  seed(CC, { parentSession: R, origin: 'subagent', delegationDepth: 1 }, '子三')
+  const trashRoot = path.join(HOME, 'trash', 'session-ops')
+  const before = fs.existsSync(trashRoot) ? fs.readdirSync(trashRoot) : []
+  const out = await deleteSessionsBatch(makeCtx(), {
+    items: [{ sessionId: R, expectedTitle: '根三' }],
+    mode: 'purge',
+  })
+  assert.equal(out.summary.cascaded, 1)
+  assert.equal(out.summary.failed, 0)
+  assert.equal(fs.existsSync(path.join(ROOT, 'proj', R)), false)
+  assert.equal(fs.existsSync(path.join(ROOT, 'proj', CC)), false)
+  const after = fs.existsSync(trashRoot) ? fs.readdirSync(trashRoot) : []
+  assert.deepEqual(after, before, 'purge 不得新增回收站条目')
+})

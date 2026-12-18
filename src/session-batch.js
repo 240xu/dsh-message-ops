@@ -73,39 +73,48 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
 
   /** 删除一个会话并把结果归入三类之一。 */
   const removeOne = async (sessionId, expectedTitle, extra) => {
-    if (checked.has(sessionId)) return
+    if (checked.has(sessionId)) return null
     checked.add(sessionId)
     try {
       // 0.70.0：`mode:'purge'` 时永久删除（不进回收站）；级联子会话也用同一模式，
       // 否则「父被永久删、子进了回收站」这种半语义最让人困惑。
+      // 0.78.0：批量删除自己按深先编排后代，内部调用传 cascade:false，避免再扫一遍谱系。
       const purge = mode === 'purge'
       const out = purge
         ? await purgeSessionDirect(ctx, sessionId, extra && extra.cascadeOf ? '' : expectedTitle, {
             ...opts,
+            cascade: false,
             ...(extra && extra.cascadeOf ? { skipTitleCheck: true } : {}),
           })
         : await deleteSessionToTrash(ctx, sessionId, expectedTitle, {
             ...opts,
+            cascade: false,
             ...(extra && extra.cascadeOf ? { cascadeOf: extra.cascadeOf, skipTitleCheck: true } : {}),
           })
       deleted.add(sessionId)
-      record(sessionId, {
+      const row = {
+        sessionId,
         ok: true,
         mode: purge ? 'purge' : 'trash',
         ...(purge ? { detached: out.detached === true } : { trashId: out.trashId, deferred: out.deferred === true }),
         ...(purge && out.degraded ? { degraded: out.degraded } : {}),
         ...(extra && extra.cascadeOf ? { cascadeOf: extra.cascadeOf } : {}),
         ...(extra && extra.role ? { role: extra.role } : {}),
-      })
+      }
+      record(sessionId, row)
+      return row
     } catch (error) {
       // 单条失败不影响其它条目：状态码与文案沿用单条删除的（409 运行中 / 404 不存在 …）。
-      record(sessionId, {
+      const row = {
+        sessionId,
         ok: false,
         status: error && Number.isSafeInteger(error.status) ? error.status : 500,
         error: String((error && error.message) || error),
         ...(extra && extra.cascadeOf ? { cascadeOf: extra.cascadeOf } : {}),
         ...(extra && extra.role ? { role: extra.role } : {}),
-      })
+      }
+      record(sessionId, row)
+      return row
     }
   }
 
@@ -119,8 +128,24 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
     const lineage = subagentDescendantsOf(index, item.sessionId)
     // 深先：先删叶子，成功后再删根 —— 中途失败时留下的是「根还在、少部分子已删」，
     // 比「根没了、子成孤儿」可恢复得多（用户在回收站还能把子恢复回去）。
+    let descendantFailure = null
     for (const childId of lineage.descendants) {
-      await removeOne(childId, '', { cascadeOf: item.sessionId, role: 'descendant' })
+      const row = await removeOne(childId, '', { cascadeOf: item.sessionId, role: 'descendant' })
+      if (row && row.ok === false && descendantFailure === null) descendantFailure = row
+    }
+    if (descendantFailure !== null) {
+      // 子代理没删掉时不能删根，否则又留下一个没有父会话的子代理孤儿。
+      if (!checked.has(item.sessionId)) {
+        checked.add(item.sessionId)
+        record(item.sessionId, {
+          sessionId: item.sessionId,
+          ok: false,
+          status: descendantFailure.status || 409,
+          error: `not deleted because subagent session ${descendantFailure.sessionId} could not be deleted: ${descendantFailure.error}`,
+          role: 'root',
+        })
+      }
+      continue
     }
     await removeOne(item.sessionId, item.expectedTitle, { role: 'root' })
     if (lineage.forks.length > 0) {
