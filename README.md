@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.78.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.79.0
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,12 +50,13 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.78.0**：代码级合并；一个 npm 包安装全部入口（消息操作 + 会话管理 + 侧栏删除）；
+> **最新版本 0.79.0**：待发送插话（pending steering）气泡可一键撤回
+> （走官方 `session/state` + `session/updateQueue`，不改官方插件）；以及 0.78.0 的代码级合并；
 > 回撤后失败回合、动作栏和「已注入上下文」不残留。修复见
 > [验证报告](docs/verification/2026-12-10-0.75.3-revert-turn-chrome.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.1**，已在四线上实测，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md)。
-> 版本摘要按版本倒序 → [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> 版本摘要按版本倒序 → [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -194,7 +195,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.78.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.79.0
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -268,7 +269,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.78.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.79.0
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2329,6 +2330,23 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.79.0 变更摘要
+
+- **待发送插话（pending steering）可撤回**：运行中插话（`next-step` 队列）渲染出的
+  `data-pending-steering` 气泡此前只有 Copy、没有撤回入口（官方 QueueDock 只管
+  `next-turn` 队列）。本插件在气泡的动作行注入「撤回」按钮，点击后用官方
+  `session/state` 查到 pending 的 `placement:"steering"` 项，再调
+  `session/updateQueue` 的 `{kind:"remove"}` 撤回（即宿主 `agent.inbox.remove`，
+  写 `agent/inbox/spliced {outcome:"canceled"}`）。**不修改官方宿主或官方插件文件**。
+- 匹配规则：优先按气泡文本与队列项文本精确匹配；同文本多条时按 DOM 顺序对应；
+  文本不一致但气泡数与 steering 队列项数相等时按顺序对应；匹配不到时提示
+  「找不到对应的待发送插话」，不发 `updateQueue`。
+- 交互细节：请求在途禁用按钮防重复提交；`session/queue-item-not-found` 提示
+  「已发送或已被撤回」；`session/state` 失败显示错误；本地提交回显
+  （`data-submission-echo`）不注入撤回按钮；pending 气泡不再误注入回滚/编辑按钮。
+- 测试：`test/client-pending-steering-withdraw.test.js` 11 条；隔离 profile 真机验证
+  「注入按钮 → 点击 → 气泡消失 / 队列清空 / toast」通过。
 
 ## 0.78.0 变更摘要
 

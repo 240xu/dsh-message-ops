@@ -189,6 +189,15 @@
       'panel.expires': '到期',
       'panel.busy': '处理中…',
       'panel.purgedDirect': '已永久删除（未进入回收站）',
+      // 0.79.0：pending steering（next-step 队列）气泡的撤回入口（官方 QueueDock 只覆盖 next-turn）。
+      'pending.withdraw': '撤回',
+      'pending.withdrawHint': '撤回这条尚未发送的插话（不会写入会话日志）',
+      'pending.withdrawing': '撤回中…',
+      'pending.done': '已撤回这条待发送插话',
+      'pending.gone': '这条插话已发送或已被撤回',
+      'pending.unmatched': '找不到对应的待发送插话（可能已发送或已撤回）；请刷新页面后重试',
+      'pending.failed': '撤回失败：',
+      'pending.failedUnavailable': '当前页面没有活动会话，无法撤回',
     }
 
     const enDict = {
@@ -370,4 +379,12 @@
       'panel.expires': 'expires',
       'panel.busy': 'Working…',
       'panel.purgedDirect': 'Permanently deleted (not moved to trash)',
+      'pending.withdraw': 'Withdraw',
+      'pending.withdrawHint': 'Withdraw this pending message before it is sent (does not edit the session log)',
+      'pending.withdrawing': 'Withdrawing…',
+      'pending.done': 'Withdrew the pending message',
+      'pending.gone': 'This message has already been sent or withdrawn',
+      'pending.unmatched': 'Could not match this pending message (it may have been sent or withdrawn); refresh and try again',
+      'pending.failed': 'Withdraw failed: ',
+      'pending.failedUnavailable': 'No active session on this page; cannot withdraw',
     }

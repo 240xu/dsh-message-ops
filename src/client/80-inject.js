@@ -371,6 +371,18 @@
       }
 
       /**
+       * 0.79.0：pending steering 气泡（`data-pending-steering="true"`）不是已落盘的用户消息：
+       * 它没有 `data-chat-node-key` / seq，只能走官方 `session/updateQueue` 撤回。
+       * `data-submission-echo` 是本地回显（Host 尚未接收入队），同样不是可撤回目标。
+       */
+      var isPendingSteeringRow = el => {
+        if (!el || typeof el.closest !== 'function') return false
+        var row = el.closest('[data-pending-steering]')
+        if (!row) return false
+        if (row.hasAttribute && row.hasAttribute('data-submission-echo')) return false
+        return true
+      }
+      /**
        * 动作行 → **块级**用户消息锚点（0.48.2）。
        *
        * 宿主把用户发言渲染成 `data-chat-flow-kind="user"`（正常发送）或
@@ -390,6 +402,7 @@
        */
       var userAnchorOf = row => {
         if (!row || typeof row.closest !== 'function') return null
+        if (isPendingSteeringRow(row)) return null
         const keyed = row.closest('[data-chat-node-key]')
         if (keyed) {
           const flow = keyed.getAttribute('data-chat-flow-kind')
@@ -727,6 +740,265 @@
         return { host: host, created: true }
       }
 
+      // ═══ 0.79.0 · pending steering 气泡撤回入口 ═══════════════════════════════
+      // 官方 QueueDock 只给 next-turn 队列项提供删除按钮；next-step 的 pending
+      // steering 气泡由 `PendingSteeringBubble` 渲染，只有 Copy，没有撤回入口。
+      // 这里在气泡的宿主动作行追加「撤回」按钮，点击走官方 session/state +
+      // session/updateQueue（对应宿主 agent.inbox.remove），不改官方文件。
+      var pendingSteeringRowsOf = root => {
+        var out = []
+        try {
+          var found = (root || document).querySelectorAll('[data-pending-steering]')
+          for (var i = 0; i < found.length; i++) {
+            var row = found[i]
+            if (row.hasAttribute && row.hasAttribute('data-submission-echo')) continue
+            out.push(row)
+          }
+        } catch {
+          /* noop */
+        }
+        return out
+      }
+      var pendingBubbleText = row => {
+        if (!row || typeof row.querySelector !== 'function') return ''
+        var node = null
+        try {
+          node = row.querySelector('[data-message-bubble]') || row.querySelector('[class*="_bubble"]')
+        } catch {
+          node = null
+        }
+        var raw = node ? node.textContent : row.textContent
+        return String(raw == null ? '' : raw)
+      }
+      var normPendingText = text => String(text == null ? '' : text).replace(/\s+/g, ' ').trim()
+      var pendingQueueTextOf = item => {
+        var content = item && item.content
+        if (!Array.isArray(content)) return ''
+        var parts = []
+        for (var i = 0; i < content.length; i++) {
+          var b = content[i]
+          if (b && b.type === 'text' && typeof b.text === 'string') parts.push(b.text)
+        }
+        return parts.join('')
+      }
+      var pendingRpcIdOf = () => {
+        try {
+          if (typeof crypto !== 'undefined' && crypto && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+        } catch {
+          /* fallthrough */
+        }
+        return 'mops-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
+      }
+      var pendingRpcError = (message, status, code) => {
+        var err = new Error(message || 'rpc failed')
+        if (Number.isFinite(status)) err.status = status
+        if (code) err.code = code
+        return err
+      }
+      /** 官方 gateway RPC：POST /api/<method>，body = client-request。 */
+      var officialRpc = (method, request) =>
+        fetchWithTimeout(
+          '/api/' + method,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              type: 'client-request',
+              rpcId: pendingRpcIdOf(),
+              method: method,
+              payload: { args: { request: request } },
+            }),
+          },
+          15000,
+        ).then(res =>
+          Promise.resolve()
+            .then(() => res.json())
+            .catch(() => null)
+            .then(data => ({ status: Number(res.status) || 0, httpOk: res.ok === true, body: data })),
+        )
+      var ensurePendingActionsHost = row => {
+        var host = null
+        try {
+          var actions = row.querySelectorAll('[class*="_actions"]')
+          for (var i = 0; i < actions.length; i++) {
+            if (isCredibleActionsRow(actions[i], row)) {
+              host = actions[i]
+              break
+            }
+          }
+        } catch {
+          host = null
+        }
+        if (host) return host
+        try {
+          host = row.querySelector('[class*="mopsPendingActionsRow"]')
+        } catch {
+          host = null
+        }
+        if (host) return host
+        host = document.createElement('div')
+        host.className = 'mopsUserActionsRow mopsPendingActionsRow'
+        row.appendChild(host)
+        return host
+      }
+      /** 清掉旧版本误注入到 pending 气泡上的回滚/编辑按钮（HMR 后无需刷新页面）。 */
+      var cleanPendingRow = row => {
+        try {
+          var old = row.querySelectorAll('.mopsUserRevert')
+          for (var i = 0; i < old.length; i++) old[i].remove()
+          var oldEdit = row.querySelectorAll('.mopsUserEdit')
+          for (var j = 0; j < oldEdit.length; j++) oldEdit[j].remove()
+          var seqs = row.querySelectorAll('[data-mops-seq]')
+          for (var k = 0; k < seqs.length; k++) seqs[k].removeAttribute('data-mops-seq')
+          var unmatched = row.querySelectorAll('[data-mops-unmatched]')
+          for (var m = 0; m < unmatched.length; m++) unmatched[m].removeAttribute('data-mops-unmatched')
+          if (row.hasAttribute('data-mops-seq')) row.removeAttribute('data-mops-seq')
+          if (row.hasAttribute('data-mops-unmatched')) row.removeAttribute('data-mops-unmatched')
+        } catch {
+          /* noop */
+        }
+      }
+      var ensurePendingWithdrawBtn = row => {
+        cleanPendingRow(row)
+        var host = ensurePendingActionsHost(row)
+        var existing = host.querySelector('.mopsPendingWithdraw')
+        if (existing) return existing
+        var btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = 'mopsPendingWithdraw'
+        btn.title = __t('pending.withdrawHint')
+        btn.setAttribute('aria-label', __t('pending.withdraw'))
+        btn.innerHTML =
+          '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9" stroke="currentColor" stroke-width="1.2"/><path d="M2.2 2.8v3h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        btn.addEventListener('click', e => {
+          if (e && typeof e.preventDefault === 'function') e.preventDefault()
+          if (e && typeof e.stopPropagation === 'function') e.stopPropagation()
+          if (btn.disabled) return
+          runPendingWithdraw(btn, row)
+        })
+        host.appendChild(btn)
+        return btn
+      }
+      var runPendingWithdraw = (btn, row) => {
+        var rawSid = currentConversationSessionId()
+        if (!rawSid) {
+          notifyDone(__t('pending.failedUnavailable'), 'error')
+          return
+        }
+        if (btn.getAttribute('data-mops-pending-busy') === '1') return
+        btn.disabled = true
+        btn.setAttribute('data-mops-pending-busy', '1')
+        btn.setAttribute('aria-busy', 'true')
+        btn.title = __t('pending.withdrawing')
+        var release = () => {
+          if (btn && typeof btn.removeAttribute === 'function') {
+            btn.removeAttribute('data-mops-pending-busy')
+            btn.removeAttribute('aria-busy')
+          }
+          if (btn) {
+            btn.disabled = false
+            btn.title = __t('pending.withdrawHint')
+          }
+        }
+        var wanted = normPendingText(pendingBubbleText(row))
+        Promise.resolve()
+          .then(() => officialRpc('session/state', { sessionId: rawSid }))
+          .then(out => {
+            if (!out.httpOk || !out.body || out.body.type !== 'server-response') {
+              throw pendingRpcError('session/state failed (HTTP ' + out.status + ')', out.status)
+            }
+            var result = out.body.result
+            if (!result || result.ok !== true) {
+              var err = (result && result.error) || {}
+              throw pendingRpcError(err.message || err.code || 'session/state failed', out.status, err.code)
+            }
+            var value = result.value || {}
+            var queue = Array.isArray(value.queue) ? value.queue : []
+            var steering = []
+            for (var i = 0; i < queue.length; i++) {
+              var item = queue[i]
+              if (item && item.placement === 'steering' && typeof item.id === 'string' && item.id !== '') steering.push(item)
+            }
+            if (steering.length === 0) {
+              notifyDone(__t('pending.gone'), 'warn')
+              return undefined
+            }
+            var textMatches = []
+            for (var j = 0; j < steering.length; j++) {
+              if (normPendingText(pendingQueueTextOf(steering[j])) === wanted) textMatches.push(steering[j])
+            }
+            var target = null
+            if (textMatches.length === 1) target = textMatches[0]
+            else if (textMatches.length > 1) {
+              var sameTextRows = pendingSteeringRowsOf(document).filter(r => normPendingText(pendingBubbleText(r)) === wanted)
+              var textIndex = sameTextRows.indexOf(row)
+              if (textIndex >= 0 && textIndex < textMatches.length) target = textMatches[textIndex]
+            } else {
+              var rows = pendingSteeringRowsOf(document)
+              if (rows.length === steering.length) {
+                var index = rows.indexOf(row)
+                if (index >= 0) target = steering[index]
+              }
+            }
+            if (!target) {
+              notifyDone(__t('pending.unmatched'), 'warn')
+              return undefined
+            }
+            return officialRpc('session/updateQueue', {
+              sessionId: rawSid,
+              itemId: target.id,
+              action: { kind: 'remove' },
+            }).then(res => {
+              if (!res.httpOk || !res.body || res.body.type !== 'server-response') {
+                throw pendingRpcError('session/updateQueue failed (HTTP ' + res.status + ')', res.status)
+              }
+              var upd = res.body.result
+              if (!upd || upd.ok !== true) {
+                var uerr = (upd && upd.error) || {}
+                if (uerr.code === 'session/queue-item-not-found') {
+                  notifyDone(__t('pending.gone'), 'warn')
+                  return
+                }
+                throw pendingRpcError(uerr.message || uerr.code || 'session/updateQueue failed', res.status, uerr.code)
+              }
+              notifyDone(__t('pending.done'))
+            })
+          })
+          .catch(reason => {
+            var code = reason && reason.code
+            if (code === 'session/queue-item-not-found') {
+              notifyDone(__t('pending.gone'), 'warn')
+              return
+            }
+            if (code === 'session/not-found') {
+              notifyDone(__t('pending.unmatched'), 'warn')
+              return
+            }
+            notifyDone(errText(reason, __t('pending.failed')), 'error')
+          })
+          .finally(release)
+      }
+      var scanPendingSteering = () => {
+        try {
+          var rows = pendingSteeringRowsOf(document)
+          for (var i = 0; i < rows.length; i++) ensurePendingWithdrawBtn(rows[i])
+        } catch {
+          /* noop */
+        }
+      }
+      /** 0.79.0：当前会话 id：dock 渲染时写的 `__currentSessionId` 优先，其次宿主会话容器属性。 */
+      var currentConversationSessionId = () => {
+        if (__currentSessionId) return __currentSessionId
+        try {
+          var host = document.querySelector('[data-conversation-session]')
+          var sid = host && typeof host.getAttribute === 'function' ? host.getAttribute('data-conversation-session') : ''
+          if (sid) return sid
+        } catch {
+          /* noop */
+        }
+        return ''
+      }
+
       var ensureEditBtn = block => {
         const { host } = ensureActionsHost(block)
         const existing = host.querySelector('.mopsUserEdit')
@@ -949,6 +1221,8 @@
           // 0.52.0：尾窗只读会话不注入任何动作按钮（写操作会被服务端 413 拒绝）。
           if (rowsCache && rowsCache.partial && bareSessionId(rowsCache.sid) === bareSessionId(sid)) {
             removeUserActions(document)
+            // 0.79.0：只读尾窗会话仍可撤回 pending steering（宿主 updateQueue 不写会话日志）。
+            scanPendingSteering()
             return
           }
           const blocks = userAnchors()
@@ -958,6 +1232,8 @@
             // 用缓存值，零额外请求。
             syncBlockButtons(b)
           }
+          // 0.79.0：pending steering 气泡（next-step 队列）走 updateQueue 撤回，与已落盘消息分开处理。
+          scanPendingSteering()
           // 0.28.0：宿主重建消息块后把就地编辑区挂回去（文本随元素保留）。
           rehydrateInlineEdit()
           // 运行态随宿主刷新（编辑器开着时会话开始/停止运行）
@@ -975,6 +1251,13 @@
         try {
           if (disposed) return
           if (!e || !e.target || !e.target.closest) return
+          // 0.79.0：pending steering 气泡的撤回入口（宿主可能只重渲染气泡本身，
+          // 不重走 scan）；与用户动作按钮共用同一个 mouseover 监听，避免重复挂监听。
+          var pendingRow = e.target.closest('[data-pending-steering]')
+          if (pendingRow) {
+            ensurePendingWithdrawBtn(pendingRow)
+            return
+          }
           if (!__currentSessionId) return
           // 0.48.2：不再把 `Sixlwa_userRow` 这个**全 hash** 写进选择器（宿主换构建即失配）。
           // 稳定属性 user/steering 在前，`_userRow` 后缀只当 hash-immune 候选；
@@ -1035,7 +1318,7 @@
         // ④ `data-chat-flow-kind` / `class*` 只认 **added/removed 节点**（attributeFilter
         //    不含 className 与 flow-kind，见下方 observe 选项）；hash 单点见 HOST_CLS。
         var MO_SEL =
-          '[data-chat-node-key],[data-chat-flow-kind="user"],[class*="' + HOST_CLS.actions + '"],[class*="_actions"],[class*="_userRow"],[data-turn-tail]'
+          '[data-chat-node-key],[data-chat-flow-kind="user"],[class*="' + HOST_CLS.actions + '"],[class*="_actions"],[class*="_userRow"],[data-turn-tail],[data-pending-steering]'
         var scanPendingSince = 0
         var scheduleScan = () => {
           var now = Date.now()
@@ -1145,13 +1428,16 @@
             //     （宿主 .xzv4MW_actions 已定 height:28px，改小会撑裂行高）。
             //   · 无淡入动画（opencode 源码注释明写 "Hover actions show and hide
             //     at once, without a fade"）—— 显隐完全交给宿主 [data-actions-reveal]。
-            '.mopsUserRevert,.mopsUserEdit{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:none;border-radius:4px;background:transparent;color:var(--dsw-alias-label-tertiary,#808080);cursor:pointer;padding:0;flex:none}',
-            '.mopsUserRevert svg,.mopsUserEdit svg{width:14px;height:14px;display:block}',
-            '.mopsUserRevert:hover,.mopsUserEdit:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12));color:var(--dsw-alias-label-secondary,#6b6b70)}',
-            '.mopsUserRevert:disabled,.mopsUserEdit:disabled{opacity:.4;cursor:default;background:transparent}',
+            '.mopsUserRevert,.mopsUserEdit,.mopsPendingWithdraw{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:none;border-radius:4px;background:transparent;color:var(--dsw-alias-label-tertiary,#808080);cursor:pointer;padding:0;flex:none}',
+            '.mopsUserRevert svg,.mopsUserEdit svg,.mopsPendingWithdraw svg{width:14px;height:14px;display:block}',
+            '.mopsUserRevert:hover,.mopsUserEdit:hover,.mopsPendingWithdraw:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12));color:var(--dsw-alias-label-secondary,#6b6b70)}',
+            '.mopsUserRevert:disabled,.mopsUserEdit:disabled,.mopsPendingWithdraw:disabled{opacity:.4;cursor:default;background:transparent}',
             '.mopsUserEdit[data-mops-running="1"]{opacity:.82}',
             '.mopsUserEdit[data-mops-running="1"]:hover{opacity:1}',
-            '.mopsUserRevert:focus-visible,.mopsUserEdit:focus-visible{outline:2px solid var(--dsw-alias-border-l2,#b8b8b8);outline-offset:1px}',
+            '.mopsUserRevert:focus-visible,.mopsUserEdit:focus-visible,.mopsPendingWithdraw:focus-visible{outline:2px solid var(--dsw-alias-border-l2,#b8b8b8);outline-offset:1px}',
+            // 0.79.0：pending steering 的撤回按钮同样与官方 Copy 分隔，避免误触。
+            '.mopsPendingWithdraw{margin-left:10px;position:relative}',
+            '.mopsPendingWithdraw::before{content:"";position:absolute;left:-9px;top:50%;transform:translateY(-50%);width:1px;height:14px;background:var(--dsw-alias-border-l1,rgba(128,128,128,.28));pointer-events:none}',
             // 0.18.0：用户反馈「点时间图标也会回撤」——根因不是绑定错误，而是
             // 我们的按钮被 appendChild 到宿主 .actions 行末尾，而该行在
             // data-clock="start"（用户消息）时第一个子元素就是**时间文本**：
