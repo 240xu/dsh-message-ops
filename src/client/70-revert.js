@@ -231,7 +231,7 @@
           '.mopsRdIcon{display:inline-flex;color:var(--dsw-alias-label-tertiary,#9a9aa0);flex:none}',
           '.mopsRdLabel{font-size:13px;font-weight:500;line-height:20px;letter-spacing:-.04px;flex:none;cursor:pointer;color:var(--dsw-alias-label-primary,inherit)}',
           '.mopsRdLabelCollapsed{color:var(--dsw-alias-label-secondary,#a8a8ae)}',
-          '.mopsRdPreview{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:400;line-height:20px;letter-spacing:-.04px;cursor:pointer;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
+          '.mopsRdPreview{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:400;line-height:20px;letter-spacing:-.04px;cursor:pointer;color:var(--dsw-alias-label-secondary,#61666b)}',
           '.mopsRdChevronWrap{margin-left:auto;flex:none;display:inline-flex;align-items:center}',
           '.mopsRdChevron{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
           '.mopsRdNote{padding:2px 16px 8px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary,#a8a8ae)}',
@@ -243,7 +243,7 @@
           '.mopsRdRestore:disabled{opacity:.45;cursor:default}',
           // 底部「放弃恢复（丢弃）」：quiet 文字链 + 二次确认条；危险动作用 error 色
           '.mopsRdFoot{padding:0 16px 10px;display:flex;flex-direction:column;gap:6px}',
-          '.mopsRdDiscardLink{align-self:flex-start;font:inherit;font-size:12px;line-height:18px;padding:0;border:0;background:none;cursor:pointer;color:var(--dsw-alias-label-tertiary,#9a9aa0);text-decoration:underline;text-underline-offset:2px}',
+          '.mopsRdDiscardLink{align-self:flex-start;font:inherit;font-size:12px;line-height:18px;padding:0;border:0;background:none;cursor:pointer;color:var(--dsw-alias-label-secondary,#61666b);text-decoration:underline;text-underline-offset:2px}',
           '.mopsRdDiscardLink:hover{color:var(--dsw-alias-label-secondary,#a8a8ae)}',
           '.mopsRdDiscardLink:disabled{opacity:.45;cursor:default;text-decoration:none}',
           '.mopsRdConfirm{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px;border-radius:8px;background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.08))}',

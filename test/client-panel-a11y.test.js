@@ -387,6 +387,20 @@ test('对比度：已回滚行 ≥ 4.5:1（AA），disabled 按钮按 1.4.3 明�
   assert.ok(enabledRatio >= 4.5, `可用按钮正文对比度 ${enabledRatio.toFixed(2)}:1 必须 ≥ 4.5:1`)
 })
 
+test('对比度：面板元信息小字在浅色主题下 ≥ 4.5:1（0.79.1 视觉审计）', () => {
+  const background = [255, 255, 255]
+  for (const cls of ['mopsTurnTag', 'mopsPanelIdChip', 'mopsPanelSubHint', 'mopsSeq', 'mopsClock']) {
+    const rule = cssRule(cls)
+    const foreground = fallbackColor(rule, 'color')
+    const ratio = contrast(foreground, background)
+    assert.ok(
+      ratio >= 4.5,
+      `.${cls} 浅色对比度 ${ratio.toFixed(2)}:1 < WCAG AA 4.5:1（label-tertiary #81858c 在真机浅色下只有 3.71:1）`,
+    )
+    assert.deepEqual(foreground, [97, 102, 107], `.${cls} 必须使用 label-secondary（#61666b）`)
+  }
+})
+
 // ═══════════════════════════════════════════════════════════════════════════
 // 4 · 减少动效
 // ═══════════════════════════════════════════════════════════════════════════

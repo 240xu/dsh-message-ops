@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.79.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.79.1
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,13 +50,14 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.79.0**：待发送插话（pending steering）气泡可一键撤回
+> **最新版本 0.79.1**：待发送插话（pending steering）气泡可一键撤回
 > （走官方 `session/state` + `session/updateQueue`，不改官方插件）；以及 0.78.0 的代码级合并；
+> 视觉与性能审计修复（焦点环对比度、本地回显悬停、面板元信息对比度、会话归属与扫描开销）。
 > 回撤后失败回合、动作栏和「已注入上下文」不残留。修复见
 > [验证报告](docs/verification/2026-12-10-0.75.3-revert-turn-chrome.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.1**，已在四线上实测，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md)。
-> 版本摘要按版本倒序 → [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> 版本摘要按版本倒序 → [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -195,7 +196,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.79.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.79.1
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -269,7 +270,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.79.0
+dsh plugin --profile web add @240xu/dsh-message-ops@0.79.1
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2330,6 +2331,33 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.79.1 变更摘要
+
+- **视觉审计修复**：
+  - 行内动作按钮（回滚 / 编辑 / 撤回）的 `:focus-visible` 焦点环从
+    `--dsw-alias-border-l2`（浅色 10% 黑 / 深色 12% 白，实测对比度约 1.2:1 / 1.5:1）
+    改为 `--dsw-alias-brand-primary`（真机浅色 `#0f1115` / 深色 `#f9fafb`，2px 轮廓 +
+    1px 偏移），键盘聚焦清晰可见。
+  - 本地提交回显（`data-pending-steering` + `data-submission-echo`）悬停时不再注入
+    撤回按钮，也不再被当成用户消息注入回滚 / 编辑按钮或 `data-mops-unmatched`。
+  - 面板元信息小字（轮标签、会话 id chip、副标题统计、序号、时间）、内联编辑提示、
+    回撤贴条预览/丢弃链接、合并设置页会话管理与删除弹窗的小字，从 `label-tertiary`
+    （真机浅色 3.71:1，Lighthouse 判红）升到 `label-secondary`（5.8:1），
+    浅色主题达到 WCAG AA 4.5:1；图标类保持 `label-tertiary`（非文本 3:1 已满足）。
+- **行为/性能修复**：
+  - 撤回目标优先取气泡最近的 `[data-conversation-session]` 容器（多面板或切换瞬间
+    不再依赖 dock 缓存而串会话）。
+  - `ensurePendingWithdrawBtn` 对已注入按钮走早返回，只在按钮缺失时清理旧标记与
+    查询动作行；悬停单次成本约 68µs → 43µs（含宿主监听），1000 条 pending 的
+    滚动扫描 p50 约 19.3ms → 11.5ms。
+- 测试：`test/client-pending-steering-withdraw.test.js` 14 条、面板 a11y 新增
+  元信息对比度 1 条、`test/client-visual-audit-0791.test.js` 1 条；全量 `npm test`
+  1393 tests / pass 1374 / fail 0（19 skipped）。
+  真机隔离 profile（DSH 0.3.0-rc.3）复验：浅/深主题、中/英文、桌面/移动端渲染正常，
+  焦点环实测 `rgb(15,17,21)`（浅）/`rgb(249,250,251)`（深），Lighthouse 面板打开时
+  `color-contrast` 通过；官方宿主/插件文件未修改。
+  详见 [视觉与性能审计报告](docs/verification/2026-12-22-0.79.1-visual-perf-audit.md)。
 
 ## 0.79.0 变更摘要
 

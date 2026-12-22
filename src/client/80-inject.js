@@ -373,14 +373,12 @@
       /**
        * 0.79.0：pending steering 气泡（`data-pending-steering="true"`）不是已落盘的用户消息：
        * 它没有 `data-chat-node-key` / seq，只能走官方 `session/updateQueue` 撤回。
-       * `data-submission-echo` 是本地回显（Host 尚未接收入队），同样不是可撤回目标。
+       * 本地回显（`data-submission-echo`）同样没有 seq，且 Host 尚未接收入队：
+       * 两种都不是用户消息锚点，不得注入回滚/编辑按钮。
        */
       var isPendingSteeringRow = el => {
         if (!el || typeof el.closest !== 'function') return false
-        var row = el.closest('[data-pending-steering]')
-        if (!row) return false
-        if (row.hasAttribute && row.hasAttribute('data-submission-echo')) return false
-        return true
+        return !!el.closest('[data-pending-steering]')
       }
       /**
        * 动作行 → **块级**用户消息锚点（0.48.2）。
@@ -859,10 +857,21 @@
         }
       }
       var ensurePendingWithdrawBtn = row => {
+        // 0.79.1：本地提交回显（data-submission-echo）不在 Host 队列里，不能撤回；
+        // 悬停路径与 scan 路径都必须跳过它。
+        if (!row || (row.hasAttribute && row.hasAttribute('data-submission-echo'))) return null
+        var existing = row.querySelector('.mopsPendingWithdraw')
+        if (existing) {
+          if (existing.getAttribute('data-mops-pending-busy') !== '1') {
+            var hint = __t('pending.withdrawHint')
+            if (existing.title !== hint) existing.title = hint
+            var label = __t('pending.withdraw')
+            if (existing.getAttribute('aria-label') !== label) existing.setAttribute('aria-label', label)
+          }
+          return existing
+        }
         cleanPendingRow(row)
         var host = ensurePendingActionsHost(row)
-        var existing = host.querySelector('.mopsPendingWithdraw')
-        if (existing) return existing
         var btn = document.createElement('button')
         btn.type = 'button'
         btn.className = 'mopsPendingWithdraw'
@@ -880,7 +889,8 @@
         return btn
       }
       var runPendingWithdraw = (btn, row) => {
-        var rawSid = currentConversationSessionId()
+        // 0.79.1：优先取气泡所在的会话容器（多面板/切换瞬间 dock 缓存可能还是上一个会话）。
+        var rawSid = pendingSessionIdOf(row)
         if (!rawSid) {
           notifyDone(__t('pending.failedUnavailable'), 'error')
           return
@@ -985,6 +995,16 @@
         } catch {
           /* noop */
         }
+      }
+      var pendingSessionIdOf = row => {
+        try {
+          var host = row && typeof row.closest === 'function' ? row.closest('[data-conversation-session]') : null
+          var sid = host && typeof host.getAttribute === 'function' ? host.getAttribute('data-conversation-session') : ''
+          if (sid) return sid
+        } catch {
+          /* noop */
+        }
+        return currentConversationSessionId()
       }
       /** 0.79.0：当前会话 id：dock 渲染时写的 `__currentSessionId` 优先，其次宿主会话容器属性。 */
       var currentConversationSessionId = () => {
@@ -1255,7 +1275,9 @@
           // 不重走 scan）；与用户动作按钮共用同一个 mouseover 监听，避免重复挂监听。
           var pendingRow = e.target.closest('[data-pending-steering]')
           if (pendingRow) {
-            ensurePendingWithdrawBtn(pendingRow)
+            if (!(pendingRow.hasAttribute && pendingRow.hasAttribute('data-submission-echo'))) {
+              ensurePendingWithdrawBtn(pendingRow)
+            }
             return
           }
           if (!__currentSessionId) return
@@ -1434,7 +1456,9 @@
             '.mopsUserRevert:disabled,.mopsUserEdit:disabled,.mopsPendingWithdraw:disabled{opacity:.4;cursor:default;background:transparent}',
             '.mopsUserEdit[data-mops-running="1"]{opacity:.82}',
             '.mopsUserEdit[data-mops-running="1"]:hover{opacity:1}',
-            '.mopsUserRevert:focus-visible,.mopsUserEdit:focus-visible,.mopsPendingWithdraw:focus-visible{outline:2px solid var(--dsw-alias-border-l2,#b8b8b8);outline-offset:1px}',
+            // 0.79.1：focus-visible 必须用高对比前景令牌；border-l2 在浅色只有 10% 黑、
+            // 深色只有 12% 白，焦点环对比度不足 3:1（实测浅 1.2:1 / 深 1.5:1）。
+            '.mopsUserRevert:focus-visible,.mopsUserEdit:focus-visible,.mopsPendingWithdraw:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,var(--dsw-alias-label-primary,#4d6bfe));outline-offset:1px}',
             // 0.79.0：pending steering 的撤回按钮同样与官方 Copy 分隔，避免误触。
             '.mopsPendingWithdraw{margin-left:10px;position:relative}',
             '.mopsPendingWithdraw::before{content:"";position:absolute;left:-9px;top:50%;transform:translateY(-50%);width:1px;height:14px;background:var(--dsw-alias-border-l1,rgba(128,128,128,.28));pointer-events:none}',

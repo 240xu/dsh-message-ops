@@ -160,9 +160,33 @@ test('本地提交回显（data-submission-echo）不注入撤回按钮', async 
     const echo = plantPendingBubble(h, PENDING_TEXT, { echo: true })
     await settleScan(h)
     assert.equal(echo.row.querySelector('.mopsPendingWithdraw'), null, '本地 echoed 提交还没有 Host 队列项，不能冒充可撤回')
+    assert.equal(echo.row.querySelector('.mopsUserRevert'), null, '本地 echoed 提交没有日志 seq，不得注入回滚按钮')
+    assert.equal(echo.row.querySelector('.mopsUserEdit'), null, '本地 echoed 提交没有日志 seq，不得注入编辑按钮')
+    assert.equal(echo.row.hasAttribute('data-mops-unmatched'), false, '本地 echoed 提交不该被打成 unmatched 用户块')
   } finally {
     h.dispose()
   }
+})
+
+test('本地提交回显（data-submission-echo）悬停时也不注入撤回按钮', async () => {
+  const { h } = setup()
+  try {
+    const echo = plantPendingBubble(h, PENDING_TEXT, { echo: true })
+    h.document._dispatch('mouseover', { target: echo.bubble })
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(echo.row.querySelector('.mopsPendingWithdraw'), null, '悬停路径同样必须跳过本地 echoed 提交')
+    assert.equal(echo.row.querySelector('.mopsUserRevert'), null)
+    assert.equal(echo.row.querySelector('.mopsUserEdit'), null)
+  } finally {
+    h.dispose()
+  }
+})
+
+test('焦点环用高对比主题令牌，不用低对比 border-l2', () => {
+  const rule = src.match(/\.mopsPendingWithdraw:focus-visible[^}]*\}/)?.[0] || ''
+  assert.ok(rule, '找不到 .mopsPendingWithdraw:focus-visible 规则')
+  assert.match(rule, /outline:2px solid var\(--dsw-alias-brand-primary/, '焦点环必须用高对比品牌/前景令牌')
+  assert.doesNotMatch(rule, /--dsw-alias-border-l2/, 'border-l2 在浅/深主题下对比度不足 3:1')
 })
 
 test('点击撤回：调用官方 session/state + session/updateQueue，匹配 steering 项并 remove', async () => {
@@ -377,6 +401,31 @@ test('未挂载 dock 时回退到 [data-conversation-session] 取当前会话 id
     await waitFor(() => requests.some(r => r.url === '/api/session/updateQueue'), { timeoutMs: 1000 })
     const stateReq = requests.find(r => r.url === '/api/session/state')
     assert.equal(stateReq.init.body && JSON.parse(stateReq.init.body).payload.args.request.sessionId, SID)
+  } finally {
+    h.dispose()
+  }
+})
+
+test('撤回目标优先取气泡所在的 [data-conversation-session]（多面板/切换瞬间不串会话）', async () => {
+  const OTHER = 'session-bbbbbbbb-2222-4333-8444-555566667777'
+  const { h, requests } = setup({
+    state: () => rpcOk({ queue: [{ id: 'steer-1', placement: 'steering', content: [{ type: 'text', text: PENDING_TEXT }] }] }),
+    updateQueue: () => rpcOk({ accepted: true }),
+  })
+  try {
+    const host = h.document.createElement('div')
+    host.setAttribute('data-conversation-session', OTHER)
+    h.document.body.appendChild(host)
+    const pending = plantPendingBubble(h, PENDING_TEXT)
+    host.appendChild(pending.row)
+    await settleScan(h)
+    await waitFor(() => !!pending.row.querySelector('.mopsPendingWithdraw'), { timeoutMs: 1000 })
+    pending.row.querySelector('.mopsPendingWithdraw').dispatch('click')
+    await waitFor(() => requests.some(r => r.url === '/api/session/updateQueue'), { timeoutMs: 1000 })
+    const stateReq = requests.find(r => r.url === '/api/session/state')
+    assert.equal(stateReq.body.payload.args.request.sessionId, OTHER, '必须向气泡所属会话发送撤回请求')
+    const upd = requests.find(r => r.url === '/api/session/updateQueue')
+    assert.equal(upd.body.payload.args.request.sessionId, OTHER)
   } finally {
     h.dispose()
   }
