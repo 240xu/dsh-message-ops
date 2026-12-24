@@ -47,7 +47,7 @@ test('MED-4：面板 startEdit 已删（编辑走行内铅笔 + 编辑框，不�
 })
 
 test('MED-4（0.20）：编辑框写入后必须回读校验，写不进就要让用户知道', () => {
-  const send = block('sendEditAndRevert')
+  const send = block('sendEditAndResend')
   assert.match(send, /readSessionDraft|doRead\(/, '写草稿后必须回读校验（persistDraft 存在 ≠ 真的落盘）')
   assert.match(send, /persisted/, '必须把落盘结果带出（组件据此提示）')
 })

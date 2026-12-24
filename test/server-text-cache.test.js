@@ -259,9 +259,10 @@ test('9 · 文本索引挂在 derived 上，但 derived 的对外形状不变', 
   derivedCache.clear()
   const derived = await _internals.loadDerived(LOG)
   // 0.40.4：多出 frameCount/partial 两个标量（大日志规模提示），全文索引仍不得泄进去
+  // 0.80.0：多出 editShadowed（独立编辑替换的遮蔽集），仍只放标量/集合，不放全文
   assert.deepEqual(
     Object.keys(derived).sort(),
-    ['frameCount', 'header', 'messages', 'partial', 'sessionTitle', 'shadowed', 'turnEndSeq'],
+    ['editShadowed', 'frameCount', 'header', 'messages', 'partial', 'sessionTitle', 'shadowed', 'turnEndSeq'],
     'derived 的键集合是既有契约：全文索引不得泄进去（否则响应体跟着膨胀）',
   )
   const texts = derivedTexts.get(derived)

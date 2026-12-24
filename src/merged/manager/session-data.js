@@ -596,7 +596,33 @@ export async function listSessions(ctx) {
 // --- Workspace roots --------------------------------------------------------
 
 /**
- * Resolve every registered workspace root to its real path.
+ * The declared root directory of one listed workspace across Host generations.
+ * 0.3 exposes `workspace.path`; 0.4 dropped it for `defaultEnvironmentId` and
+ * resolves the main directory through `registry.environments`.
+ * @param registry - workspace registry service.
+ * @param workspace - one workspace from `registry.list()`.
+ * @returns the declared path, or `null` when this Host cannot provide one.
+ */
+function declaredWorkspaceRoot(registry, workspace) {
+  const legacy = workspace?.path
+  if (typeof legacy === 'string' && legacy !== '') return legacy
+  const environmentId = workspace?.defaultEnvironmentId
+  if (typeof environmentId !== 'string' || environmentId === '') return null
+  const environments = registry?.environments
+  if (environments === undefined || typeof environments.mainDirectory !== 'function') return null
+  try {
+    const main = environments.mainDirectory(environmentId)
+    return typeof main === 'string' && main !== '' ? main : null
+  } catch {
+    // Missing environment (EnvironmentUnknownError) or an unstarted domain:
+    // skip only this workspace; the fence stays fail-closed for its files.
+    return null
+  }
+}
+
+/**
+ * Resolve every registered workspace root to its real path. Reads the 0.3
+ * `workspace.path` field and the 0.4 `defaultEnvironmentId` environment store.
  * @param ctx - plugin context.
  * @returns real roots in absolute form.
  */
@@ -605,7 +631,9 @@ export async function workspaceRoots(ctx) {
   const roots = []
   if (registry === undefined || typeof registry.list !== 'function') return roots
   for (const workspace of registry.list()) {
-    const root = resolve(workspace.path)
+    const declared = declaredWorkspaceRoot(registry, workspace)
+    if (declared === null) continue
+    const root = resolve(declared)
     let real = root
     try {
       real = await realpath(root)

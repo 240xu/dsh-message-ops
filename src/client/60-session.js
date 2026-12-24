@@ -119,11 +119,11 @@
     }
 
     /**
-     * `sendEditAndRevert` 的可注入依赖面：测试用 `deps.openSessionById` 观测时序，
+     * `sendEditAndResend` 的可注入依赖面：测试用 `deps.openSessionById` 观测时序，
      * 生产路径就是 {@link safeOpenSession}（保留本名是为了不破坏既有注入契约）。
      */
     function openSessionById(sessionId) {
-      return safeOpenSession(sessionId, 'send-edit-revert')
+      return safeOpenSession(sessionId, 'send-edit-resend')
     }
 
     /**

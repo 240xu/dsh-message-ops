@@ -221,28 +221,36 @@
         const tag = document.createElement('style')
         tag.id = 'dsh-message-ops-dock-style'
         tag.textContent = [
-          // 容器：rounded-xl + 0.5px 边框 + bg-layer-01（M1 修正令牌）
-          // 0.6.0 贴条（对齐 opencode）：宽度锁到输入卡片同源变量（uV2eYG_card 同款
-          // max-width），居中；margin-bottom:-5px 把 composerStack 的6px gap 压成
-          // **1px 视觉贴合**（实测基线 gap14→目标1）。
-          '.mopsRd{width:100%;max-width:var(--dsh-composer-card-max-width);margin-inline:auto;margin-bottom:calc(1px - var(--dsh-composer-stack-gap,6px));overflow:hidden;border-radius:var(--dsw-radius-md,12px);border:.5px solid var(--dsw-alias-border-l1,rgba(128,128,128,.25));background:var(--dsw-alias-bg-layer-1,#1e1e20)}',
-          // 头部 42px：图标 + label + 折叠预览 + 旋转 chevron
-          '.mopsRdHead{display:flex;width:100%;height:40px;align-items:center;gap:8px;padding:0 8px 0 16px;cursor:pointer;user-select:none;font:inherit;text-align:left;color:inherit;background:none;border:0;border-radius:0}',
+          // 容器：对齐官方独立 dock 卡片（Todo/Goal/Timeline/Queue）——
+          // box-sizing:border-box + width:calc(100% - 2*side-clearance - 4*dock-inset) +
+          // max-width:calc(card-max-width - 4*dock-inset)，左右各内缩 16px 与输入卡对齐；
+          // 外观无实 border（hairline 走 --dsw-elevation-panel），菜单表面 + 背景模糊。
+          // margin-bottom 把 composerStack 的 6px gap 压成 **1px 视觉贴合**（贴条是输入卡前最后一个 dock）。
+          // CSS 变量全部带 fallback，旧宿主缺变量时仍保持 16/8/912/6/12px 几何。
+          '.mopsRd{box-sizing:border-box;flex:none;width:calc(100% - 2 * var(--dsh-composer-side-clearance,16px) - 4 * var(--dsh-composer-dock-inset,8px));max-width:calc(var(--dsh-composer-card-max-width,912px) - 4 * var(--dsh-composer-dock-inset,8px));margin-inline:auto;margin-bottom:calc(1px - var(--dsh-composer-stack-gap,6px));overflow:hidden;border:0;--dsw-elevation-stroke-color:var(--dsw-alias-border-l1,rgba(128,128,128,.25));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-1,#1e1e20));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(40px) saturate(150%));box-shadow:var(--dsw-elevation-panel,0 0 0 .5px var(--dsw-alias-border-l1,rgba(128,128,128,.25)),0 3px 8px 0 rgba(0,0,0,.08),0 0 16px 0 rgba(0,0,0,.05));--dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2,var(--dsw-alias-border-l2,rgba(128,128,128,.3)));--dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2,var(--dsw-alias-border-l3,rgba(128,128,128,.45)))}',
+          // 紧邻贴条的前一个 dock（典型是 QueueDock，order 20）自带负 margin-bottom
+          // 贴住输入卡；贴条移到 order 100 后它不再紧邻输入卡，负 margin 会与贴条重叠 3px。
+          // slot item 包裹层是 display:contents，实际 flex item 是其子元素，故用 :has()
+          // 选中“下一个兄弟里有 .mopsRd”的 slot item，只中和它的 margin-bottom（Todo/Goal/
+          // Timeline 底边距本就是 0，不受影响）。
+          '[data-slot="conversation.input.dock"] > [data-slot-item]:has(+ [data-slot-item] > .mopsRd) > *{margin-bottom:0}',
+          // 头部 36px（对齐官方单行卡片）：图标 + label + 折叠预览 + 旋转 chevron
+          '.mopsRdHead{box-sizing:border-box;display:flex;width:100%;height:36px;align-items:center;gap:8px;padding:4px 5px 4px 12px;cursor:pointer;user-select:none;font:inherit;text-align:left;color:inherit;background:none;border:0;border-radius:0}',
           '.mopsRdIcon{display:inline-flex;color:var(--dsw-alias-label-tertiary,#9a9aa0);flex:none}',
           '.mopsRdLabel{font-size:13px;font-weight:500;line-height:20px;letter-spacing:-.04px;flex:none;cursor:pointer;color:var(--dsw-alias-label-primary,inherit)}',
           '.mopsRdLabelCollapsed{color:var(--dsw-alias-label-secondary,#a8a8ae)}',
           '.mopsRdPreview{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:400;line-height:20px;letter-spacing:-.04px;cursor:pointer;color:var(--dsw-alias-label-secondary,#61666b)}',
           '.mopsRdChevronWrap{margin-left:auto;flex:none;display:inline-flex;align-items:center}',
           '.mopsRdChevron{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
-          '.mopsRdNote{padding:2px 16px 8px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary,#a8a8ae)}',
+          '.mopsRdNote{padding:2px 12px 8px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary,#a8a8ae)}',
           // 列表：24px 行 + neutral 小按钮（非文字链）
-          '.mopsRdList{display:flex;flex-direction:column;gap:8px;max-height:168px;overflow-y:auto;padding:1px 16px 12px}',
+          '.mopsRdList{display:flex;flex-direction:column;gap:8px;max-height:168px;overflow-y:auto;padding:1px 12px 12px}',
           '.mopsRdRow{display:flex;height:24px;min-width:0;align-items:center;gap:8px}',
           '.mopsRdRowText{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:400;line-height:20px;letter-spacing:-.04px;color:var(--dsw-alias-label-secondary,#a8a8ae)}',
           '.mopsRdRestore{flex:none;font:inherit;font-size:12px;line-height:18px;padding:2px 10px;border-radius:6px;cursor:pointer;color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12));border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));opacity:1}',
           '.mopsRdRestore:disabled{opacity:.45;cursor:default}',
           // 底部「放弃恢复（丢弃）」：quiet 文字链 + 二次确认条；危险动作用 error 色
-          '.mopsRdFoot{padding:0 16px 10px;display:flex;flex-direction:column;gap:6px}',
+          '.mopsRdFoot{padding:0 12px 10px;display:flex;flex-direction:column;gap:6px}',
           '.mopsRdDiscardLink{align-self:flex-start;font:inherit;font-size:12px;line-height:18px;padding:0;border:0;background:none;cursor:pointer;color:var(--dsw-alias-label-secondary,#61666b);text-decoration:underline;text-underline-offset:2px}',
           '.mopsRdDiscardLink:hover{color:var(--dsw-alias-label-secondary,#a8a8ae)}',
           '.mopsRdDiscardLink:disabled{opacity:.45;cursor:default;text-decoration:none}',

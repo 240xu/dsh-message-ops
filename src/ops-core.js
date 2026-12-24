@@ -21,7 +21,17 @@ import { OpsError } from './session-file.js'
  * @module dsh-message-ops/ops-core
  */
 
-import { readReplaceOp, messageText, messageTextFull, computeShadowed, looksLikeOwnMarker, MARKER_TEXT_PREFIXES } from './session-file.js'
+import {
+  readReplaceOp,
+  messageText,
+  messageTextFull,
+  computeShadowed,
+  looksLikeOwnMarker,
+  looksLikeEditMarker,
+  MARKER_TEXT_PREFIXES,
+  EDIT_MARKER_PREFIX,
+  EDIT_OPS_MARKER,
+} from './session-file.js'
 // 0.57.0（error-surface）：损坏 marker 区间的错误构造与文案单点在 errors.js。
 import { corruptReplaceSpanError } from './errors.js'
 
@@ -40,7 +50,7 @@ export { messageText }
  * 界面上表现为「恢复之后又多出一条『回滚后的节点』」。实测语料里已经出现过
  * 5 次（seq 3424/3658/3689/3721/3746），全部由 dock 用 `mk.seq` 当目标造成。
  */
-export { MARKER_TEXT_PREFIXES }
+export { MARKER_TEXT_PREFIXES, EDIT_MARKER_PREFIX, EDIT_OPS_MARKER }
 
 /** 任何带 well-formed replace surfaceOp 的 system/message（含宿主的系统提示改写）。 */
 export function isMarkerEvent(e) {
@@ -576,7 +586,7 @@ export function expandSourceSeqs(value) {
   return out
 }
 
-export function applySurfaceReplace(session, startSeq, endSeq, sourceEventSeqs, noticeText, turnStep) {
+export function applySurfaceReplace(session, startSeq, endSeq, sourceEventSeqs, noticeText, turnStep, opsMarker = 'message-ops/v1') {
   const ts = turnStep && Number.isSafeInteger(turnStep.turn) && turnStep.turn > 0 ? turnStep : { turn: 1, step: 1 }
   const sources = expandSourceSeqs(sourceEventSeqs)
   const data = {
@@ -588,7 +598,7 @@ export function applySurfaceReplace(session, startSeq, endSeq, sourceEventSeqs, 
     // 宿主格式闸与运行时闸均 PASS（实测），模型不再可见。
     message: { id: randomUUID(), role: 'system', source: messageSource('system', 4), content: [] },
     text: noticeText,
-    opsMarker: 'message-ops/v1',
+    opsMarker,
   }
   if (replaceShape) {
     return session.append('system/message', data, { surfaceOp: replaceOpFor(replaceShape, startSeq, endSeq), sourceEventSeqs: sources })
@@ -623,6 +633,12 @@ export function planRestore(events, restoreSeq, upToSeq, excludeSeqs) {
   if (!Number.isSafeInteger(restoreSeq) || restoreSeq < 0) throw new OpsError('invalid seq', 400)
   const ev = events.find(e => e && e.seq === restoreSeq)
   if (!ev) throw new OpsError(`restore: event seq ${restoreSeq} not found in log`, 404)
+  if (looksLikeEditMarker(ev)) {
+    throw new OpsError(
+      `restore: seq ${restoreSeq} is not a message-ops revert marker (it is an edit marker) — edit markers cannot be restored`,
+      409,
+    )
+  }
   // 0.27.0：已被后续回撤取代的 marker **不再是可恢复对象**。
   //
   // 真机复现：回撤到第二条（M1）→ 再回撤到第一条（M2，区间覆盖 M1）→ dock 里
@@ -632,8 +648,10 @@ export function planRestore(events, restoreSeq, upToSeq, excludeSeqs) {
   const fold = foldSurfaceNodes(events)
   const superseder = supersededByMarker(fold, restoreSeq)
   if (superseder !== null) {
+    const supersederEvent = events.find(e => e && e.seq === superseder)
+    const laterKind = supersederEvent && looksLikeEditMarker(supersederEvent) ? 'edit' : 'revert'
     throw new OpsError(
-      `restore: marker seq ${restoreSeq} is shadowed by a later revert (seq ${superseder}) — restore that later marker first` +
+      `restore: marker seq ${restoreSeq} is shadowed by a later ${laterKind} (seq ${superseder}) — restore that later marker first` +
         `（该回撤标记已被后续回撤遮蔽；先恢复后一次回撤，否则会把已经回撤掉的内容重新放出来）`,
       409,
     )
@@ -1434,7 +1452,7 @@ export function nextSeqFrom(events) {
 }
 
 /** 磁盘回撤/删除标记事件（字段镜像引擎金标准：type/seq/time/data/sourceEventSeqs/surfaceOp）。 */
-export function buildMarkerEvent({ seq, time, turnStep, text, startSeq, endSeq, shadowedSeqs, version = 4 }) {
+export function buildMarkerEvent({ seq, time, turnStep, text, startSeq, endSeq, shadowedSeqs, version = 4, opsMarker = 'message-ops/v1' }) {
   const sources = expandSourceSeqs(shadowedSeqs)
   return {
     type: 'system/message',
@@ -1449,7 +1467,7 @@ export function buildMarkerEvent({ seq, time, turnStep, text, startSeq, endSeq, 
           : { id: randomUUID(), role: 'system', source: messageSource('system', version), content: [{ type: 'text', text }] },
       // v4：正文放 data（宿主透传额外字段），模型不可见；v3 的精确键校验会拒绝额外
       // 字段，而 v3 写入已由磁盘路径整体拒绝（见 index.js），这里只为历史夹具保留。
-      ...(version === 4 ? { text, opsMarker: 'message-ops/v1' } : {}),
+      ...(version === 4 ? { text, opsMarker } : {}),
     },
     sourceEventSeqs: sources,
     surfaceOp: { op: 'replace', startSeq, endSeq },

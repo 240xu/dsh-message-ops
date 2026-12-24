@@ -101,7 +101,7 @@
      *
      * `restoreFocus` 默认 true：Esc / 取消后把焦点还给铅笔按钮 —— 否则焦点掉到
      * body，键盘用户会丢失位置（真机实测：Esc 后 document.activeElement 是 BODY）。
-     * 发送成功后不还原：那一行会被回撤重建，旧按钮已不在 DOM 里。
+     * 发送成功后不还原：那一行会被编辑替换重建，旧按钮已不在 DOM 里。
      *
      * @param {'close'|'sent'} reason 关闭原因（sent = 发送成功，行会被重建）
      */
@@ -150,7 +150,7 @@
       }
     }
 
-    /** 回撤已成功但发送被拒：文本放回该会话草稿（并更新活着的编辑器）。 */
+    /** 编辑已生效但发送被拒：文本放回该会话草稿（并更新活着的编辑器）。 */
     function stageDraft(rawSid, text) {
       let persisted = false
       try {
@@ -177,7 +177,7 @@
     /**
      * 官方发送成功后清掉**我们**之前放进 composer 的同值草稿。
      *
-     * 为什么需要：`stageDraft` 会在「回撤成功但发送被拒」和「切会话」时把文本写进
+     * 为什么需要：`stageDraft` 会在「编辑已生效但发送被拒」和「切会话」时把文本写进
      * 宿主草稿键。如果用户随后重新打开这条消息、改回同样的文本并发送成功，那份草稿
      * 会连同已发出的新消息一起留在会话里 —— 用户下次按回车就会重复发一条。
      *
@@ -219,7 +219,7 @@
 
     /**
      * 编辑目标是否已经不在可编辑表面：权威行表里**整条消失**（删除）或 `shadowed`
-     * （被回滚）。宿主对回滚行的处理是 `hidden="until-found"`（块还在 DOM 里）或
+     * （被回滚/编辑替换）。宿主对隐藏行的处理是 `hidden="until-found"`（块还在 DOM 里）或
      * 整块摘掉，所以只判 `el.isConnected` 会漏掉「编辑器藏在一个已隐藏的块里、
      * 用户打的字既不落草稿也没有任何提示」。
      *
@@ -243,7 +243,7 @@
       if (state.partial === true) return false
       if (!edit.rawSid || bareSessionId(state.sid) !== bareSessionId(edit.rawSid)) return false
       const row = state.rows.find(r => r && r.seq === edit.seq)
-      return !row || row.shadowed === true
+      return !row || row.shadowed === true || row.editShadowed === true
     }
 
     /** 行内挂载点：气泡栈之后、宿主动作行之前（动作行始终在最下面）。 */
@@ -268,7 +268,7 @@
      * @param row - `/messages` 里的该行（`fullText` 是全文，**不是** snippet）
      * @param rawSidArg - 带 `session-` 前缀的会话 id（缺省取 `__currentSessionId`）
      * @param deps - 可注入副作用（测试用：send / notify / running / stageDraft /
-     *   rowState —— 最后一项返回 `{sid, rows}` 行缓存快照，供「消息被别处回滚/删除」
+       *   rowState —— 最后一项返回 `{sid, rows}` 行缓存快照，供「消息被别处编辑替换/回滚/删除」
      *   的清理路径真执行；生产缺省读注入器的 `__peekRowsCache()`）
      */
     function openInlineEdit(btn, block, row, rawSidArg, deps) {
@@ -320,7 +320,7 @@
 
       const hint = document.createElement('div')
       hint.className = 'mopsIeHint'
-      // D-3：回撤不是删除，原文仍在本地会话文件里。这句不能删。
+      // D-3：编辑不是删除，原文仍在本地会话文件里（界面不提供恢复）。这句不能删。
       hint.textContent = __t('edit.replaceHint')
 
       const status = document.createElement('div')
@@ -349,11 +349,11 @@
       mountInlineEdit(block, wrap, rowHint)
 
       let saving = false
-      // 回撤是否已经成功过一次（「回撤成功但发送被拒」且草稿也写不进去时，编辑器会
-      // 留着让用户重试；重试只能重发，不能再 POST /revert —— 同 seq 必然 409）。
-      let revertDone = false
+      // 编辑写入是否已经成功过一次（「编辑已生效但发送被拒」且草稿也写不进去时，
+      // 编辑器会留着让用户重试；重试只能重发，不能再 POST /edit —— 同 seq 必然 409）。
+      let editDone = false
       const ime = createInlineComposition(ta)
-      const send = (deps && deps.send) || sendEditAndRevert
+      const send = (deps && deps.send) || sendEditAndResend
       const notify = (deps && deps.notify) || notifyDone
       const stash = (deps && deps.stageDraft) || stageDraft
       const runningNow = () =>
@@ -401,7 +401,7 @@
         clearFail()
         saving = true
         paint()
-        // 0.32.2：回撤步必须有超时。sendEditAndRevert 明令不许依赖模块级 helper
+        // 0.32.2：编辑写入步必须有超时。sendEditAndResend 明令不许依赖模块级 helper
         // （它能被单独抽取执行），所以超时通过 deps.fetch 注入；saving 才不会
         // 因为后端挂起而永久为 true（按钮 aria-disabled + textarea readOnly）。
         const result = await send({
@@ -409,13 +409,13 @@
           rawSessionId: rawSid,
           seq: seq,
           text: text,
-          reverted: revertDone,
+          applied: editDone,
           deps: { fetch: (url, init) => fetchWithTimeout(url, init, 15000) },
         })
         saving = false
         if (result.ok) {
           // 0.55.1：降级路径回读失败时不许说「已放进输入框」（persisted=false 是
-          // sendEditAndRevert 已如实报出的失败，UI 不能把它再包装成成功）。
+          // sendEditAndResend 已如实报出的失败，UI 不能把它再包装成成功）。
           if (result.persisted === false) notify(__t('edit.manualUnsaved'), 'error')
           else {
             // 官方发送成功：把**我们自己**之前放进 composer 的同值草稿清掉，
@@ -430,14 +430,14 @@
           return
         }
         if (result.stage === 'send') {
-          // 回撤已生效、视图已重建 —— 编辑区所在的节点很可能已经没了。
+          // 编辑已生效、视图已重建 —— 编辑区所在的节点很可能已经没了。
           // 不赌「浮层活过重建」：文本直接放回输入框，用户按回车即可重发。
-          revertDone = true
+          editDone = true
           const staged = stash(rawSid, text) !== false
           notify(__t('edit.sendFailed') + (result.reason || ''), 'warn')
           if (!staged) {
             // 0.55.1：草稿写不进去时**不许**关掉编辑器 —— 它是这份文本的最后一个副本。
-            // 状态行如实说没能放进输入框；下一次提交只重发、不再回撤（revertDone）。
+            // 状态行如实说没能放进输入框；下一次提交只重发、不再写编辑（editDone）。
             fail(__t('edit.manualUnsaved'))
             paint()
             return
@@ -446,11 +446,11 @@
           focusComposerAfterWrite(rawSid)
           return
         }
-        // 回撤失败（或参数非法）：编辑区与文本都必须保留。
+        // 编辑写入失败（或参数非法）：编辑区与文本都必须保留。
         // 0.33.3（ui-live P2-3）：15s 超时的 AbortError message 是英文原文，
         // 走本地化超时文案（与面板同一口径），不把 "The operation was aborted." 摊给用户。
         const reasonText = /abort/i.test(String(result.reason || '')) ? __t('panel.timeout') : result.reason || ''
-        fail((result.stage === 'revert' ? __t('edit.failed') : '') + reasonText)
+        fail((result.stage === 'edit' ? __t('edit.failed') : '') + reasonText)
         paint()
         // 编辑器已不在用户正在看的会话里（保存途中切走了）：失败也必须播出来，
         // 否则这次操作在界面上完全静默（编辑区是隐藏的）。
@@ -535,7 +535,7 @@
 
     /**
      * 宿主重建消息块后把编辑区挂回去（同一 seq 的新块），文本随元素保留。
-     * 会话切换、该行已被回滚/删除、或保存在途（等结算）时按各自路径处理。
+     * 会话切换、该行已被编辑替换/回滚/删除、或保存在途（等结算）时按各自路径处理。
      */
     function rehydrateInlineEdit() {
       if (!inlineEdit) return
@@ -553,7 +553,7 @@
         closeInlineEdit('detach')
         return
       }
-      // 0.55.1：该行已被别处回滚（shadowed）/删除（行表里没有）时，宿主会把它
+      // 0.55.1：该行已被别处编辑替换/回滚（shadowed）/删除（行表里没有）时，宿主会把它
       // `hidden` 起来或整块摘掉 —— 旧实现只判 el.isConnected，于是留下一个「看不见
       // 但还开着」的编辑器：用户改的字既不落草稿、也没有任何提示。保存在途时跳过
       // （同上，结算自己会关）。只信同一会话的行缓存，见 inlineEditTargetGone。

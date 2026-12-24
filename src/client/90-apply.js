@@ -48,12 +48,16 @@
         ),
       )
       // 0.4.0：composer 上方回撤 dock（0.1.x 无此槽自动 no-op）
+      // slot 按 priority→order 升序渲染，order 越大越靠近输入卡。
+      // 官方/已装 dock 现状：Todo 0、Forge 5、Goal 10、Queue 20、Timeline 20；
+      // 贴条必须排在最后（紧邻输入卡），故取 100（>20 留余量），
+      // 若宿主未来新增 order >= 100 的 dock 需同步上调。
       ctx.slots.inject(INPUT_DOCK_SLOT, () =>
         ctx.slots.register(
           {
             name: INPUT_DOCK_SLOT,
             id: INPUT_DOCK_ID,
-            order: 10,
+            order: 100,
             ...(__locale ? { locale: NS } : {}),
           },
           RevertDock,
@@ -112,7 +116,7 @@
         forkBoundaryBefore,
         writeSessionDraft,
         // 0.26.0：编辑并重发的编排层 + 官方发送面（可注入 deps 真执行断言时序）
-        sendEditAndRevert,
+        sendEditAndResend,
         promptEditedText,
         EDIT_SOURCE,
         // 0.28.0 就地编辑（替代浮层）：真执行测试面

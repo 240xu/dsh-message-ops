@@ -22,14 +22,13 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-round12-bughunt-'))
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile, readSessionFile, checkEventSeqDensity } = await import('../src/session-file.js')
 const { apply, _internals, createMessageOpsTool } = await import('../src/index.js')
-const { findHost } = await import('./_host.js')
+const { findHost, loadHostModules, restoreDetachedSession } = await import('./_host.js')
 
 const MODEL = { kind: 'model', provider: 'round12', model: 'round12' }
 const BASE = 1790000000000
@@ -83,12 +82,19 @@ const HOST_INFO = findHost()
 const HOST = HOST_INFO.root ?? (process.env.DSH_HOST || '/opt/dsh-0222')
 const HOST_PRESENT = fs.existsSync(`${HOST}/node_modules/@deepseek-ai/dsh-session/lib/index.js`)
 const hostSkip = HOST_PRESENT ? false : 'host checkout not found (set DSH_HOST)'
-let sessionFormatCatalog, restoreReleasedV4Artifact, assertV4RowAdmission, KNOWN_SESSION_EVENT_TYPES, adoptSessionEvent, foldSurface, Session
+let sessionFormatCatalog, restoreReleasedV4Artifact, assertV4RowAdmission, KNOWN_SESSION_EVENT_TYPES, adoptSessionEvent, foldSurface, Session, checkSessionLog, ArraySessionData
 if (HOST_PRESENT) {
-  const load = rel => import(pathToFileURL(`${HOST}/node_modules/@deepseek-ai/${rel}`).href)
-  ;({ sessionFormatCatalog } = await load('dsh-session-format-catalog/lib/index.js'))
-  ;({ restoreReleasedV4Artifact, assertV4RowAdmission } = await load('dsh-session-format-v3-to-v4/lib/index.js'))
-  ;({ KNOWN_SESSION_EVENT_TYPES, adoptSessionEvent, foldSurface, Session } = await load('dsh-session/lib/index.js'))
+  ;({
+    sessionFormatCatalog,
+    restoreReleasedV4Artifact,
+    assertV4RowAdmission,
+    KNOWN_SESSION_EVENT_TYPES,
+    adoptSessionEvent,
+    foldSurface,
+    Session,
+    checkSessionLog,
+    ArraySessionData,
+  } = await loadHostModules(HOST))
 }
 /** 宿主四校验器 + 派生（返回 fold 节点供 live 面对拍）。 */
 function hostValidate(header, events) {
@@ -99,7 +105,7 @@ function hostValidate(header, events) {
   restoreReleasedV4Artifact(artifact, KNOWN_SESSION_EVENT_TYPES)
   for (const event of artifact.events) adoptSessionEvent(event)
   const folded = foldSurface(artifact.events)
-  const session = Session.fromRestore(artifact.header.id, artifact.events, artifact.header, artifact.inheritedEventCount, 'detached')
+  const session = restoreDetachedSession({ Session, checkSessionLog, ArraySessionData }, artifact.header, artifact.events, artifact.inheritedEventCount)
   return { artifact, folded, derived: session.deriveMessages() }
 }
 

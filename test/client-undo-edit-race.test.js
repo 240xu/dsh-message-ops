@@ -2,7 +2,7 @@
  * 0.55.1 · 就地编辑的并发/竞态审计（真实执行）。
  *
  * 就地编辑器是**跨帧存在**的 DOM 家具：宿主会重建消息块、用户会切会话、
- * 别处会回滚/删除同一条消息，而一次「回撤并发送」在途时上面三件事都可能发生。
+ * 别处会回滚/删除同一条消息，而一次「编辑并发送」在途时上面三件事都可能发生。
  * 本文件用 `test/_render.js` 的 mountClient 跑**真组件**（含真实注入器闭包与
  * RevertDock 的会话切换），断言编辑器的存续、草稿落点与焦点归属。
  *
@@ -150,7 +150,7 @@ test('F2 该消息被别处回滚（行仍在 DOM，但已 shadowed）：关闭 
     assert.equal(env.h.g.localStorage.getItem(DRAFT_KEY + SID_A), JSON.stringify({ draft: '被打断的修改' }), '文本必须保住')
     assert.equal(env.calls.notify.length, 1, '必须告诉用户编辑框为什么消失')
     assert.equal(env.calls.notify[0][1], 'warn')
-    assert.match(env.calls.notify[0][0], /reverted or deleted|已被回滚或删除/)
+    assert.match(env.calls.notify[0][0], /replaced by an edit or deleted|已被编辑替换或删除/)
     assert.match(env.calls.notify[0][0], /composer|输入框/)
     assert.ok(composer, 'composer 存在')
   } finally {
@@ -292,7 +292,7 @@ test('F9 保存失败且用户已切走：失败必须播报（编辑器已不�
   const env = createHarness()
   try {
     await env.setSession(SID_B) // 用户已在 B
-    const edit = env.open(SID_A, env.deps({ sendResult: { ok: false, stage: 'revert', reason: 'session is running' } }), 12)
+    const edit = env.open(SID_A, env.deps({ sendResult: { ok: false, stage: 'edit', reason: 'session is running' } }), 12)
     edit.ta.value = '改后的文本'
     edit.ta.dispatch('keydown', { key: 'Enter' })
     await tick()
@@ -364,7 +364,7 @@ test('F10 端到端（不注入 rowState）：/undo 回滚后，注入器行缓�
     )
     const last = env.calls.notify.at(-1)
     assert.ok(last, '必须有提示')
-    assert.match(last[0], /reverted or deleted|已被回滚或删除/)
+    assert.match(last[0], /replaced by an edit or deleted|已被编辑替换或删除/)
   } finally {
     env.dispose()
   }

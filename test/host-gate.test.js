@@ -1,5 +1,5 @@
 /**
- * 用安装版宿主校验器（默认 /opt/dsh-0222）替代 sessionfix 夹具的官方闸契约。
+ * 用安装版宿主校验器（路径由 test/_host.js 自动探测，旧默认 /opt/dsh-0222）替代 sessionfix 夹具的官方闸契约。
  *
  * 三层口径：
  *   1. 格式层  assertV4RowAdmission + sessionFormatCatalog.restore + restoreReleasedV4Artifact
@@ -13,22 +13,28 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { pathToFileURL } from 'node:url'
 import { buildMarkerEvent, buildRestoreNoticeEvent, buildReplayEvent } from '../src/ops-core.js'
-import { findHost } from './_host.js'
+import { findHost, loadHostModules, restoreDetachedSession } from './_host.js'
 
 const HOST_INFO = findHost()
 const HOST = HOST_INFO.root ?? (process.env.DSH_HOST || '/opt/dsh-0222')
 const HOST_PRESENT = existsSync(`${HOST}/node_modules/@deepseek-ai/dsh-session/lib/index.js`)
 const hostSkip = HOST_PRESENT ? false : `host checkout not found: ${HOST} (set DSH_HOST)`
 
-const load = rel => import(pathToFileURL(`${HOST}/node_modules/@deepseek-ai/${rel}`).href)
 let sessionFormatCatalog, restoreReleasedV4Artifact, assertV4RowAdmission
-let KNOWN_SESSION_EVENT_TYPES, adoptSessionEvent, foldSurface, Session
+let KNOWN_SESSION_EVENT_TYPES, adoptSessionEvent, foldSurface, Session, checkSessionLog, ArraySessionData
 if (HOST_PRESENT) {
-  ;({ sessionFormatCatalog } = await load('dsh-session-format-catalog/lib/index.js'))
-  ;({ restoreReleasedV4Artifact, assertV4RowAdmission } = await load('dsh-session-format-v3-to-v4/lib/index.js'))
-  ;({ KNOWN_SESSION_EVENT_TYPES, adoptSessionEvent, foldSurface, Session } = await load('dsh-session/lib/index.js'))
+  ;({
+    sessionFormatCatalog,
+    restoreReleasedV4Artifact,
+    assertV4RowAdmission,
+    KNOWN_SESSION_EVENT_TYPES,
+    adoptSessionEvent,
+    foldSurface,
+    Session,
+    checkSessionLog,
+    ArraySessionData,
+  } = await loadHostModules(HOST))
 }
 
 const HEADER = { type: 'session', version: 4, id: 'host-gate', createdAt: 1, isSeeded: false, delegationDepth: 0 }
@@ -42,7 +48,7 @@ function validate(events) {
   restoreReleasedV4Artifact(artifact, KNOWN_SESSION_EVENT_TYPES)
   for (const event of artifact.events) adoptSessionEvent(event)
   const folded = foldSurface(artifact.events)
-  const session = Session.fromRestore(artifact.header.id, artifact.events, artifact.header, artifact.inheritedEventCount, 'detached')
+  const session = restoreDetachedSession({ Session, checkSessionLog, ArraySessionData }, artifact.header, artifact.events, artifact.inheritedEventCount)
   return { artifact, folded, session, derived: session.deriveMessages() }
 }
 

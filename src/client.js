@@ -825,31 +825,29 @@ window.__ModuleLoader__.load({
       'slot.revertRunning': '会话运行中，先停止会话再回撤',
       'slot.revertUnmatched': '在日志里定位不到这条消息的 seq（通常是模型写的摘要与渲染文本偏差过大）——请改用「消息操作」对话框。',
       'slot.forkUnavailable': '分叉不可用：会话正在运行，或宿主未提供 session/fork',
-      // 0.24.0（P3 入口收敛）：改名消除与外部插件 message-edit 的「同名不同义」。
-      // 外部插件在 turnTail 也叫「编辑并重发」，但它 fork 出新分支、源会话不动；
-      // 我们（铅笔）是**回撤源会话**再重发。同名让用户无法预判后果，故显式写出「回撤」。
-      'slot.edit': '编辑并回撤重发',
-      'slot.editHint': '打开编辑框；点「撤销并发送」会回撤此条及之后的全部可见消息，再把改后文本当新消息发出',
+      // 0.80.0：编辑是独立线（独立 edit marker），不再复用回撤链路，文案不再写「回撤」。
+      'slot.edit': '编辑并重新发送',
+      'slot.editHint': '打开编辑框；发送后会替换此条及其之后的全部可见消息，并把改后的文本作为新消息发出',
       'slot.editUnmatched': '在日志里定位不到这条消息的 seq，暂时无法编辑',
-      'edit.title': '编辑并回撤重发',
+      'edit.title': '编辑并重新发送',
       'edit.placeholder': '编辑这条消息…',
       'edit.cancel': '取消',
-      'edit.send': '撤销并发送',
-      'edit.sending': '撤销并发送中…',
-      'edit.sendFailed': '回撤已生效，但发送被拒：',
+      'edit.send': '保存并发送',
+      'edit.sending': '发送中…',
+      'edit.sendFailed': '编辑已生效，但发送被拒：',
       'edit.empty': '内容为空，无法发送',
-      'edit.failed': '回撤失败：',
-      'edit.doneSubmitted': '已回撤，改后的消息已提交',
-      'edit.manual': '已回撤，改后的文本已放进输入框——请按回车发送',
+      'edit.failed': '编辑失败：',
+      'edit.doneSubmitted': '已编辑，改后的消息已发送',
+      'edit.manual': '已编辑，改后的文本已放进输入框——请按回车发送',
       // 0.55.1：诚实反馈 —— 降级路径回读失败 / 草稿写不进去时不许说「已放进输入框」。
-      'edit.manualUnsaved': '已回撤，但改后的文本没能放进输入框——请先复制文本再手动发送',
-      // 0.55.1：编辑中的消息被别处回滚/删除时，编辑框必须关掉并说明（旧实现静默留一个看不见的框）。
+      'edit.manualUnsaved': '已编辑，但改后的文本没能放进输入框——请先复制文本再手动发送',
+      // 0.55.1：编辑中的消息被别处替换/删除时，编辑框必须关掉并说明（旧实现静默留一个看不见的框）。
       'edit.discardedOnSwitch': '已放弃上一条消息里未保存的编辑',
-      'edit.targetGone': '这条消息已被回滚或删除，编辑框已关闭',
-      'edit.targetGoneKept': '这条消息已被回滚或删除，编辑框已关闭；你的改动已放回输入框',
-      'edit.running': '会话正在运行：可以先改文字，但要等它停下来才能撤销并发送',
+      'edit.targetGone': '这条消息已被编辑替换或删除，编辑框已关闭',
+      'edit.targetGoneKept': '这条消息已被编辑替换或删除，编辑框已关闭；你的改动已放回输入框',
+      'edit.running': '会话正在运行：可以先改文字，但要等它停下来才能发送',
       'edit.replaceHint':
-        '发送会先回撤此条及其之后的全部可见消息，再把改后的文本作为新消息发出。注意：这不是删除——AI 看不到被回撤的内容，但原文仍保留在本地会话文件、可被恢复，直接翻看会话文件仍能读到。',
+        '发送会用改后的文本替换此条及之后的全部可见消息，并作为新消息发出。注意：这不是删除——AI 看不到被替换的内容，但原文仍保留在本地会话文件（直接翻看会话文件仍能读到），界面不提供恢复。',
       'edit.shortcut': 'Enter 发送 · Shift+Enter 换行 · Esc 取消',
       'done.restore': '恢复完成：重放 {n} 条，跳过不可重放 {s} 条',
       'done.revert': '已回滚，原文可从恢复区放回',
@@ -880,6 +878,7 @@ window.__ModuleLoader__.load({
       'redo.label': '恢复上一条被回滚的消息',
       'redo.desc': '把回滚掉的消息重新放回对话',
       'panel.shadowedBadge': '已回滚',
+      'panel.editedBadge': '已编辑替换',
       'panel.turn': '第 {n} 轮',
       'panel.headStats': '{n} 条消息 · {s} 条已回滚',
       'panel.copySessionId': '复制会话 ID',
@@ -1021,31 +1020,30 @@ window.__ModuleLoader__.load({
       'slot.revertUnmatched':
         'Cannot locate this message seq in the log (usually the model-written summary drifted too far from the rendered text) — use the Message ops dialog instead.',
       'slot.forkUnavailable': 'Branch unavailable: the session is running, or the host provides no session/fork',
-      // 0.24.0 (P3): renamed to disambiguate from the third-party message-edit plugin,
-      // which also says "Edit and resend" but forks a NEW branch and leaves the source
-      // session untouched. This one REVERTS the source session. Same words, opposite
-      // consequences — so the revert is now spelled out in the label itself.
-      'slot.edit': 'Edit & revert-resend',
+      // 0.80.0: editing is an independent line (its own edit marker) and no longer
+      // reuses the revert path, so the copy no longer mentions reverting.
+      'slot.edit': 'Edit & resend',
       'slot.editHint':
-        'Opens the editor. Pressing "Undo and send" reverts this message and every visible message after it, then sends the edited text as a new message.',
+        'Opens the editor. Saving replaces this message and every visible message after it with the edited text, then sends the edited text as a new message.',
       'slot.editUnmatched': 'Cannot locate this message seq in the log, so it cannot be edited yet',
-      'edit.title': 'Edit & revert-resend',
+      'edit.title': 'Edit & resend',
       'edit.placeholder': 'Edit this message…',
       'edit.cancel': 'Cancel',
-      'edit.send': 'Undo and send',
-      'edit.sending': 'Undoing and sending…',
-      'edit.sendFailed': 'The revert went through, but sending was rejected: ',
+      'edit.send': 'Save and send',
+      'edit.sending': 'Sending…',
+      'edit.sendFailed': 'The edit was applied, but sending was rejected: ',
       'edit.empty': 'Nothing to send — the text is empty',
-      'edit.failed': 'Revert failed: ',
-      'edit.doneSubmitted': 'Reverted; the edited message has been submitted',
-      'edit.manual': 'Reverted; the edited text is in the composer — press Enter to send',
-      'edit.manualUnsaved': 'Reverted, but the edited text could not be put in the composer — copy it and send it manually',
+      'edit.failed': 'Edit failed: ',
+      'edit.doneSubmitted': 'Edited; the edited message has been sent',
+      'edit.manual': 'Edited; the edited text is in the composer — press Enter to send',
+      'edit.manualUnsaved': 'Edited, but the edited text could not be put in the composer — copy it and send it manually',
       'edit.discardedOnSwitch': 'Discarded the unsaved edit on the previous message',
-      'edit.targetGone': 'This message was reverted or deleted; the editor has been closed',
-      'edit.targetGoneKept': 'This message was reverted or deleted; the editor has been closed and your edits are back in the composer',
-      'edit.running': 'The session is running: edit freely, but Undo and send waits until it stops',
+      'edit.targetGone': 'This message was replaced by an edit or deleted; the editor has been closed',
+      'edit.targetGoneKept':
+        'This message was replaced by an edit or deleted; the editor has been closed and your edits are back in the composer',
+      'edit.running': 'The session is running: edit freely, but sending waits until it stops',
       'edit.replaceHint':
-        'Sending reverts this message and every visible message after it, then sends the edited text as a new message. Note: this is not deletion — the AI will not see the reverted content, but the original text stays in the local session file, can be restored, and is still readable by opening that file directly.',
+        'Sending replaces this message and every visible message after it with the edited text, then sends the edited text as a new message. Note: this is not deletion — the AI will not see the replaced content, but the original text stays in the local session file (still readable by opening that file directly); the UI does not offer restore.',
       'edit.shortcut': 'Enter to send · Shift+Enter for a new line · Esc to cancel',
       'done.restore': 'Restored: replayed {n}, skipped non-replayable {s}',
       'done.revert': 'Reverted — restore the original from the restore area',
@@ -1077,6 +1075,7 @@ window.__ModuleLoader__.load({
       'redo.label': 'Restore the last reverted message',
       'redo.desc': 'Put the reverted message back into the conversation',
       'panel.shadowedBadge': 'rolled back',
+      'panel.editedBadge': 'Edited',
       'panel.turn': 'Turn {n}',
       'panel.headStats': '{n} messages · {s} rolled back',
       'panel.copySessionId': 'Copy session ID',
@@ -2941,7 +2940,8 @@ window.__ModuleLoader__.load({
         for (const m of messages) {
           if (!m || m.role === 'system') continue
           total += 1
-          if (m.shadowed) shadowed += 1
+          // 0.80.0：「已回滚」口径只数回滚/删除遮蔽；被编辑替换的行不计入。
+          if (m.shadowed && !m.editShadowed) shadowed += 1
           else if (m.visible) visible += 1
         }
         return [visible, shadowed, total]
@@ -2969,7 +2969,7 @@ window.__ModuleLoader__.load({
       const targetRunning = !!(target && target.running === true)
       const pickedLive = picked ? messages.find(m => m.seq === picked.seq) || picked : null
       // 0.52.0：尾窗只读模式下所有写动作禁用（服务端会 413）。
-      const canAct = !busy && !targetRunning && !partialInfo && pickedLive && !pickedLive.shadowed
+      const canAct = !busy && !targetRunning && !partialInfo && pickedLive && !pickedLive.shadowed && pickedLive.editShadowed !== true
       // 0.20.0（bug-hunt H-1 / M-3）：AI 消息回滚已在 0.19.0 从动作区下线
       // （用户明确要求「回撤是用户消息那边的用处」）。面板不能留一个
       // 「能回滚 AI 消息却静默不回填」的旁路，故回滚按钮同样限定为用户消息。
@@ -2985,7 +2985,13 @@ window.__ModuleLoader__.load({
       const pickedIsUser = !!pickedLive && pickedLive.role === 'user'
       // 0.54.0：只读尾窗下分叉也要禁用 —— 分叉要按 seq 建子会话，尾窗外的坐标不可信。
       const canFork =
-        !busy && !targetRunning && !partialInfo && pickedIsUser && !pickedLive.shadowed && pickedLive.seq > 0
+        !busy &&
+        !targetRunning &&
+        !partialInfo &&
+        pickedIsUser &&
+        !pickedLive.shadowed &&
+        pickedLive.editShadowed !== true &&
+        pickedLive.seq > 0
       // MED-5：只有**真拉到全文**才允许编辑。detail 在 /text 失败时会退化成
       // snippet，而 snippet 被服务端硬截断到 160 字（session-file.js:331）——
       // 拿它冒充原文会让用户改完发出时静默丢掉后半段。
@@ -3501,9 +3507,19 @@ window.__ModuleLoader__.load({
                                     { className: 'mopsSnippet' },
                                     // 徽标内联在片段前：行高不变；不可聚焦（span、无 tabIndex），
                                     // 装饰性 —— 读屏由行 aria-label 统一说明，避免重复播报。
-                                    m.shadowed === true
-                                      ? React.createElement('span', { className: 'mopsRowBadge', 'aria-hidden': 'true' }, t('panel.shadowedBadge'))
-                                      : null,
+                                    m.editShadowed === true
+                                      ? React.createElement(
+                                          'span',
+                                          { className: 'mopsRowBadge', 'aria-hidden': 'true' },
+                                          t('panel.editedBadge'),
+                                        )
+                                      : m.shadowed === true
+                                        ? React.createElement(
+                                            'span',
+                                            { className: 'mopsRowBadge', 'aria-hidden': 'true' },
+                                            t('panel.shadowedBadge'),
+                                          )
+                                        : null,
                                     m.replayed === true
                                       ? React.createElement(
                                           'span',
@@ -3545,7 +3561,13 @@ window.__ModuleLoader__.load({
                             { className: 'mopsDetailMeta' },
                             React.createElement('span', null, '#' + pickedLive.seq),
                             React.createElement('span', null, pickedLive.role || ''),
-                            pickedLive.shadowed ? React.createElement('span', null, t('panel.shadowed')) : null,
+                            pickedLive.shadowed || pickedLive.editShadowed
+                              ? React.createElement(
+                                  'span',
+                                  null,
+                                  pickedLive.editShadowed ? t('panel.editedBadge') : t('panel.shadowed'),
+                                )
+                              : null,
                             // 0.50.0：详情区整句说明它是恢复重放出的副本，原件在哪个 seq。
                             pickedLive.replayed === true
                               ? React.createElement(
@@ -3828,7 +3850,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    // --- 0.26.0 / 0.28.0 · 「编辑并回撤重发」的编排层 -----------------------------
+    // --- 0.28.0 / 0.80.0 · 「编辑并重新发送」的编排层（独立编辑线）------------------
     //
     // 语义（用户原话：干净的定制编辑框，就在那条消息旁边展开，然后发送）：
     //
@@ -3836,11 +3858,11 @@ window.__ModuleLoader__.load({
     //            （气泡下、动作行上）展开编辑区。零写操作。
     //   取消 / Esc → 关闭编辑区并把焦点还给铅笔。零 fetch、零写盘、零 openSession。
     //   （0.28.0 起没有贴边浮层、也没有 click-outside：编辑区是行内元素。）
-    //   点「撤销并发送」这一刻才写，顺序严格如下：
-    //     ① POST /api/message-ops/revert { sessionId, seq }
-    //          失败（含 409 运行中）→ 保留浮层与用户已改的文本，报错，**零副作用**
-    //     ② markRowsShadowedFrom(seq)  —— 与其它回滚入口共用同一个防 409 护栏
-    //     ③ emitChanged + openSession  —— 视图重建（遮蔽才立即可见）
+    //   点「保存并发送」这一刻才写，顺序严格如下：
+    //     ① POST /api/message-ops/edit { sessionId, seq }（独立 edit marker，不是回撤）
+    //          失败（含 409 运行中）→ 保留编辑区与用户已改的文本，报错，**零副作用**
+    //     ② markRowsShadowedFrom(seq, shadowedSeqs) —— 本地防 409 护栏（精确集优先）
+    //     ③ emitChanged + openSession  —— 视图重建（替换才立即可见）
     //     ④ sessions.using(...).prompt([{ type: 'text', text }], 'queue')
     //          —— 官方发送面。失败按 error.code/message 上抛，**不再**假成功
     //
@@ -3877,9 +3899,9 @@ window.__ModuleLoader__.load({
      * （已读 dsh-api-session-controller/lib/client.js）。自己 retain 就得多写一遍
      * release，失败路径更容易漏 —— 漏了就是 scope 永远不回收。
      *
-     * 为什么 `prompt(..., 'queue')`：queue = 追加一轮，steer = 打断当前轮。回撤之后
-     * 会话本来就在等新输入，queue 是官方的「接着跑一轮」语义（与宿主 composer 回车
-     * 同一条 API）。运行中会话的回撤会被服务端 409 拦住（见 ①），所以不需要 steer 抢跑。
+     * 为什么 `prompt(..., 'queue')`：queue = 追加一轮，steer = 打断当前轮。编辑写入后
+     * 会话在等新输入，queue 是官方的「接着跑一轮」语义（与宿主 composer 回车同一条
+     * API）。运行中会话的编辑会被服务端 409 拦住（见 ①），所以不需要 steer 抢跑。
      *
      * @param text - 改后的文本
      * @param options - { rawSessionId, sessions }
@@ -3918,23 +3940,23 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 「撤销并发送」的唯一编排实现。
+     * 「编辑并重新发送」的唯一编排实现（0.80.0 起独立于回撤线：POST /edit）。
      *
      * 抽成具名函数（而不是埋在组件里）有两个理由：
      *   1. 时序是本功能的核心契约，必须能被测试**真执行**断言
-     *      （revert 失败 → 零 prompt、零草稿、零视图重建）。
+     *      （edit 失败 → 零 prompt、零草稿、零视图重建）。
      *   2. 组件只负责 UI 状态；失败时「保留文本」由调用方按返回值决定。
      *
-     * @param options - { sessionId, rawSessionId, seq, text, deps, reverted }
+     * @param options - { sessionId, rawSessionId, seq, text, deps, applied }
      *   sessionId    裸 uuid（给 HTTP）
      *   rawSessionId `session-` 前缀（给 sessions.using 与草稿键）；缺省从 sessionId 补
-     *   reverted     已经成功回撤过一次（「重新发送」）：跳过 ①~③，直接走 ④。
-     *                同一个 seq 再回撤必然 409，所以重试只能重发。
+     *   applied      编辑已经成功写入过一次（「重新发送」）：跳过 ①~③，直接走 ④。
+     *                同一个 seq 再编辑必然 409，所以重试只能重发。
      *   deps         可注入的副作用集合（测试用）；缺省取真实实现
      * @returns Promise<{ok, stage, submitted?, mode?, manual?, persisted?, reason?, status?}>
-     *   stage: 'validate' | 'revert' | 'send' | 'done'
+     *   stage: 'validate' | 'edit' | 'send' | 'done'
      */
-    async function sendEditAndRevert(options) {
+    async function sendEditAndResend(options) {
       const opts = options || {}
       const sessionId = String(opts.sessionId || '').trim()
       // sessions.using 与草稿键都必须用带 `session-` 前缀的写法：裸 uuid 会让宿主
@@ -3943,21 +3965,21 @@ window.__ModuleLoader__.load({
       const seq = opts.seq
       const text = typeof opts.text === 'string' ? opts.text : ''
       const deps = opts.deps || {}
-      const reverted = opts.reverted === true
-      // ⚠️ 先只解析 fetch：revert 失败时**不得**触碰任何草稿/视图副作用，
+      const applied = opts.applied === true
+      // ⚠️ 先只解析 fetch：编辑写入失败时**不得**触碰任何草稿/视图副作用，
       // 连「解析实现」都不该发生在失败之前（解析顺序 = 语义顺序）。
       const doFetch = deps.fetch || fetch
 
       if (!sessionId) return { ok: false, stage: 'validate', reason: 'invalid target' }
-      if (!reverted && !(Number.isSafeInteger(seq) && seq >= 0)) return { ok: false, stage: 'validate', reason: 'invalid target' }
+      if (!applied && !(Number.isSafeInteger(seq) && seq >= 0)) return { ok: false, stage: 'validate', reason: 'invalid target' }
       if (text.trim() === '') return { ok: false, stage: 'validate', reason: 'empty' }
 
-      if (!reverted) {
-        // ① 回撤：失败就**什么都不做**（不写草稿、不重建视图、不动编辑器）
+      if (!applied) {
+        // ① 编辑写入（独立 edit marker）：失败就**什么都不做**（不写草稿、不重建视图、不动编辑器）
         let res = null
         let data = null
         try {
-          res = await doFetch('/api/message-ops/revert', {
+          res = await doFetch('/api/message-ops/edit', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ sessionId, seq }),
@@ -3967,25 +3989,26 @@ window.__ModuleLoader__.load({
           // 语义与 readOpsJson 一致：解析失败 = {}，绝不当成「服务端说了什么」。
           data = await res.json().catch(() => null)
         } catch (e) {
-          return { ok: false, stage: 'revert', reason: e && e.message ? e.message : String(e) }
+          return { ok: false, stage: 'edit', reason: e && e.message ? e.message : String(e) }
         }
         if (!res || !res.ok || !data || data.ok !== true) {
           return {
             ok: false,
-            stage: 'revert',
+            stage: 'edit',
             status: res ? res.status : 0,
             reason: (data && data.error) || 'HTTP ' + (res ? res.status : '?'),
           }
         }
 
-        // ── 回撤已成功 ── 从这里开始才解析并使用其余副作用 ──────────────────────
+        // ── 编辑写入已成功 ── 从这里开始才解析并使用其余副作用 ──────────────────
         const markShadowed = deps.markRowsShadowedFrom || markRowsShadowedFrom
         const doEmitChanged = deps.emitChanged || emitChanged
         const doOpenSession = deps.openSessionById || openSessionById
 
-        // ② 防 409 护栏：本地缓存里 >= seq 的行立刻标成已遮蔽（与 runUserRevert/runUndo 同一函数）
+        // ② 防 409 护栏：本地缓存里被替换的行立刻标成已遮蔽。服务端给了精确
+        //    `shadowedSeqs` 就只标那些行；老服务端没有该字段时仍按 `>= seq` 兜底。
         try {
-          markShadowed(seq)
+          markShadowed(seq, data && data.shadowedSeqs)
         } catch (e) {
           console.warn('[message-ops] markRowsShadowedFrom failed:', e)
         }
@@ -4039,8 +4062,8 @@ window.__ModuleLoader__.load({
         return { ok: true, stage: 'done', submitted: false, mode: 'manual', manual: true, persisted: persisted }
       }
 
-      // 官方面在、但拒收/抛错：**回撤已经成功**，绝不能返回 ok:false 让 UI 报「回撤失败」。
-      // 单列 stage:'send'，组件据此给「回撤成功但发送被拒」的文案。
+      // 官方面在、但拒收/抛错：**编辑已经成功**，绝不能返回 ok:false 让 UI 报「编辑失败」。
+      // 单列 stage:'send'，组件据此给「编辑已生效但发送被拒」的文案。
       const reason = sent && sent.reason ? String(sent.reason) : 'prompt rejected'
       return { ok: false, stage: 'send', submitted: false, mode: 'official', reason: reason }
     }
@@ -4053,8 +4076,8 @@ window.__ModuleLoader__.load({
     // → 面板永远停在 `visibility:hidden` 的测量态、坐标 (0,0)（真机复现）。
     //
     // 就地编辑不依赖任何定位 API：编辑器直接挂进这条消息自己的行里（气泡下方、
-    // 动作行上方），宿主滚动/重排都带着它走。保存 = 回撤 + 官方 prompt
-    // （仍由 `sendEditAndRevert` 单一编排，时序契约不变）。
+    // 动作行上方），宿主滚动/重排都带着它走。保存 = 独立编辑写入 + 官方 prompt
+    // （仍由 `sendEditAndResend` 单一编排，时序契约不变）。
 
     // ══ 50-inline-edit · 就地编辑（气泡下、动作行上） ══
     const IE_STYLE_ID = 'dsh-message-ops-inline-edit-style'
@@ -4159,7 +4182,7 @@ window.__ModuleLoader__.load({
      *
      * `restoreFocus` 默认 true：Esc / 取消后把焦点还给铅笔按钮 —— 否则焦点掉到
      * body，键盘用户会丢失位置（真机实测：Esc 后 document.activeElement 是 BODY）。
-     * 发送成功后不还原：那一行会被回撤重建，旧按钮已不在 DOM 里。
+     * 发送成功后不还原：那一行会被编辑替换重建，旧按钮已不在 DOM 里。
      *
      * @param {'close'|'sent'} reason 关闭原因（sent = 发送成功，行会被重建）
      */
@@ -4208,7 +4231,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** 回撤已成功但发送被拒：文本放回该会话草稿（并更新活着的编辑器）。 */
+    /** 编辑已生效但发送被拒：文本放回该会话草稿（并更新活着的编辑器）。 */
     function stageDraft(rawSid, text) {
       let persisted = false
       try {
@@ -4235,7 +4258,7 @@ window.__ModuleLoader__.load({
     /**
      * 官方发送成功后清掉**我们**之前放进 composer 的同值草稿。
      *
-     * 为什么需要：`stageDraft` 会在「回撤成功但发送被拒」和「切会话」时把文本写进
+     * 为什么需要：`stageDraft` 会在「编辑已生效但发送被拒」和「切会话」时把文本写进
      * 宿主草稿键。如果用户随后重新打开这条消息、改回同样的文本并发送成功，那份草稿
      * 会连同已发出的新消息一起留在会话里 —— 用户下次按回车就会重复发一条。
      *
@@ -4277,7 +4300,7 @@ window.__ModuleLoader__.load({
 
     /**
      * 编辑目标是否已经不在可编辑表面：权威行表里**整条消失**（删除）或 `shadowed`
-     * （被回滚）。宿主对回滚行的处理是 `hidden="until-found"`（块还在 DOM 里）或
+     * （被回滚/编辑替换）。宿主对隐藏行的处理是 `hidden="until-found"`（块还在 DOM 里）或
      * 整块摘掉，所以只判 `el.isConnected` 会漏掉「编辑器藏在一个已隐藏的块里、
      * 用户打的字既不落草稿也没有任何提示」。
      *
@@ -4301,7 +4324,7 @@ window.__ModuleLoader__.load({
       if (state.partial === true) return false
       if (!edit.rawSid || bareSessionId(state.sid) !== bareSessionId(edit.rawSid)) return false
       const row = state.rows.find(r => r && r.seq === edit.seq)
-      return !row || row.shadowed === true
+      return !row || row.shadowed === true || row.editShadowed === true
     }
 
     /** 行内挂载点：气泡栈之后、宿主动作行之前（动作行始终在最下面）。 */
@@ -4326,7 +4349,7 @@ window.__ModuleLoader__.load({
      * @param row - `/messages` 里的该行（`fullText` 是全文，**不是** snippet）
      * @param rawSidArg - 带 `session-` 前缀的会话 id（缺省取 `__currentSessionId`）
      * @param deps - 可注入副作用（测试用：send / notify / running / stageDraft /
-     *   rowState —— 最后一项返回 `{sid, rows}` 行缓存快照，供「消息被别处回滚/删除」
+       *   rowState —— 最后一项返回 `{sid, rows}` 行缓存快照，供「消息被别处编辑替换/回滚/删除」
      *   的清理路径真执行；生产缺省读注入器的 `__peekRowsCache()`）
      */
     function openInlineEdit(btn, block, row, rawSidArg, deps) {
@@ -4378,7 +4401,7 @@ window.__ModuleLoader__.load({
 
       const hint = document.createElement('div')
       hint.className = 'mopsIeHint'
-      // D-3：回撤不是删除，原文仍在本地会话文件里。这句不能删。
+      // D-3：编辑不是删除，原文仍在本地会话文件里（界面不提供恢复）。这句不能删。
       hint.textContent = __t('edit.replaceHint')
 
       const status = document.createElement('div')
@@ -4407,11 +4430,11 @@ window.__ModuleLoader__.load({
       mountInlineEdit(block, wrap, rowHint)
 
       let saving = false
-      // 回撤是否已经成功过一次（「回撤成功但发送被拒」且草稿也写不进去时，编辑器会
-      // 留着让用户重试；重试只能重发，不能再 POST /revert —— 同 seq 必然 409）。
-      let revertDone = false
+      // 编辑写入是否已经成功过一次（「编辑已生效但发送被拒」且草稿也写不进去时，
+      // 编辑器会留着让用户重试；重试只能重发，不能再 POST /edit —— 同 seq 必然 409）。
+      let editDone = false
       const ime = createInlineComposition(ta)
-      const send = (deps && deps.send) || sendEditAndRevert
+      const send = (deps && deps.send) || sendEditAndResend
       const notify = (deps && deps.notify) || notifyDone
       const stash = (deps && deps.stageDraft) || stageDraft
       const runningNow = () =>
@@ -4459,7 +4482,7 @@ window.__ModuleLoader__.load({
         clearFail()
         saving = true
         paint()
-        // 0.32.2：回撤步必须有超时。sendEditAndRevert 明令不许依赖模块级 helper
+        // 0.32.2：编辑写入步必须有超时。sendEditAndResend 明令不许依赖模块级 helper
         // （它能被单独抽取执行），所以超时通过 deps.fetch 注入；saving 才不会
         // 因为后端挂起而永久为 true（按钮 aria-disabled + textarea readOnly）。
         const result = await send({
@@ -4467,13 +4490,13 @@ window.__ModuleLoader__.load({
           rawSessionId: rawSid,
           seq: seq,
           text: text,
-          reverted: revertDone,
+          applied: editDone,
           deps: { fetch: (url, init) => fetchWithTimeout(url, init, 15000) },
         })
         saving = false
         if (result.ok) {
           // 0.55.1：降级路径回读失败时不许说「已放进输入框」（persisted=false 是
-          // sendEditAndRevert 已如实报出的失败，UI 不能把它再包装成成功）。
+          // sendEditAndResend 已如实报出的失败，UI 不能把它再包装成成功）。
           if (result.persisted === false) notify(__t('edit.manualUnsaved'), 'error')
           else {
             // 官方发送成功：把**我们自己**之前放进 composer 的同值草稿清掉，
@@ -4488,14 +4511,14 @@ window.__ModuleLoader__.load({
           return
         }
         if (result.stage === 'send') {
-          // 回撤已生效、视图已重建 —— 编辑区所在的节点很可能已经没了。
+          // 编辑已生效、视图已重建 —— 编辑区所在的节点很可能已经没了。
           // 不赌「浮层活过重建」：文本直接放回输入框，用户按回车即可重发。
-          revertDone = true
+          editDone = true
           const staged = stash(rawSid, text) !== false
           notify(__t('edit.sendFailed') + (result.reason || ''), 'warn')
           if (!staged) {
             // 0.55.1：草稿写不进去时**不许**关掉编辑器 —— 它是这份文本的最后一个副本。
-            // 状态行如实说没能放进输入框；下一次提交只重发、不再回撤（revertDone）。
+            // 状态行如实说没能放进输入框；下一次提交只重发、不再写编辑（editDone）。
             fail(__t('edit.manualUnsaved'))
             paint()
             return
@@ -4504,11 +4527,11 @@ window.__ModuleLoader__.load({
           focusComposerAfterWrite(rawSid)
           return
         }
-        // 回撤失败（或参数非法）：编辑区与文本都必须保留。
+        // 编辑写入失败（或参数非法）：编辑区与文本都必须保留。
         // 0.33.3（ui-live P2-3）：15s 超时的 AbortError message 是英文原文，
         // 走本地化超时文案（与面板同一口径），不把 "The operation was aborted." 摊给用户。
         const reasonText = /abort/i.test(String(result.reason || '')) ? __t('panel.timeout') : result.reason || ''
-        fail((result.stage === 'revert' ? __t('edit.failed') : '') + reasonText)
+        fail((result.stage === 'edit' ? __t('edit.failed') : '') + reasonText)
         paint()
         // 编辑器已不在用户正在看的会话里（保存途中切走了）：失败也必须播出来，
         // 否则这次操作在界面上完全静默（编辑区是隐藏的）。
@@ -4593,7 +4616,7 @@ window.__ModuleLoader__.load({
 
     /**
      * 宿主重建消息块后把编辑区挂回去（同一 seq 的新块），文本随元素保留。
-     * 会话切换、该行已被回滚/删除、或保存在途（等结算）时按各自路径处理。
+     * 会话切换、该行已被编辑替换/回滚/删除、或保存在途（等结算）时按各自路径处理。
      */
     function rehydrateInlineEdit() {
       if (!inlineEdit) return
@@ -4611,7 +4634,7 @@ window.__ModuleLoader__.load({
         closeInlineEdit('detach')
         return
       }
-      // 0.55.1：该行已被别处回滚（shadowed）/删除（行表里没有）时，宿主会把它
+      // 0.55.1：该行已被别处编辑替换/回滚（shadowed）/删除（行表里没有）时，宿主会把它
       // `hidden` 起来或整块摘掉 —— 旧实现只判 el.isConnected，于是留下一个「看不见
       // 但还开着」的编辑器：用户改的字既不落草稿、也没有任何提示。保存在途时跳过
       // （同上，结算自己会关）。只信同一会话的行缓存，见 inlineEditTargetGone。
@@ -4783,11 +4806,11 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * `sendEditAndRevert` 的可注入依赖面：测试用 `deps.openSessionById` 观测时序，
+     * `sendEditAndResend` 的可注入依赖面：测试用 `deps.openSessionById` 观测时序，
      * 生产路径就是 {@link safeOpenSession}（保留本名是为了不破坏既有注入契约）。
      */
     function openSessionById(sessionId) {
-      return safeOpenSession(sessionId, 'send-edit-revert')
+      return safeOpenSession(sessionId, 'send-edit-resend')
     }
 
     /**
@@ -5530,28 +5553,36 @@ window.__ModuleLoader__.load({
         const tag = document.createElement('style')
         tag.id = 'dsh-message-ops-dock-style'
         tag.textContent = [
-          // 容器：rounded-xl + 0.5px 边框 + bg-layer-01（M1 修正令牌）
-          // 0.6.0 贴条（对齐 opencode）：宽度锁到输入卡片同源变量（uV2eYG_card 同款
-          // max-width），居中；margin-bottom:-5px 把 composerStack 的6px gap 压成
-          // **1px 视觉贴合**（实测基线 gap14→目标1）。
-          '.mopsRd{width:100%;max-width:var(--dsh-composer-card-max-width);margin-inline:auto;margin-bottom:calc(1px - var(--dsh-composer-stack-gap,6px));overflow:hidden;border-radius:var(--dsw-radius-md,12px);border:.5px solid var(--dsw-alias-border-l1,rgba(128,128,128,.25));background:var(--dsw-alias-bg-layer-1,#1e1e20)}',
-          // 头部 42px：图标 + label + 折叠预览 + 旋转 chevron
-          '.mopsRdHead{display:flex;width:100%;height:40px;align-items:center;gap:8px;padding:0 8px 0 16px;cursor:pointer;user-select:none;font:inherit;text-align:left;color:inherit;background:none;border:0;border-radius:0}',
+          // 容器：对齐官方独立 dock 卡片（Todo/Goal/Timeline/Queue）——
+          // box-sizing:border-box + width:calc(100% - 2*side-clearance - 4*dock-inset) +
+          // max-width:calc(card-max-width - 4*dock-inset)，左右各内缩 16px 与输入卡对齐；
+          // 外观无实 border（hairline 走 --dsw-elevation-panel），菜单表面 + 背景模糊。
+          // margin-bottom 把 composerStack 的 6px gap 压成 **1px 视觉贴合**（贴条是输入卡前最后一个 dock）。
+          // CSS 变量全部带 fallback，旧宿主缺变量时仍保持 16/8/912/6/12px 几何。
+          '.mopsRd{box-sizing:border-box;flex:none;width:calc(100% - 2 * var(--dsh-composer-side-clearance,16px) - 4 * var(--dsh-composer-dock-inset,8px));max-width:calc(var(--dsh-composer-card-max-width,912px) - 4 * var(--dsh-composer-dock-inset,8px));margin-inline:auto;margin-bottom:calc(1px - var(--dsh-composer-stack-gap,6px));overflow:hidden;border:0;--dsw-elevation-stroke-color:var(--dsw-alias-border-l1,rgba(128,128,128,.25));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-1,#1e1e20));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(40px) saturate(150%));box-shadow:var(--dsw-elevation-panel,0 0 0 .5px var(--dsw-alias-border-l1,rgba(128,128,128,.25)),0 3px 8px 0 rgba(0,0,0,.08),0 0 16px 0 rgba(0,0,0,.05));--dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2,var(--dsw-alias-border-l2,rgba(128,128,128,.3)));--dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2,var(--dsw-alias-border-l3,rgba(128,128,128,.45)))}',
+          // 紧邻贴条的前一个 dock（典型是 QueueDock，order 20）自带负 margin-bottom
+          // 贴住输入卡；贴条移到 order 100 后它不再紧邻输入卡，负 margin 会与贴条重叠 3px。
+          // slot item 包裹层是 display:contents，实际 flex item 是其子元素，故用 :has()
+          // 选中“下一个兄弟里有 .mopsRd”的 slot item，只中和它的 margin-bottom（Todo/Goal/
+          // Timeline 底边距本就是 0，不受影响）。
+          '[data-slot="conversation.input.dock"] > [data-slot-item]:has(+ [data-slot-item] > .mopsRd) > *{margin-bottom:0}',
+          // 头部 36px（对齐官方单行卡片）：图标 + label + 折叠预览 + 旋转 chevron
+          '.mopsRdHead{box-sizing:border-box;display:flex;width:100%;height:36px;align-items:center;gap:8px;padding:4px 5px 4px 12px;cursor:pointer;user-select:none;font:inherit;text-align:left;color:inherit;background:none;border:0;border-radius:0}',
           '.mopsRdIcon{display:inline-flex;color:var(--dsw-alias-label-tertiary,#9a9aa0);flex:none}',
           '.mopsRdLabel{font-size:13px;font-weight:500;line-height:20px;letter-spacing:-.04px;flex:none;cursor:pointer;color:var(--dsw-alias-label-primary,inherit)}',
           '.mopsRdLabelCollapsed{color:var(--dsw-alias-label-secondary,#a8a8ae)}',
           '.mopsRdPreview{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:400;line-height:20px;letter-spacing:-.04px;cursor:pointer;color:var(--dsw-alias-label-secondary,#61666b)}',
           '.mopsRdChevronWrap{margin-left:auto;flex:none;display:inline-flex;align-items:center}',
           '.mopsRdChevron{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
-          '.mopsRdNote{padding:2px 16px 8px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary,#a8a8ae)}',
+          '.mopsRdNote{padding:2px 12px 8px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary,#a8a8ae)}',
           // 列表：24px 行 + neutral 小按钮（非文字链）
-          '.mopsRdList{display:flex;flex-direction:column;gap:8px;max-height:168px;overflow-y:auto;padding:1px 16px 12px}',
+          '.mopsRdList{display:flex;flex-direction:column;gap:8px;max-height:168px;overflow-y:auto;padding:1px 12px 12px}',
           '.mopsRdRow{display:flex;height:24px;min-width:0;align-items:center;gap:8px}',
           '.mopsRdRowText{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:400;line-height:20px;letter-spacing:-.04px;color:var(--dsw-alias-label-secondary,#a8a8ae)}',
           '.mopsRdRestore{flex:none;font:inherit;font-size:12px;line-height:18px;padding:2px 10px;border-radius:6px;cursor:pointer;color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12));border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));opacity:1}',
           '.mopsRdRestore:disabled{opacity:.45;cursor:default}',
           // 底部「放弃恢复（丢弃）」：quiet 文字链 + 二次确认条；危险动作用 error 色
-          '.mopsRdFoot{padding:0 16px 10px;display:flex;flex-direction:column;gap:6px}',
+          '.mopsRdFoot{padding:0 12px 10px;display:flex;flex-direction:column;gap:6px}',
           '.mopsRdDiscardLink{align-self:flex-start;font:inherit;font-size:12px;line-height:18px;padding:0;border:0;background:none;cursor:pointer;color:var(--dsw-alias-label-secondary,#61666b);text-decoration:underline;text-underline-offset:2px}',
           '.mopsRdDiscardLink:hover{color:var(--dsw-alias-label-secondary,#a8a8ae)}',
           '.mopsRdDiscardLink:disabled{opacity:.45;cursor:default;text-decoration:none}',
@@ -6510,8 +6541,8 @@ window.__ModuleLoader__.load({
         if (ok) {
           // 🔴 0.26.0 红线：**铅笔任何时候都可点**。
           //
-          // 打开浮层是纯读（GET /text），不需要 idle；真正会被服务端 409 拦住的是
-          // 「撤销并发送」，那一层已经由浮层里的发送按钮 disabled + edit.running 拦住。
+          // 打开编辑框是纯读，不需要 idle；真正会被服务端 409 拦住的是
+          // 「保存并发送」，那一层已经由编辑框里的发送按钮 aria-disabled + edit.running 拦住。
           // 所以这里绝不允许出于「会话运行中」把入口 disabled —— 那正是用户投诉
           // 「运行时铅笔根本无法点击」的形态。
           //
@@ -6726,7 +6757,7 @@ window.__ModuleLoader__.load({
        * 0.20.0 铅笔编辑按钮：与回滚**同一动作行**，插在回滚与分叉之间。
        *
        * 语义 = 在这条消息行里就地展开编辑区（0.28.0 起，不再是浮动层）；
-       * **点「撤销并发送」那一刻**才回撤并重发。点按钮本身零写操作。
+       * **点「保存并发送」那一刻**才写独立 edit marker 并重发。点按钮本身零写操作。
        *
        * 与 0.19.0 删掉的行内编辑的区别：那版只是把原文**回填 composer**
        * （`refillComposer`），跟回滚回填是同一件事，所以被判为重复入口而删除。
@@ -7083,8 +7114,8 @@ window.__ModuleLoader__.load({
        * 0.20.0 行内编辑入口：解析 seq → 在消息行里就地展开编辑区（0.28.0 起不再用浮层）。
        *
        * 这一步**纯读**：`ensureAssign` / `fetchRows` 只读 `/api/message-ops/messages`，
-       * 不发任何写请求、不改草稿。真正的写操作全在 `sendEditAndRevert` 里，
-       * 由用户在编辑框里点「发送并回撤」才触发。
+       * 不发任何写请求、不改草稿。真正的写操作全在 `sendEditAndResend` 里，
+       * 由用户在编辑框里点「保存并发送」才触发。
        */
       var runUserEdit = (btn, block) => {
         const sid = __currentSessionId
@@ -10105,12 +10136,16 @@ window.__ModuleLoader__.load({
         ),
       )
       // 0.4.0：composer 上方回撤 dock（0.1.x 无此槽自动 no-op）
+      // slot 按 priority→order 升序渲染，order 越大越靠近输入卡。
+      // 官方/已装 dock 现状：Todo 0、Forge 5、Goal 10、Queue 20、Timeline 20；
+      // 贴条必须排在最后（紧邻输入卡），故取 100（>20 留余量），
+      // 若宿主未来新增 order >= 100 的 dock 需同步上调。
       ctx.slots.inject(INPUT_DOCK_SLOT, () =>
         ctx.slots.register(
           {
             name: INPUT_DOCK_SLOT,
             id: INPUT_DOCK_ID,
-            order: 10,
+            order: 100,
             ...(__locale ? { locale: NS } : {}),
           },
           RevertDock,
@@ -10169,7 +10204,7 @@ window.__ModuleLoader__.load({
         forkBoundaryBefore,
         writeSessionDraft,
         // 0.26.0：编辑并重发的编排层 + 官方发送面（可注入 deps 真执行断言时序）
-        sendEditAndRevert,
+        sendEditAndResend,
         promptEditedText,
         EDIT_SOURCE,
         // 0.28.0 就地编辑（替代浮层）：真执行测试面

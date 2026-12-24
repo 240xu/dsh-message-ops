@@ -77,23 +77,23 @@ test('§2.4 `readOpsJson` 单点存在，且写操作 500 不再只报 HTTP xxx'
   // `throw new Error((data && data.error) || 'HTTP ' + res.status)` 时，上面那条
   // 断言**照样绿**（形态不同、病根相同 = 假绿灯）。改成锁「三套写法都不许复活」：
   const c = code(src)
-  // 唯一允许的例外：`sendEditAndRevert` —— 它是**可被单独抽取执行**的编排层
+  // 唯一允许的例外：`sendEditAndResend` —— 它是**可被单独抽取执行**的编排层
   // （contract-hardening 用 new Function 抽它断言时序），不能依赖模块级 helper。
   // 例外必须**有且只在**那一处，并且有注释说明；多一处就是漏改。
-  const sendBlock = blockAt(c, 'async function sendEditAndRevert')
-  assert.ok(sendBlock, '找不到 sendEditAndRevert（例外必须有明确的宿主，否则等于放行）')
+  const sendBlock = blockAt(c, 'async function sendEditAndResend')
+  assert.ok(sendBlock, '找不到 sendEditAndResend（例外必须有明确的宿主，否则等于放行）')
   const totalJsonCatch = (c.match(/\.json\(\)\.catch\(/g) || []).length
   const inSend = (sendBlock.match(/\.json\(\)\.catch\(/g) || []).length
-  assert.equal(inSend, 1, 'sendEditAndRevert 里应恰好保留 1 处内联读法（可抽取执行的代价）')
+  assert.equal(inSend, 1, 'sendEditAndResend 里应恰好保留 1 处内联读法（可抽取执行的代价）')
   assert.equal(
     totalJsonCatch,
     1,
-    `\`res.json().catch(...)\` 应只剩 sendEditAndRevert 那处例外，实际 ${totalJsonCatch} 处 —— ` +
+    `\`res.json().catch(...)\` 应只剩 sendEditAndResend 那处例外，实际 ${totalJsonCatch} 处 —— ` +
       `多出来的地方正是「500 页与 ok:false 压成同一个 null → 写操作只报 HTTP xxx」的病根`,
   )
   // 理由必须写在**源码注释**里（sendBlock 是剥注释后的代码，故对原文查）
-  const sendRaw = blockAt(src, 'async function sendEditAndRevert')
-  assert.ok(sendRaw, '找不到 sendEditAndRevert 原文')
+  const sendRaw = blockAt(src, 'async function sendEditAndResend')
+  assert.ok(sendRaw, '找不到 sendEditAndResend 原文')
   assert.match(sendRaw, /不许依赖模块级 helper|可被单独抽取执行/, '例外必须写明理由（否则下次有人照抄成习惯）')
   const rawStatusText = (c.match(/'HTTP ' \+ [a-z](\.status|\?\.status)/g) || []).length
   assert.equal(rawStatusText, 0, `还有 ${rawStatusText} 处直接拼 'HTTP ' + status（错误文案必须走 opsError 单点）`)

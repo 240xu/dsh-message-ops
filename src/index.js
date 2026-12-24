@@ -17,6 +17,7 @@ import {
   readSessionHeader,
   listMessages,
   computeShadowed,
+  computeEditShadowed,
   messageText,
   messageTextFull,
   collapsedSnippet,
@@ -33,6 +34,7 @@ import {
 import {
   applyScriptLive,
   buildCommitScript,
+  commitNoticeText,
   buildRestoreScript,
   materializeDisk,
 } from './ops-write.js'
@@ -1454,6 +1456,8 @@ function estimateDerivedBytes(derived, texts) {
   }
   const shadowed = derived && derived.shadowed
   if (shadowed && typeof shadowed.size === 'number') bytes += shadowed.size * 16
+  const editShadowed = derived && derived.editShadowed
+  if (editShadowed && typeof editShadowed.size === 'number') bytes += editShadowed.size * 16
   const turns = derived && derived.turnEndSeq
   if (turns && typeof turns === 'object') bytes += Object.keys(turns).length * 64
   return bytes
@@ -1684,11 +1688,12 @@ async function buildDerived(logPath) {
  * （实测 20–40s → 秒级）。
  * @param {object} header 会话头（live 可能缺字段，调用方补齐）
  * @param {Array} events 事件数组
- * @returns {{header:object, messages:Array, shadowed:Set<number>, turnEndSeq:number}} 派生结果
+ * @returns {{header:object, messages:Array, shadowed:Set<number>, editShadowed:Set<number>, turnEndSeq:number}} 派生结果
  */
 function deriveFromEvents(header, events) {
   const messages = listMessages(events)
   const shadowed = computeShadowed(events)
+  const editShadowed = computeEditShadowed(events)
   // 0.8.0 按轮步进：为每个回撤/删除标记附恢复进度与"待恢复轮"。
   // 一次建 seq→text 索引，避免每标记全量扫文本（性能评审点）。
   // P3 惰性：无 marker 的会话（语料 388 份里 360+）整段跳过 —— 既不建
@@ -1878,7 +1883,7 @@ function deriveFromEvents(header, events) {
       sessionTitle = e.data.title.trim()
     }
   }
-  const derived = { header, messages, shadowed, turnEndSeq, sessionTitle }
+  const derived = { header, messages, shadowed, editShadowed, turnEndSeq, sessionTitle }
   derivedTexts.set(derived, messageTexts)
   // 0.58.0（since 增量）：日志内最大事件 seq。**单独一趟**而不是塞进上面任一遍：
   // 那几遍都是「按类型/按行」的过滤循环，把水位折进去会让「漏一种事件类型」
@@ -2051,7 +2056,7 @@ function deriveTailFallback(header, events) {
   const turnEndSeq = {}
   for (const [turn, seq] of bounds.ends) turnEndSeq[turn] = seq
   for (const [turn, seq] of bounds.starts) if (!(turn in turnEndSeq)) turnEndSeq[turn] = seq
-  return { header, messages, shadowed: new Set(), turnEndSeq, sessionTitle: null }
+  return { header, messages, shadowed: new Set(), editShadowed: new Set(), turnEndSeq, sessionTitle: null }
 }
 
 /** 极端兜底：逐事件手抠最小消息行（listMessages 本身不可用时的最后一条路）。 */
@@ -2221,6 +2226,7 @@ async function opsList(targetCtx, sessionId, opts = {}) {
   // /search、/text、agent 工具 list 不传 → 仍走 loadDerived 的 413。
   const { derived, live, derivedFrom, tail } = await derivedAndLive(targetCtx, sessionId, logPath, opts)
   const { header, messages: baseMessages, shadowed, turnEndSeq } = derived
+  const editShadowed = derived.editShadowed instanceof Set ? derived.editShadowed : new Set()
   // 每请求**浅拷贝**一份再挂 per-request 字段：缓存对象永不被改写，
   // 并发请求之间零串扰（浅拷 3633 个小对象实测 0.56ms / 请求）。
   //
@@ -2239,6 +2245,7 @@ async function opsList(targetCtx, sessionId, opts = {}) {
   const visibleNodes = live && live.surface && Array.isArray(live.surface.nodes) ? new Set(live.surface.nodes) : null
   let visibleCount = 0
   let shadowedCount = 0
+  let editShadowedCount = 0
   let markerCount = 0
   for (const m of messages) {
     m.visible = visibleNodes ? visibleNodes.has(m.seq) : !shadowed.has(m.seq)
@@ -2253,8 +2260,11 @@ async function opsList(targetCtx, sessionId, opts = {}) {
     // 且**与会话是否活跃无关**，恒由 computeShadowed(events) 算出。
     // transcript 藏行必须用它；visible 只留给「可回滚目标」（lastRevertable）。
     m.shadowed = shadowed.has(m.seq)
+    m.editShadowed = editShadowed.has(m.seq)
     if (m.visible) visibleCount++
-    if (m.shadowed) shadowedCount++
+    // 0.80.0：shadowedCount 只算「已回滚/已删除」口径；edit 遮蔽另立 editShadowedCount。
+    if (m.shadowed && !m.editShadowed) shadowedCount++
+    if (m.editShadowed) editShadowedCount++
     if (m.marker === true) markerCount++
   }
 
@@ -2300,6 +2310,7 @@ async function opsList(targetCtx, sessionId, opts = {}) {
         time: m.time,
         visible: m.visible,
         shadowed: m.shadowed,
+        editShadowed: m.editShadowed === true,
         // 0.12.0：分叉要按**轮**切，不能按 seq-1 切（见 buildDerived 的注释）。
         // 客户端据此算 fork 边界 = turnStartSeq - 1。只带这一个字段：turn/step
         // 属于「重」字段，面板的虚拟行用不到（详见 compact 的取舍）。
@@ -2315,6 +2326,7 @@ async function opsList(targetCtx, sessionId, opts = {}) {
         // 宿主那行「+49 tools」在回滚后照样显示。
         id: m.id ?? null,
         marker: m.marker === true,
+        editMarker: m.editMarker === true,
         range: m.range ?? null,
         // 0.14.0：dock 的 activeMarkers 判据就是这两个字段 —— 不投影出去，
         // 客户端拿到 undefined 会把**已恢复完毕**的 marker 继续列在待恢复列表里。
@@ -2356,6 +2368,7 @@ async function opsList(targetCtx, sessionId, opts = {}) {
     total: messages.length,
     visibleCount,
     shadowedCount,
+    editShadowedCount,
     markerCount,
     turnEndSeq,
     // 0.58.0（since 增量）：`full:true` 表示 messages 是**全量**（客户端整表替换）；
@@ -2407,6 +2420,7 @@ function searchCorpusOf(derived) {
   if (cached) return cached
   const texts = derivedTexts.get(derived) || new Map()
   const { messages, shadowed } = derived
+  const editShadowed = derived.editShadowed instanceof Set ? derived.editShadowed : new Set()
   const corpus = []
   let lowerChars = 0
   for (const m of messages) {
@@ -2418,7 +2432,9 @@ function searchCorpusOf(derived) {
       type: m.type,
       role: m.role,
       marker: m.marker === true,
+      editMarker: m.editMarker === true,
       shadowed: shadowed.has(m.seq),
+      editShadowed: editShadowed.has(m.seq),
       // 0.50.0：搜索结果的投影必须带副本标记，否则同一副本在列表里有「副本」徽标、
       // 在搜索结果里却和真人发言一样（面板/客户端无法区分）。
       replayed: m.replayed === true,
@@ -2534,7 +2550,9 @@ async function opsSearch(targetCtx, sessionId, query, opts = {}) {
       type: row.type,
       role: row.role,
       marker: row.marker,
+      editMarker: row.editMarker === true,
       shadowed: row.shadowed,
+      editShadowed: row.editShadowed === true,
       replayed: row.replayed === true,
       replayedFrom: row.replayedFrom ?? null,
       snippet: searchSnippet(row.text, needle),
@@ -3238,7 +3256,6 @@ async function commitUnderLock(targetCtx, mode, sessionId, seq, opts) {
   // 承载 notice，而不是拒绝。引擎 append-only 插不进已有 step，但合成一整个 turn 合法
   //（已对官方校验闸实测：append 型 / 单节点 replace / 多节点 replace 全 PASS，遮蔽受保护头正确拒绝）。
   // 带 reason:"message-ops"，UI 与审计可识别，不与真实模型轮次混淆。
-  const notice = mode === 'delete' ? `[消息删除] 已遮蔽 seq ${seq}` : null // revert 文案含 shadowed 数量，规划后拼
   // 审计 §1.6 + §2.2：live 面拿不到时会退回磁盘路径 —— 那是**正常**的 lazy-view 形态，
   // 但「为什么拿不到」以前被扔进没人读的全局变量。现在只在**真的失败**时把它
   // 拼进 OpsError（成功路径零字符串开销、也不改变任何控制流）。
@@ -3308,7 +3325,7 @@ async function commitUnderLock(targetCtx, mode, sessionId, seq, opts) {
         throw new OpsError(`seq ${seq} is a tool result, not a message — refusing to ${mode} it`, 409)
       }
       const plan = mode === 'delete' ? planDelete(session.surface, seq) : planRevert(session.surface, seq)
-      const text = mode === 'delete' ? notice : `[消息回滚] 已回滚到 seq ${seq}（含）之后的 ${plan.shadowedSeqs.length} 个节点`
+      const text = commitNoticeText(mode, seq, plan)
       // 0.8.2：会话 store 命中时走引擎路径 —— 同样要先开合成 turn 窗口，
       // 否则 notice 落在已关闭的 turn/step 里，加载端拒绝整份历史。
       // 0.10.8 孤儿护栏：plan 校验（planRevert/planDelete 的 409 拒绝）本就在
@@ -3815,6 +3832,7 @@ function renderResult(action, r) {
       return typeof r === 'string' && r !== '' ? r : '(no readable text at this seq)'
     case 'revert':
     case 'delete':
+    case 'edit':
       return `${r.mode} ok: shadowed ${r.shadowedCount} node(s) from seq ${r.seq}; marker event seq ${r.eventSeq}`
     case 'restore':
       return `restore ok: replayed ${r.restoredCount} message(s) from range ${r.range.startSeq}..${r.range.endSeq} (${r.skipped} skipped); appended event seqs ${r.eventSeqs.join(', ')}`
@@ -4167,6 +4185,16 @@ export function apply(ctx, config) {
           handler: commitHandler('delete'),
         }),
       'dsh-message-ops: delete route',
+    )
+
+    targetCtx.effect(
+      () =>
+        host.register({
+          kind: 'exact',
+          path: '/api/message-ops/edit',
+          handler: commitHandler('edit'),
+        }),
+      'dsh-message-ops: edit route',
     )
 
     // --- POST restore：回滚恢复（重放语义，见 ops-core.js 注释） --------------

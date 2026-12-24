@@ -167,14 +167,14 @@ const enDict = grabDict('enDict')
 const SEMANTICS = [
   {
     key: 'edit.send',
-    // 「撤销并发送」：必须同时表达 send 与 revert/undo，且绝不能变成 cancel
+    // 「保存并发送」：必须表达 send，且绝不能变成 cancel（0.80.0 编辑独立线，不再写回撤）
     zh: /发送/,
     zhBanned: /取消/,
     en: /send/i,
     // 注意：不能写成 `/[^a-z]cancel/` —— 值恰好等于 'Cancel' 时前后都没有字母，
     // 那样只判出 :weak 判不出 :banned（本用例的变异自证就是这么发现漏的）。
     enBanned: /cancel/i,
-    why: '点它 = 先回撤再发送；变成 Cancel 会让用户以为点了不会回撤',
+    why: '点它 = 保存编辑并重新发送；变成 Cancel 会让用户以为点了不会写入/发送',
   },
   {
     key: 'slot.revert',
@@ -265,7 +265,7 @@ test('B3 · 破坏性动作的 zh/en 键集合仍一一对应（缺 key 会让 e
 //     断言「整条编辑链上提交事件恰好 1 次」。
 //   · 新实现（旧实现已删、且出现 `prompt(..., 'queue')`）：提交走 deps.prompt，
 //     断言「prompt 恰好 1 次且带 'queue'，且不再调用 inputActions.submit」。
-// 两种世界都**真执行** sendEditAndRevert（抽函数块 + 注入 deps），不许恒真。
+// 两种世界都**真执行** sendEditAndResend（抽函数块 + 注入 deps），不许恒真。
 const LEGACY_SUBMIT = clientSrc.includes('function submitEditedText')
 const OFFICIAL_QUEUE_PROMPT = /prompt\([^)]*'queue'/.test(clientSrc) || /prompt\([^)]*"queue"/.test(clientSrc)
 const SUBMIT_CONTRACT = LEGACY_SUBMIT ? 'legacy-submitEditedText' : OFFICIAL_QUEUE_PROMPT ? 'official-queue-prompt' : 'unknown'
@@ -283,27 +283,27 @@ function requireKnownContract() {
   )
 }
 
-/** 抽 sendEditAndRevert 的真函数块（它引用闭包里的默认实现，但全部被 deps 短路）。 */
-function loadSendEditAndRevert() {
-  const block = blockAt(clientSrc, 'async function sendEditAndRevert')
-  assert.ok(block, '找不到 sendEditAndRevert —— 必须硬失败，不许静默跳过')
+/** 抽 sendEditAndResend 的真函数块（它引用闭包里的默认实现，但全部被 deps 短路）。 */
+function loadSendEditAndResend() {
+  const block = blockAt(clientSrc, 'async function sendEditAndResend')
+  assert.ok(block, '找不到 sendEditAndResend —— 必须硬失败，不许静默跳过')
   // 正文里对 inputActionsFor / writeSessionDraft 等闭包标识符的引用都落在
   // `deps.x || (…闭包…)` 的右侧 —— deps 给全时右侧不会被求值。
   // eslint-disable-next-line no-new-func
-  return new Function(block + '\nreturn sendEditAndRevert;')()
+  return new Function(block + '\nreturn sendEditAndResend;')()
 }
 
 /**
  * 造一条「成功」的编辑链，记录**所有**提交通道与副作用。
  * 同时给 submitEdited / prompt 两个通道的假实现：新旧契约都能被观测到。
  */
-function runEditChain({ revertOk = true } = {}) {
-  const fn = loadSendEditAndRevert()
+function runEditChain({ editOk = true } = {}) {
+  const fn = loadSendEditAndResend()
   const calls = []
   const deps = {
-    fetch: async () => {
-      calls.push(['fetch'])
-      return revertOk
+    fetch: async url => {
+      calls.push(['fetch', String(url)])
+      return editOk
         ? { ok: true, status: 200, json: async () => ({ ok: true }) }
         : { ok: false, status: 409, json: async () => ({ ok: false, error: 'session is running' }) }
     },
@@ -340,8 +340,8 @@ const iaSubmits = calls => calls.filter(c => c[0] === 'inputActionsSubmit')
 
 test('C1 · 成功路径：整条编辑链只提交 1 次（新契约下 must be prompt 且带 queue）', async () => {
   requireKnownContract()
-  const { out, calls } = await runEditChain({ revertOk: true })
-  assert.equal(out.ok, true, 'revert 成功时编辑链必须成功')
+  const { out, calls } = await runEditChain({ editOk: true })
+  assert.equal(out.ok, true, '编辑写入成功时编辑链必须成功')
   assert.equal(out.stage, 'done')
   const submissions = submissionsOf(calls)
   assert.equal(
@@ -363,23 +363,24 @@ test('C1 · 成功路径：整条编辑链只提交 1 次（新契约下 must be
   }
 })
 
-test('C2 · revert 失败：prompt / submit 零调用，零草稿写入、零 openSession', async () => {
+test('C2 · 编辑写入失败：prompt / submit 零调用，零草稿写入、零 openSession', async () => {
   requireKnownContract()
-  const { out, calls } = await runEditChain({ revertOk: false })
-  assert.equal(out.ok, false, 'revert 失败必须返回 ok:false')
-  assert.equal(out.stage, 'revert')
-  assert.equal(submissionsOf(calls).length, 0, 'revert 失败时绝不许提交（会发出一条与回撤无关的消息）')
-  assert.equal(calls.filter(c => c[0] === 'writeSessionDraft').length, 0, 'revert 失败时不得写草稿')
-  assert.equal(calls.filter(c => c[0] === 'openSessionById').length, 0, 'revert 失败时不得重建视图')
-  assert.equal(calls.filter(c => c[0] === 'setDraft' || c[0] === 'persistDraft').length, 0, 'revert 失败时不得动编辑器')
+  const { out, calls } = await runEditChain({ editOk: false })
+  assert.equal(out.ok, false, '编辑写入失败必须返回 ok:false')
+  assert.equal(out.stage, 'edit')
+  assert.equal(submissionsOf(calls).length, 0, '编辑写入失败时绝不许提交（会发出一条与编辑无关的消息）')
+  assert.equal(calls.filter(c => c[0] === 'writeSessionDraft').length, 0, '编辑写入失败时不得写草稿')
+  assert.equal(calls.filter(c => c[0] === 'openSessionById').length, 0, '编辑写入失败时不得重建视图')
+  assert.equal(calls.filter(c => c[0] === 'setDraft' || c[0] === 'persistDraft').length, 0, '编辑写入失败时不得动编辑器')
 })
 
-test('C3 · 成功路径的顺序：revert → 标遮蔽 → emitChanged → openSession → 提交（双契约）', async () => {
+test('C3 · 成功路径的顺序：edit → 标遮蔽 → emitChanged → openSession → 提交（双契约）', async () => {
   requireKnownContract()
-  const { calls } = await runEditChain({ revertOk: true })
+  const { calls } = await runEditChain({ editOk: true })
   const order = calls.map(c => c[0])
   const at = name => order.indexOf(name)
-  assert.equal(order[0], 'fetch', '第一步必须是 POST /revert')
+  assert.equal(order[0], 'fetch', '第一步必须是 POST /edit')
+  assert.equal(calls[0][1], '/api/message-ops/edit', '第一步必须打 /edit（不是 /revert）')
   assert.ok(at('markRowsShadowedFrom') > 0, '成功后必须标遮蔽（防 409 护栏）')
   assert.ok(at('emitChanged') > at('markRowsShadowedFrom'), 'emitChanged 在标遮蔽之后')
   assert.ok(at('openSessionById') > at('emitChanged'), 'openSession 在 emitChanged 之后')

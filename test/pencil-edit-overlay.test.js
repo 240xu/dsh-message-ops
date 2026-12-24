@@ -8,7 +8,7 @@
  *   按钮   ensureEditBtn / .mopsUserEdit / slot.edit / slot.editHint / 官方 edit-outline 几何
  *   入口   runUserEdit → openInlineEdit（就地展开，不再派发事件/浮层）
  *   行为   Enter 保存、Shift+Enter 换行、Esc 取消（详见 test/edit-inplace.test.js 真 DOM 测试）
- *   发送   先 POST /revert → 标遮蔽 → emitChanged → openSession → 官方 prompt（queue）
+ *   发送   先 POST /edit → 标遮蔽 → emitChanged → openSession → 官方 prompt（queue）
  *   全文   row.fullText（`/messages` 的 messageTextFull），绝不拿 snippet 顶替
  *
  * 本文件锁**契约与编排**，不锁排版；DOM 行为在 edit-inplace.test.js。
@@ -50,12 +50,12 @@ function blockAfter(text, needle) {
 }
 
 /**
- * 定位「发送并回撤」的**实现体**：0.28.0 起只有 `sendEditAndRevert` 一处编排。
+ * 定位「编辑并重新发送」的**实现体**：0.80.0 起只有 `sendEditAndResend` 一处编排。
  */
 function sendLogic() {
-  for (const needle of ['function sendEditAndRevert', 'var sendEditAndRevert =', 'const sendEditAndRevert =']) {
+  for (const needle of ['function sendEditAndResend', 'var sendEditAndResend =', 'const sendEditAndResend =']) {
     const b = blockAfter(src, needle)
-    if (b && b.includes('/api/message-ops/revert')) return b
+    if (b && b.includes('/api/message-ops/edit')) return b
   }
   return null
 }
@@ -109,8 +109,8 @@ test('0.23 块级同步覆盖两个按钮；syncEnabled 对铅笔用 slot.editHi
   assert.match(enabled, /slot\.editHint/, '铅笔的 hint 是 slot.editHint（不能都写 revert）')
 })
 
-test('2.3b sendEditAndRevert 自己兜底补 session- 前缀（rawSessionId 缺省时）', () => {
-  const send = mustFn('sendEditAndRevert')
+test('2.3b sendEditAndResend 自己兜底补 session- 前缀（rawSessionId 缺省时）', () => {
+  const send = mustFn('sendEditAndResend')
   assert.match(
     send,
     /'session-'\s*\+\s*sessionId|`session-\$\{sessionId\}`|"session-"\s*\+\s*sessionId/,
@@ -121,25 +121,26 @@ test('2.3b sendEditAndRevert 自己兜底补 session- 前缀（rawSessionId 缺�
 // ═══════════════════════════════════════════════════════════════════════════
 // 3 · 「取消」零副作用
 // ═══════════════════════════════════════════════════════════════════════════
-test('4.1 先 POST /revert，成功之后才写草稿（顺序不可颠倒）', () => {
+test('4.1 先 POST /edit，成功之后才写草稿（顺序不可颠倒）', () => {
   const send = sendLogic()
-  assert.ok(send, '找不到「发送并回撤」的实现体（sendEditAndRevert）')
+  assert.ok(send, '找不到「编辑并重新发送」的实现体（sendEditAndResend）')
   const s = flat(send)
-  const revertAt = s.indexOf('/api/message-ops/revert')
+  const editAt = s.indexOf('/api/message-ops/edit')
   // 写入用注入别名（doWrite / writeSessionDraft），两种写法都认
   const writeAt = [s.indexOf('doWrite('), s.indexOf('writeSessionDraft(')].filter(i => i !== -1).sort((a, b) => a - b)[0]
-  assert.notEqual(revertAt, -1, '发送必须先调 /api/message-ops/revert')
+  assert.notEqual(editAt, -1, '发送必须先调 /api/message-ops/edit')
+  assert.doesNotMatch(s, /\/api\/message-ops\/revert/, '编辑不得再调用回撤端点（独立编辑线）')
   assert.ok(writeAt != null && writeAt !== -1, '发送成功后必须落盘草稿（doWrite / writeSessionDraft）')
-  assert.ok(revertAt < writeAt, '顺序错了：必须 revert 成功后再写草稿（点发送才回撤）')
+  assert.ok(editAt < writeAt, '顺序错了：必须编辑写入成功后再写草稿（点发送才写日志）')
   assert.match(s, /writeSessionDraft/, '默认写入实现必须是 writeSessionDraft（同 fork/回填机制）')
 })
 
-test('4.2 revert 失败：编排层在任何副作用之前早退', () => {
+test('4.2 编辑写入失败：编排层在任何副作用之前早退', () => {
   const send = flat(sendLogic() || '')
-  assert.ok(send, '找不到「发送并回撤」的实现体')
-  // 失败判据那一行（`!res.ok || !data.ok` / `stage: 'revert'` 的早退）
-  const failAt = send.search(/data\.ok\s*!==\s*true|!data\s*\|\|\s*data\.ok|stage:\s*'revert'/)
-  assert.ok(failAt >= 0, '缺 revert 失败的判定与早退')
+  assert.ok(send, '找不到「编辑并重新发送」的实现体')
+  // 失败判据那一行（`!res.ok || !data.ok` / `stage: 'edit'` 的早退）
+  const failAt = send.search(/data\.ok\s*!==\s*true|!data\s*\|\|\s*data\.ok|stage:\s*'edit'/)
+  assert.ok(failAt >= 0, '缺编辑写入失败的判定与早退')
   for (const token of [
     'markRowsShadowedFrom(',
     'markShadowed(',
@@ -152,13 +153,13 @@ test('4.2 revert 失败：编排层在任何副作用之前早退', () => {
   ]) {
     const at = send.indexOf(token)
     if (at === -1) continue
-    assert.ok(at > failAt, `${token} 出现在失败早退之前 —— revert 失败时不得有后续副作用`)
+    assert.ok(at > failAt, `${token} 出现在失败早退之前 —— 编辑写入失败时不得有后续副作用`)
   }
 })
 
 test('4.3 成功后依次：标遮蔽 → emitChanged → openSession → 官方 prompt（且不再写草稿）', () => {
   const send = sendLogic()
-  assert.ok(send, '找不到「撤销并发送」的实现体')
+  assert.ok(send, '找不到「编辑并重新发送」的实现体')
   const s = flat(send || '')
   // 0.26.0 契约：官方 prompt 是唯一发送面，所以成功路径只该有这四个阶段。
   // 「写草稿 / setDraft / persistDraft / inputActions.submit」全部退场 ——
@@ -264,7 +265,7 @@ test('7.3 zh / en key 序列一致，且编辑 key 成块紧接 slot.forkUnavail
 })
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 8 · 真执行：直接跑编排函数（若实现方导出 __test.sendEditAndRevert）
+// 8 · 真执行：直接跑编排函数（若实现方导出 __test.sendEditAndResend）
 // ═══════════════════════════════════════════════════════════════════════════
 
 /** 极小 DOM + 最小宿主桩，只为让插件工厂跑完并交出 __test。 */
@@ -438,7 +439,7 @@ function loadPlugin(g) {
 }
 
 /**
- * 构造实现接受的 deps（键名与 `sendEditAndRevert` 里 `deps.*` 的读取一一对应：
+ * 构造实现接受的 deps（键名与 `sendEditAndResend` 里 `deps.*` 的读取一一对应：
  * fetch / markRowsShadowedFrom / emitChanged / openSessionById / **prompt**
  * （老宿主降级路径还会读 writeSessionDraft / readSessionDraft）。
  *
@@ -451,7 +452,7 @@ function makeDeps(calls, opts) {
   return {
     fetch: async url => {
       calls.push(['fetch', String(url)])
-      return o.revertOk === false
+      return o.editOk === false
         ? { ok: false, status: 409, json: async () => ({ ok: false, error: 'session is running' }) }
         : { ok: true, status: 200, json: async () => ({ ok: true }) }
     },
@@ -474,38 +475,39 @@ function makeDeps(calls, opts) {
   }
 }
 
-test('8.1 真执行：revert 失败时零写盘（若 __test.sendEditAndRevert 存在）', () => {
+test('8.1 真执行：编辑写入失败时零写盘（若 __test.sendEditAndResend 存在）', () => {
   return withDom(g => {
     const { __test } = loadPlugin(g)
-    const fnSend = __test && __test.sendEditAndRevert
-    assert.equal(typeof fnSend, 'function', '__test.sendEditAndRevert 必须导出（否则真执行静默蒸发）')
+    const fnSend = __test && __test.sendEditAndResend
+    assert.equal(typeof fnSend, 'function', '__test.sendEditAndResend 必须导出（否则真执行静默蒸发）')
     const calls = []
-    const deps = makeDeps(calls, { revertOk: false })
+    const deps = makeDeps(calls, { editOk: false })
     return Promise.resolve(fnSend({ sessionId: 'uuid', rawSessionId: 'session-uuid', seq: 12, text: '改后文本', deps })).then(out => {
-      assert.equal(out && out.ok, false, 'revert 失败必须返回 ok:false')
-      assert.equal(out.stage, 'revert', '失败阶段必须是 revert')
+      assert.equal(out && out.ok, false, '编辑写入失败必须返回 ok:false')
+      assert.equal(out.stage, 'edit', '失败阶段必须是 edit')
       const after = calls.map(c => c[0]).filter(n => n !== 'fetch')
-      assert.deepEqual(after, [], 'revert 失败时不得有任何后续副作用（写盘/重建/提交）')
+      assert.deepEqual(after, [], '编辑写入失败时不得有任何后续副作用（写盘/重建/提交）')
     })
   })
 })
 
-test('8.2 真执行：revert 成功时顺序为 revert → 标遮蔽 → emitChanged → openSession → 官方 prompt', () => {
+test('8.2 真执行：编辑写入成功时顺序为 edit → 标遮蔽 → emitChanged → openSession → 官方 prompt', () => {
   return withDom(g => {
     const { __test } = loadPlugin(g)
-    const fnSend = __test && __test.sendEditAndRevert
-    assert.equal(typeof fnSend, 'function', '__test.sendEditAndRevert 必须导出（否则真执行静默蒸发）')
+    const fnSend = __test && __test.sendEditAndResend
+    assert.equal(typeof fnSend, 'function', '__test.sendEditAndResend 必须导出（否则真执行静默蒸发）')
     const calls = []
-    const deps = makeDeps(calls, { revertOk: true })
+    const deps = makeDeps(calls, { editOk: true })
     return Promise.resolve(fnSend({ sessionId: 'uuid', rawSessionId: 'session-uuid', seq: 12, text: '改后文本', deps })).then(out => {
-      assert.equal(out && out.ok, true, 'revert 成功应返回 ok:true')
+      assert.equal(out && out.ok, true, '编辑写入成功应返回 ok:true')
       assert.equal(out.stage, 'done', '成功阶段必须是 done')
       assert.equal(out.submitted, true, '官方 prompt 被接受时 submitted 必须是 true')
       assert.equal(out.mode, 'official', '成功路径必须是官方发送面（不是降级草稿）')
       const names = calls.map(c => c[0])
       const at = n => names.indexOf(n)
-      assert.equal(names[0], 'fetch', '第一个副作用必须是 POST /revert')
-      assert.match(calls[0][1], /\/api\/message-ops\/revert/, '第一个请求必须是 /revert')
+      assert.equal(names[0], 'fetch', '第一个副作用必须是 POST /edit')
+      assert.match(calls[0][1], /\/api\/message-ops\/edit/, '第一个请求必须是 /edit')
+      assert.doesNotMatch(calls[0][1], /\/api\/message-ops\/revert/, '不得再调用 /revert')
       assert.ok(at('markRowsShadowedFrom') > 0, '成功后必须标遮蔽（防 409 护栏）')
       assert.ok(at('emitChanged') > at('markRowsShadowedFrom'), 'emitChanged 在标遮蔽之后')
       assert.ok(at('openSessionById') > at('emitChanged'), 'openSession 在 emitChanged 之后')
@@ -522,22 +524,22 @@ test('8.2 真执行：revert 成功时顺序为 revert → 标遮蔽 → emitCha
   })
 })
 
-test('9.1 真执行：revert 失败时官方 prompt 零调用（零副作用）', () => {
+test('9.1 真执行：编辑写入失败时官方 prompt 零调用（零副作用）', () => {
   return withDom(g => {
     const { __test } = loadPlugin(g)
-    assert.equal(typeof __test.sendEditAndRevert, 'function', '编排层必须导出（否则真执行静默蒸发）')
+    assert.equal(typeof __test.sendEditAndResend, 'function', '编排层必须导出（否则真执行静默蒸发）')
     const calls = []
-    const deps = makeDeps(calls, { revertOk: false })
+    const deps = makeDeps(calls, { editOk: false })
     return Promise.resolve(
-      __test.sendEditAndRevert({ sessionId: 'uuid', rawSessionId: 'session-uuid', seq: 12, text: '改后文本', deps }),
+      __test.sendEditAndResend({ sessionId: 'uuid', rawSessionId: 'session-uuid', seq: 12, text: '改后文本', deps }),
     ).then(out => {
-      assert.equal(out.ok, false, 'revert 失败必须返回 ok:false')
-      assert.equal(out.stage, 'revert', '失败阶段必须是 revert')
-      assert.equal(calls.filter(c => c[0] === 'prompt').length, 0, 'revert 失败时绝不许发送（会发出与回撤无关的消息）')
+      assert.equal(out.ok, false, '编辑写入失败必须返回 ok:false')
+      assert.equal(out.stage, 'edit', '失败阶段必须是 edit')
+      assert.equal(calls.filter(c => c[0] === 'prompt').length, 0, '编辑写入失败时绝不许发送（会发出与编辑无关的消息）')
       assert.deepEqual(
         calls.map(c => c[0]).filter(n => n !== 'fetch'),
         [],
-        'revert 失败时不得有任何后续副作用',
+        '编辑写入失败时不得有任何后续副作用',
       )
     })
   })
@@ -547,17 +549,17 @@ test('9.2 真执行：prompt 抛错 → 返回 stage send / ok:false，不吞异
   return withDom(g => {
     const { __test } = loadPlugin(g)
     const calls = []
-    const deps = makeDeps(calls, { revertOk: true })
+    const deps = makeDeps(calls, { editOk: true })
     deps.prompt = () => {
       calls.push(['prompt'])
       throw new Error('prompt boom')
     }
     return Promise.resolve(
-      __test.sendEditAndRevert({ sessionId: 'uuid', rawSessionId: 'session-uuid', seq: 12, text: '改后文本', deps }),
+      __test.sendEditAndResend({ sessionId: 'uuid', rawSessionId: 'session-uuid', seq: 12, text: '改后文本', deps }),
     ).then(out => {
-      // 回撤已经成功 → 不能报「回撤失败」，否则用户会被误导去重试回撤（必然 409）
+      // 编辑已经成功 → 不能报「编辑失败」，否则用户会被误导去重试编辑（必然 409）
       assert.equal(out.ok, false, 'prompt 抛错必须返回 ok:false')
-      assert.equal(out.stage, 'send', "回撤成功后的发送失败必须单列 stage:'send'")
+      assert.equal(out.stage, 'send', "编辑成功后的发送失败必须单列 stage:'send'")
       assert.equal(out.submitted, false, '不许把失败谎报成已提交')
       assert.match(String(out.reason), /prompt boom/, '必须把原始错误带出来（不吞）')
       assert.equal(calls.filter(c => c[0] === 'prompt').length, 1, 'prompt 只尝试一次，不做隐藏重试')
@@ -569,13 +571,13 @@ test('9.3 真执行：官方发送面缺席 → 唯一降级（写草稿 + 回�
   return withDom(g => {
     const { __test } = loadPlugin(g)
     const calls = []
-    const deps = makeDeps(calls, { revertOk: true })
+    const deps = makeDeps(calls, { editOk: true })
     // 模拟老宿主：sessions 服务缺席
     deps.prompt = () => Promise.resolve({ ok: false, unavailable: true, reason: 'sessions service unavailable' })
     // 回读返回写入的值 → persisted 必须为 true
     deps.readSessionDraft = () => '改后文本'
     return Promise.resolve(
-      __test.sendEditAndRevert({ sessionId: 'uuid', rawSessionId: 'session-uuid', seq: 12, text: '改后文本', deps }),
+      __test.sendEditAndResend({ sessionId: 'uuid', rawSessionId: 'session-uuid', seq: 12, text: '改后文本', deps }),
     ).then(out => {
       assert.equal(out.ok, true, '降级路径写盘成功仍算 ok（不能让用户以为整个操作失败）')
       assert.equal(out.submitted, false, '降级路径没有真的发送，submitted 必须是 false')
@@ -592,11 +594,11 @@ test('9.3 真执行：官方发送面缺席 → 唯一降级（写草稿 + 回�
 test('9.4 真执行：降级路径写盘后回读到不一致 → persisted=false（如实报失败）', () => {
   return withDom(g => {
     const { __test } = loadPlugin(g)
-    const deps = makeDeps([], { revertOk: true })
+    const deps = makeDeps([], { editOk: true })
     deps.prompt = () => Promise.resolve({ ok: false, unavailable: true, reason: 'no sessions' })
     deps.readSessionDraft = () => '别的内容'
     return Promise.resolve(
-      __test.sendEditAndRevert({ sessionId: 'uuid', rawSessionId: 'session-uuid', seq: 12, text: '改后文本', deps }),
+      __test.sendEditAndResend({ sessionId: 'uuid', rawSessionId: 'session-uuid', seq: 12, text: '改后文本', deps }),
     ).then(out => {
       assert.equal(out.mode, 'manual')
       assert.equal(out.persisted, false, '回读不一致必须如实报 persisted=false（不许假装成功）')
@@ -604,24 +606,24 @@ test('9.4 真执行：降级路径写盘后回读到不一致 → persisted=fals
   })
 })
 
-test('8.3 真执行：reverted=true 时跳过回撤与视图重建，只发一次官方 prompt（重新发送）', () => {
+test('8.3 真执行：applied=true 时跳过编辑写入与视图重建，只发一次官方 prompt（重新发送）', () => {
   return withDom(g => {
     const { __test } = loadPlugin(g)
     const calls = []
-    const deps = makeDeps(calls, { revertOk: true })
+    const deps = makeDeps(calls, { editOk: true })
     return Promise.resolve(
-      __test.sendEditAndRevert({
+      __test.sendEditAndResend({
         sessionId: 'uuid',
         rawSessionId: 'session-uuid',
         seq: 12,
         text: '改后文本',
         deps,
-        reverted: true,
+        applied: true,
       }),
     ).then(out => {
       assert.equal(out.ok, true, '重新发送必须成功')
       assert.equal(out.stage, 'done')
-      assert.equal(calls.filter(c => c[0] === 'fetch').length, 0, '同一 seq 再回撤必然 409，重新发送不得再 POST /revert')
+      assert.equal(calls.filter(c => c[0] === 'fetch').length, 0, '同一 seq 再编辑必然 409，重新发送不得再 POST /edit')
       assert.equal(calls.filter(c => c[0] === 'openSessionById').length, 0, '重新发送不需要再重建视图')
       assert.equal(calls.filter(c => c[0] === 'prompt').length, 1, '重新发送只发一次 prompt')
     })

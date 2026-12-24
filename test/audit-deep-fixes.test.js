@@ -6,7 +6,7 @@
  *   1. clipQuote 按 code point 切会拆散 grapheme cluster（家庭 emoji 被切碎）
  *   2. listMessages 的 fullText 用 messageText（首段），与 /text 的
  *      messageTextFull 口径分裂，长消息回填丢后半段
- *   3. EditResendOverlay 的 edit.replaceHint 缺隐私告知（编辑框也会 /revert）
+ *   3. 编辑器的 edit.replaceHint 缺隐私告知（编辑会遮蔽原文；0.80.0 起为独立编辑线）
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -52,6 +52,10 @@ test('3 · edit.replaceHint 点破「不是删除 / 原文仍在文件」', () =
   assert.ok(zh, '缺中文 edit.replaceHint')
   assert.match(zh[1], /不是删除/, '编辑框也要点破')
   assert.match(zh[1], /会话文件|本地/, '必须说清原文仍在本地文件')
+  assert.match(zh[1], /界面不提供恢复/, '不得承诺界面可恢复（独立编辑线不可 restore）')
+  assert.doesNotMatch(zh[1], /可被恢复|可恢复/, '不得把原文仍在文件说成界面可恢复')
   assert.ok(en, '缺英文 edit.replaceHint')
   assert.match(en[1], /not deletion/, '英文同样点破')
+  assert.match(en[1], /local session file/i, '英文必须说清原文仍在本地会话文件')
+  assert.match(en[1], /does not offer restore/i, '英文同样不得承诺界面可恢复')
 })

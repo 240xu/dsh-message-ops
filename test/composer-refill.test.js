@@ -140,14 +140,14 @@ test('回填只有一个实现：refillComposer（对话框/行内/斜杠全走�
 })
 
 test('0.20：编辑入口以编辑框形式回归，但仍不碰 refillComposer', () => {
-  // spec §10：铅笔点开独立编辑框，点「发送并回撤」才 POST /revert + 写草稿。
+  // 铅笔点开独立编辑框，点「保存并发送」才 POST /edit + 写草稿。
   // 这与「回填」是两条不同的路径，必须同时存在且互不嵌套。
   assert.match(src, /ensureEditBtn/, '铅笔按钮必须存在（0.20.0）')
   assert.match(src, /openInlineEdit/, '就地编辑器必须存在（0.28.0 起替代浮层）')
-  assert.match(src, /sendEditAndRevert/, '「发送并回撤」必须有唯一编排实现')
-  const send = src.slice(src.indexOf('async function sendEditAndRevert'))
+  assert.match(src, /sendEditAndResend/, '「编辑并重新发送」必须有唯一编排实现')
+  const send = src.slice(src.indexOf('async function sendEditAndResend'))
   const body = send.slice(0, send.indexOf('\n    }') + 6)
-  assert.doesNotMatch(body, /refillComposer\(/, '编辑框不许复用回填路径（语义不同：编辑=回撤+重发）')
+  assert.doesNotMatch(body, /refillComposer\(/, '编辑框不许复用回填路径（语义不同：编辑=独立编辑写入+重发）')
 })
 
 test('lastRevertable 必须排除 shadowed（防二次 /undo 命中已遮蔽 seq → 409）', () => {

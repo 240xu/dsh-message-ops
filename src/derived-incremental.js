@@ -31,7 +31,16 @@
  */
 
 import { MAX_SPAN, buildRestoreIndex, expandSourceSeqs, restoreProgressFromIndex } from './ops-core.js'
-import { computeShadowed, listMessages, looksLikeOwnMarker, messageTextFull, readReplaceOp, turnBounds } from './session-file.js'
+import {
+  computeEditShadowed,
+  computeShadowed,
+  listMessages,
+  looksLikeEditMarker,
+  looksLikeOwnMarker,
+  messageTextFull,
+  readReplaceOp,
+  turnBounds,
+} from './session-file.js'
 
 /** 派生对象 → 增量状态（WeakMap 与 derived 同生共死；不额外驻留）。 */
 const stateByDerived = new WeakMap()
@@ -214,7 +223,9 @@ function applyInternal(derived, batch, ctx) {
     const range = readReplaceOp(e)
     if (range) {
       if (e.type !== 'system/message') fail('replace surfaceOp is only supported on own system/message markers', { seq: e.seq })
-      if (!looksLikeOwnMarker(e)) fail('replace surfaceOp without message-ops marker identity', { seq: e.seq })
+      if (!looksLikeOwnMarker(e) && !looksLikeEditMarker(e)) {
+        fail('replace surfaceOp without message-ops marker identity', { seq: e.seq })
+      }
       if (data && Number.isSafeInteger(data.restoresSeq)) fail('an event cannot be both a marker and a restore notice', { seq: e.seq })
     } else if (e.surfaceOp !== undefined && e.surfaceOp !== 'append') {
       fail('unsupported surfaceOp in batch', { seq: e.seq })
@@ -223,7 +234,7 @@ function applyInternal(derived, batch, ctx) {
       if (e.type !== 'system/message') fail('restoresSeq notices are only supported on system/message', { seq: e.seq })
       const restoredSeqs = Array.isArray(data.restoredSourceSeqs) ? data.restoredSourceSeqs.filter(q => Number.isSafeInteger(q)) : null
       notices.push({ restoresSeq: data.restoresSeq, restoredSeqs, discarded: data.discarded === true })
-    } else if (e.type === 'system/message' && !range && looksLikeOwnMarker(e)) {
+    } else if (e.type === 'system/message' && !range && (looksLikeOwnMarker(e) || looksLikeEditMarker(e))) {
       // 本插件写的 system/message 只有两类：replace marker 与 restoresSeq notice。缺
       // surfaceOp 的“marker 形状”消息说明事件被宿主/调用方剥掉了 surfaceOp —— 增量
       // 会把它当成普通系统消息而**静默漏掉一次回撤**。宁可放弃。
@@ -344,6 +355,7 @@ function applyInternal(derived, batch, ctx) {
   }
   const batchCandidates = buildRestoreIndex(batch).candidates
   const candidates = batchCandidates.length ? state.candidates.concat(batchCandidates) : state.candidates
+  const batchEditShadowed = computeEditShadowed(batch)
 
   // ── 6. 待恢复 seq 分组用的行序列 + 每个 marker 的待恢复 seq ──
   // 行按 seq 严格递增（见 buildState 的校验），分组用二分查行，不建 seq→row 索引表。
@@ -352,6 +364,9 @@ function applyInternal(derived, batch, ctx) {
   const newMarkers = []
   for (const e of batch) {
     if (!readReplaceOp(e)) continue
+    // edit marker 不是回撤/删除 marker：不得进入 markers/markerRowSeqs/newMarkers，
+    // 也不得获得 restoreComplete/pendingTurns/committed 补丁。
+    if (!looksLikeOwnMarker(e)) continue
     const range = readReplaceOp(e)
     let shadowedList = Array.isArray(markerFoldShadowed.get(e.seq)) ? markerFoldShadowed.get(e.seq) : null
     if (!shadowedList) {
@@ -424,11 +439,12 @@ function applyInternal(derived, batch, ctx) {
   // 判据同 supersededByMarker：后续 replace 的**节点序**遮蔽集包含该 marker 且 >1 个节点。
   const newMarkerSeqs = new Set(newMarkers.map(m => m.seq))
   const supersededAdds = new Set()
-  for (const m of newMarkers) {
-    const shadowedList = markerFoldShadowed.get(m.seq)
+  for (const e of batch) {
+    if (!readReplaceOp(e)) continue
+    const shadowedList = markerFoldShadowed.get(e.seq)
     if (!Array.isArray(shadowedList) || shadowedList.length <= 1) continue
     for (const q of shadowedList) {
-      if (!Number.isSafeInteger(q) || q >= m.seq) continue
+      if (!Number.isSafeInteger(q) || q >= e.seq) continue
       if (state.markerRowSeqs.has(q) || newMarkerSeqs.has(q)) supersededAdds.add(q)
     }
   }
@@ -504,6 +520,12 @@ function applyInternal(derived, batch, ctx) {
     if (copy) nextShadowed = copy
   }
 
+  let nextEditShadowed = derived.editShadowed
+  if (batchEditShadowed.size > 0) {
+    nextEditShadowed = new Set(derived.editShadowed)
+    for (const seq of batchEditShadowed) nextEditShadowed.add(seq)
+  }
+
   let nextTurnEndSeq = derived.turnEndSeq
   if (batchEnds.size > 0 || batchStarts.size > 0) {
     nextTurnEndSeq = Object.assign({}, derived.turnEndSeq)
@@ -523,6 +545,7 @@ function applyInternal(derived, batch, ctx) {
     header: derived.header,
     messages: nextMessages,
     shadowed: nextShadowed,
+    editShadowed: nextEditShadowed,
     turnEndSeq: nextTurnEndSeq,
     sessionTitle: title ?? null,
   }
@@ -549,6 +572,7 @@ function applyInternal(derived, batch, ctx) {
     foldNodes: foldNodes ?? state.foldNodes,
     markers: noticesByMarker.size > 0 || newMarkers.length > 0 ? markerProgress : state.markers,
     markerRowSeqs: newMarkerSeqs.size ? new Set([...state.markerRowSeqs, ...newMarkerSeqs]) : state.markerRowSeqs,
+    editShadowed: nextEditShadowed,
     title: title ?? null,
   })
   textsByDerived.set(out, nextTexts)
@@ -570,11 +594,14 @@ function buildState(derived, events) {
   if (!derived || typeof derived !== 'object') fail('derived must be an object')
   if (!Array.isArray(derived.messages)) fail('derived.messages must be an array')
   if (!(derived.shadowed instanceof Set)) fail('derived.shadowed must be a Set')
+  if (!(derived.editShadowed instanceof Set)) fail('derived.editShadowed must be a Set')
   if (!derived.turnEndSeq || typeof derived.turnEndSeq !== 'object') fail('derived.turnEndSeq must be an object')
   if (!Array.isArray(events)) fail('ctx.events must be the pre-batch event array')
   const index = buildRestoreIndex(events)
   const shadowed = computeShadowed(events)
   if (!sameSet(derived.shadowed, shadowed)) fail('derived.shadowed disagrees with ctx.events')
+  const editShadowed = computeEditShadowed(events)
+  if (!sameSet(derived.editShadowed, editShadowed)) fail('derived.editShadowed disagrees with ctx.events')
   const bounds = turnBounds(events)
   const ends = {}
   for (const [turn, seq] of bounds.ends) ends[turn] = seq
@@ -648,6 +675,7 @@ function buildState(derived, events) {
     foldNodes: index.fold.nodes,
     markers,
     markerRowSeqs,
+    editShadowed,
     title: title ?? null,
   }
 }

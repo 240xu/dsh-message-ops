@@ -15,10 +15,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { pathToFileURL } from 'node:url'
 import { _resetReplaceShape, planNoticeWindow } from '../src/ops-core.js'
 import { applyScriptLive, buildCommitScript, buildRestoreScript } from '../src/ops-write.js'
-import { findHost } from './_host.js'
+import { findHost, loadHostModules } from './_host.js'
 
 const HOST_INFO = findHost()
 const HOST = HOST_INFO.root ?? (process.env.DSH_HOST || '/opt/dsh-0222')
@@ -26,10 +25,7 @@ const HOST_PRESENT = existsSync(`${HOST}/node_modules/@deepseek-ai/dsh-session/l
 
 let validateHost = null
 if (HOST_PRESENT) {
-  const load = rel => import(pathToFileURL(`${HOST}/node_modules/@deepseek-ai/${rel}`).href)
-  const { sessionFormatCatalog } = await load('dsh-session-format-catalog/lib/index.js')
-  const { restoreReleasedV4Artifact, assertV4RowAdmission } = await load('dsh-session-format-v3-to-v4/lib/index.js')
-  const { KNOWN_SESSION_EVENT_TYPES, adoptSessionEvent, foldSurface } = await load('dsh-session/lib/index.js')
+  const { sessionFormatCatalog, restoreReleasedV4Artifact, assertV4RowAdmission, KNOWN_SESSION_EVENT_TYPES, adoptSessionEvent, foldSurface } = await loadHostModules(HOST)
   const HEADER = { type: 'session', version: 4, id: 'audit-window', createdAt: 1, isSeeded: false, delegationDepth: 0 }
   validateHost = events => {
     for (const row of events) assertV4RowAdmission(row, KNOWN_SESSION_EVENT_TYPES)

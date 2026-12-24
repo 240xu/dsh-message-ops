@@ -21,6 +21,12 @@ const ZSTD_MAGIC = 0xfd2fb528
 /** 自有回撤/删除标记的正文前缀（legacy 身份；新事件另有 data.opsMarker）。 */
 export const MARKER_TEXT_PREFIXES = ['[消息回滚]', '[消息删除]']
 
+/** 独立「编辑」标记的正文前缀。 */
+export const EDIT_MARKER_PREFIX = '[消息编辑]'
+
+/** 独立「编辑」标记的 data.opsMarker 值（与回撤/删除身份严格分离）。 */
+export const EDIT_OPS_MARKER = 'message-ops/edit/v1'
+
 /**
  * 事件是否**看起来像**本插件的回撤/删除标记（身份判定的共享单点）。
  *
@@ -39,6 +45,22 @@ export function looksLikeOwnMarker(e) {
   if (d.opsMarker === 'message-ops/v1') return true
   const text = messageText(e) || (typeof d.text === 'string' ? d.text : '')
   return MARKER_TEXT_PREFIXES.some(prefix => String(text).trimStart().startsWith(prefix))
+}
+
+/**
+ * 事件是否**看起来像**本插件的独立编辑标记。
+ *
+ * 与 looksLikeOwnMarker 严格分离：编辑标记既不是回撤/删除 marker（`marker` 仍只认
+ * 回撤/删除、/restore 仍拒绝），又有自己的身份与遮蔽口径（`editShadowed`）。
+ * @param {object} e 单条事件
+ * @returns {boolean} 是否编辑标记
+ */
+export function looksLikeEditMarker(e) {
+  if (!e || e.type !== 'system/message') return false
+  const d = e.data || {}
+  if (d.opsMarker === EDIT_OPS_MARKER) return true
+  const text = messageText(e) || (typeof d.text === 'string' ? d.text : '')
+  return String(text).trimStart().startsWith(EDIT_MARKER_PREFIX)
 }
 
 /** 带语义状态码的操作错误（单点：HTTP 直接映射 status，工具端转失败文本）。 */
@@ -506,6 +528,10 @@ export function listMessages(events) {
         e.type === 'system/message' &&
         !!(e.surfaceOp && typeof e.surfaceOp === 'object' && e.surfaceOp.op === 'replace') &&
         looksLikeOwnMarker(e)
+      const isEditMarker =
+        e.type === 'system/message' &&
+        !!(e.surfaceOp && typeof e.surfaceOp === 'object' && e.surfaceOp.op === 'replace') &&
+        looksLikeEditMarker(e)
       const source = e.data && e.data.source
       // 0.27.0：restore 重放写出的 user/message 带 `source.replayedFrom`（原消息 seq）。
       // 它必须仍然渲染成用户消息（kind 仍是 'user'），但不能被当成「用户又说了话」
@@ -525,6 +551,7 @@ export function listMessages(events) {
                 : 'system'),
         id: (msg && msg.id) || (e.data && e.data.id) || null,
         marker: isReplaceMarker,
+        ...(isEditMarker ? { editMarker: true } : {}),
         snippet: collapsedSnippet(text, 160),
         // 0.4.0 composer 回填：user 消息携带全文（revert 后 setDraft 原文）
         fullText: e.type === 'user/message' ? fullTextValue : null,
@@ -662,6 +689,67 @@ export function computeShadowed(events) {
     for (let s = range.startSeq; s <= range.endSeq; s++) shadowed.add(s)
   }
   return shadowed
+}
+
+/**
+ * 展开编辑标记的 `sourceEventSeqs` 凭据（兼容整数与 `[start, end]` 闭区间 pair）。
+ * 畸形条目忽略；跨度超过 MAX_SPAN 时按 computeShadowed 同款护栏抛 OpsError(404)。
+ * @param {unknown} value sourceEventSeqs 存储形态
+ * @returns {number[]} 展开后的非负整数 seq
+ */
+function expandEditSourceSeqs(value) {
+  const out = []
+  for (const entry of Array.isArray(value) ? value : []) {
+    if (Array.isArray(entry)) {
+      if (entry.length !== 2) continue
+      const [start, end] = entry
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start) continue
+      if (end - start > MAX_SPAN) {
+        throw new OpsError(
+          `surface replace span too large: [${start}..${end}] exceeds MAX_SPAN=${MAX_SPAN} — refusing to materialize (corrupt or hostile replace marker?)`,
+          404,
+        )
+      }
+      for (let seq = start; seq <= end; seq++) out.push(seq)
+    } else if (Number.isSafeInteger(entry) && entry >= 0) {
+      out.push(entry)
+    }
+  }
+  return out
+}
+
+/**
+ * 从磁盘事件流推导「被独立编辑标记遮蔽」的 seq 集合。
+ *
+ * 只统计 edit 身份（looksLikeEditMarker）的 replace 事件：
+ * 与 `computeShadowed` 同口径：正向区间按数值展开（含区间内的 tool/call 等非 surface 行，
+ * 否则面板会把被编辑连带藏掉的行误算成「已回滚」）；反向区间取 `sourceEventSeqs` 凭据
+ * （支持 pair 形式），只收 `< e.seq` 的条目；无凭据视为未遮蔽（不猜 min..max、不抛错）。
+ *
+ * @param {Array<object>} events 事件流
+ * @returns {Set<number>} 被 edit marker 遮蔽的 seq 集合
+ */
+export function computeEditShadowed(events) {
+  const editShadowed = new Set()
+  for (const e of events) {
+    if (!e || e.type !== 'system/message' || !looksLikeEditMarker(e)) continue
+    const range = readReplaceOp(e)
+    if (!range) continue
+    if (range.startSeq > range.endSeq) {
+      for (const s of expandEditSourceSeqs(e.sourceEventSeqs)) {
+        if (s < e.seq) editShadowed.add(s)
+      }
+      continue
+    }
+    if (range.endSeq - range.startSeq > MAX_SPAN) {
+      throw new OpsError(
+        `surface replace span too large: [${range.startSeq}..${range.endSeq}] exceeds MAX_SPAN=${MAX_SPAN} — refusing to materialize (corrupt or hostile replace marker?)`,
+        404,
+      )
+    }
+    for (let s = range.startSeq; s <= range.endSeq; s++) editShadowed.add(s)
+  }
+  return editShadowed
 }
 
 /** 已告警过撕裂尾的文件（0.40.4）：读盘是热路径，同一文件只 warn 一次。 */

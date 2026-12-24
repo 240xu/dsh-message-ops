@@ -9,9 +9,9 @@
      * （已读 dsh-api-session-controller/lib/client.js）。自己 retain 就得多写一遍
      * release，失败路径更容易漏 —— 漏了就是 scope 永远不回收。
      *
-     * 为什么 `prompt(..., 'queue')`：queue = 追加一轮，steer = 打断当前轮。回撤之后
-     * 会话本来就在等新输入，queue 是官方的「接着跑一轮」语义（与宿主 composer 回车
-     * 同一条 API）。运行中会话的回撤会被服务端 409 拦住（见 ①），所以不需要 steer 抢跑。
+     * 为什么 `prompt(..., 'queue')`：queue = 追加一轮，steer = 打断当前轮。编辑写入后
+     * 会话在等新输入，queue 是官方的「接着跑一轮」语义（与宿主 composer 回车同一条
+     * API）。运行中会话的编辑会被服务端 409 拦住（见 ①），所以不需要 steer 抢跑。
      *
      * @param text - 改后的文本
      * @param options - { rawSessionId, sessions }
@@ -50,23 +50,23 @@
     }
 
     /**
-     * 「撤销并发送」的唯一编排实现。
+     * 「编辑并重新发送」的唯一编排实现（0.80.0 起独立于回撤线：POST /edit）。
      *
      * 抽成具名函数（而不是埋在组件里）有两个理由：
      *   1. 时序是本功能的核心契约，必须能被测试**真执行**断言
-     *      （revert 失败 → 零 prompt、零草稿、零视图重建）。
+     *      （edit 失败 → 零 prompt、零草稿、零视图重建）。
      *   2. 组件只负责 UI 状态；失败时「保留文本」由调用方按返回值决定。
      *
-     * @param options - { sessionId, rawSessionId, seq, text, deps, reverted }
+     * @param options - { sessionId, rawSessionId, seq, text, deps, applied }
      *   sessionId    裸 uuid（给 HTTP）
      *   rawSessionId `session-` 前缀（给 sessions.using 与草稿键）；缺省从 sessionId 补
-     *   reverted     已经成功回撤过一次（「重新发送」）：跳过 ①~③，直接走 ④。
-     *                同一个 seq 再回撤必然 409，所以重试只能重发。
+     *   applied      编辑已经成功写入过一次（「重新发送」）：跳过 ①~③，直接走 ④。
+     *                同一个 seq 再编辑必然 409，所以重试只能重发。
      *   deps         可注入的副作用集合（测试用）；缺省取真实实现
      * @returns Promise<{ok, stage, submitted?, mode?, manual?, persisted?, reason?, status?}>
-     *   stage: 'validate' | 'revert' | 'send' | 'done'
+     *   stage: 'validate' | 'edit' | 'send' | 'done'
      */
-    async function sendEditAndRevert(options) {
+    async function sendEditAndResend(options) {
       const opts = options || {}
       const sessionId = String(opts.sessionId || '').trim()
       // sessions.using 与草稿键都必须用带 `session-` 前缀的写法：裸 uuid 会让宿主
@@ -75,21 +75,21 @@
       const seq = opts.seq
       const text = typeof opts.text === 'string' ? opts.text : ''
       const deps = opts.deps || {}
-      const reverted = opts.reverted === true
-      // ⚠️ 先只解析 fetch：revert 失败时**不得**触碰任何草稿/视图副作用，
+      const applied = opts.applied === true
+      // ⚠️ 先只解析 fetch：编辑写入失败时**不得**触碰任何草稿/视图副作用，
       // 连「解析实现」都不该发生在失败之前（解析顺序 = 语义顺序）。
       const doFetch = deps.fetch || fetch
 
       if (!sessionId) return { ok: false, stage: 'validate', reason: 'invalid target' }
-      if (!reverted && !(Number.isSafeInteger(seq) && seq >= 0)) return { ok: false, stage: 'validate', reason: 'invalid target' }
+      if (!applied && !(Number.isSafeInteger(seq) && seq >= 0)) return { ok: false, stage: 'validate', reason: 'invalid target' }
       if (text.trim() === '') return { ok: false, stage: 'validate', reason: 'empty' }
 
-      if (!reverted) {
-        // ① 回撤：失败就**什么都不做**（不写草稿、不重建视图、不动编辑器）
+      if (!applied) {
+        // ① 编辑写入（独立 edit marker）：失败就**什么都不做**（不写草稿、不重建视图、不动编辑器）
         let res = null
         let data = null
         try {
-          res = await doFetch('/api/message-ops/revert', {
+          res = await doFetch('/api/message-ops/edit', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ sessionId, seq }),
@@ -99,25 +99,26 @@
           // 语义与 readOpsJson 一致：解析失败 = {}，绝不当成「服务端说了什么」。
           data = await res.json().catch(() => null)
         } catch (e) {
-          return { ok: false, stage: 'revert', reason: e && e.message ? e.message : String(e) }
+          return { ok: false, stage: 'edit', reason: e && e.message ? e.message : String(e) }
         }
         if (!res || !res.ok || !data || data.ok !== true) {
           return {
             ok: false,
-            stage: 'revert',
+            stage: 'edit',
             status: res ? res.status : 0,
             reason: (data && data.error) || 'HTTP ' + (res ? res.status : '?'),
           }
         }
 
-        // ── 回撤已成功 ── 从这里开始才解析并使用其余副作用 ──────────────────────
+        // ── 编辑写入已成功 ── 从这里开始才解析并使用其余副作用 ──────────────────
         const markShadowed = deps.markRowsShadowedFrom || markRowsShadowedFrom
         const doEmitChanged = deps.emitChanged || emitChanged
         const doOpenSession = deps.openSessionById || openSessionById
 
-        // ② 防 409 护栏：本地缓存里 >= seq 的行立刻标成已遮蔽（与 runUserRevert/runUndo 同一函数）
+        // ② 防 409 护栏：本地缓存里被替换的行立刻标成已遮蔽。服务端给了精确
+        //    `shadowedSeqs` 就只标那些行；老服务端没有该字段时仍按 `>= seq` 兜底。
         try {
-          markShadowed(seq)
+          markShadowed(seq, data && data.shadowedSeqs)
         } catch (e) {
           console.warn('[message-ops] markRowsShadowedFrom failed:', e)
         }
@@ -171,8 +172,8 @@
         return { ok: true, stage: 'done', submitted: false, mode: 'manual', manual: true, persisted: persisted }
       }
 
-      // 官方面在、但拒收/抛错：**回撤已经成功**，绝不能返回 ok:false 让 UI 报「回撤失败」。
-      // 单列 stage:'send'，组件据此给「回撤成功但发送被拒」的文案。
+      // 官方面在、但拒收/抛错：**编辑已经成功**，绝不能返回 ok:false 让 UI 报「编辑失败」。
+      // 单列 stage:'send'，组件据此给「编辑已生效但发送被拒」的文案。
       const reason = sent && sent.reason ? String(sent.reason) : 'prompt rejected'
       return { ok: false, stage: 'send', submitted: false, mode: 'official', reason: reason }
     }
@@ -185,5 +186,5 @@
     // → 面板永远停在 `visibility:hidden` 的测量态、坐标 (0,0)（真机复现）。
     //
     // 就地编辑不依赖任何定位 API：编辑器直接挂进这条消息自己的行里（气泡下方、
-    // 动作行上方），宿主滚动/重排都带着它走。保存 = 回撤 + 官方 prompt
-    // （仍由 `sendEditAndRevert` 单一编排，时序契约不变）。
+    // 动作行上方），宿主滚动/重排都带着它走。保存 = 独立编辑写入 + 官方 prompt
+    // （仍由 `sendEditAndResend` 单一编排，时序契约不变）。

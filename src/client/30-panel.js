@@ -1334,7 +1334,8 @@
         for (const m of messages) {
           if (!m || m.role === 'system') continue
           total += 1
-          if (m.shadowed) shadowed += 1
+          // 0.80.0：「已回滚」口径只数回滚/删除遮蔽；被编辑替换的行不计入。
+          if (m.shadowed && !m.editShadowed) shadowed += 1
           else if (m.visible) visible += 1
         }
         return [visible, shadowed, total]
@@ -1362,7 +1363,7 @@
       const targetRunning = !!(target && target.running === true)
       const pickedLive = picked ? messages.find(m => m.seq === picked.seq) || picked : null
       // 0.52.0：尾窗只读模式下所有写动作禁用（服务端会 413）。
-      const canAct = !busy && !targetRunning && !partialInfo && pickedLive && !pickedLive.shadowed
+      const canAct = !busy && !targetRunning && !partialInfo && pickedLive && !pickedLive.shadowed && pickedLive.editShadowed !== true
       // 0.20.0（bug-hunt H-1 / M-3）：AI 消息回滚已在 0.19.0 从动作区下线
       // （用户明确要求「回撤是用户消息那边的用处」）。面板不能留一个
       // 「能回滚 AI 消息却静默不回填」的旁路，故回滚按钮同样限定为用户消息。
@@ -1378,7 +1379,13 @@
       const pickedIsUser = !!pickedLive && pickedLive.role === 'user'
       // 0.54.0：只读尾窗下分叉也要禁用 —— 分叉要按 seq 建子会话，尾窗外的坐标不可信。
       const canFork =
-        !busy && !targetRunning && !partialInfo && pickedIsUser && !pickedLive.shadowed && pickedLive.seq > 0
+        !busy &&
+        !targetRunning &&
+        !partialInfo &&
+        pickedIsUser &&
+        !pickedLive.shadowed &&
+        pickedLive.editShadowed !== true &&
+        pickedLive.seq > 0
       // MED-5：只有**真拉到全文**才允许编辑。detail 在 /text 失败时会退化成
       // snippet，而 snippet 被服务端硬截断到 160 字（session-file.js:331）——
       // 拿它冒充原文会让用户改完发出时静默丢掉后半段。
@@ -1894,9 +1901,19 @@
                                     { className: 'mopsSnippet' },
                                     // 徽标内联在片段前：行高不变；不可聚焦（span、无 tabIndex），
                                     // 装饰性 —— 读屏由行 aria-label 统一说明，避免重复播报。
-                                    m.shadowed === true
-                                      ? React.createElement('span', { className: 'mopsRowBadge', 'aria-hidden': 'true' }, t('panel.shadowedBadge'))
-                                      : null,
+                                    m.editShadowed === true
+                                      ? React.createElement(
+                                          'span',
+                                          { className: 'mopsRowBadge', 'aria-hidden': 'true' },
+                                          t('panel.editedBadge'),
+                                        )
+                                      : m.shadowed === true
+                                        ? React.createElement(
+                                            'span',
+                                            { className: 'mopsRowBadge', 'aria-hidden': 'true' },
+                                            t('panel.shadowedBadge'),
+                                          )
+                                        : null,
                                     m.replayed === true
                                       ? React.createElement(
                                           'span',
@@ -1938,7 +1955,13 @@
                             { className: 'mopsDetailMeta' },
                             React.createElement('span', null, '#' + pickedLive.seq),
                             React.createElement('span', null, pickedLive.role || ''),
-                            pickedLive.shadowed ? React.createElement('span', null, t('panel.shadowed')) : null,
+                            pickedLive.shadowed || pickedLive.editShadowed
+                              ? React.createElement(
+                                  'span',
+                                  null,
+                                  pickedLive.editShadowed ? t('panel.editedBadge') : t('panel.shadowed'),
+                                )
+                              : null,
                             // 0.50.0：详情区整句说明它是恢复重放出的副本，原件在哪个 seq。
                             pickedLive.replayed === true
                               ? React.createElement(
@@ -2221,7 +2244,7 @@
       )
     }
 
-    // --- 0.26.0 / 0.28.0 · 「编辑并回撤重发」的编排层 -----------------------------
+    // --- 0.28.0 / 0.80.0 · 「编辑并重新发送」的编排层（独立编辑线）------------------
     //
     // 语义（用户原话：干净的定制编辑框，就在那条消息旁边展开，然后发送）：
     //
@@ -2229,11 +2252,11 @@
     //            （气泡下、动作行上）展开编辑区。零写操作。
     //   取消 / Esc → 关闭编辑区并把焦点还给铅笔。零 fetch、零写盘、零 openSession。
     //   （0.28.0 起没有贴边浮层、也没有 click-outside：编辑区是行内元素。）
-    //   点「撤销并发送」这一刻才写，顺序严格如下：
-    //     ① POST /api/message-ops/revert { sessionId, seq }
-    //          失败（含 409 运行中）→ 保留浮层与用户已改的文本，报错，**零副作用**
-    //     ② markRowsShadowedFrom(seq)  —— 与其它回滚入口共用同一个防 409 护栏
-    //     ③ emitChanged + openSession  —— 视图重建（遮蔽才立即可见）
+    //   点「保存并发送」这一刻才写，顺序严格如下：
+    //     ① POST /api/message-ops/edit { sessionId, seq }（独立 edit marker，不是回撤）
+    //          失败（含 409 运行中）→ 保留编辑区与用户已改的文本，报错，**零副作用**
+    //     ② markRowsShadowedFrom(seq, shadowedSeqs) —— 本地防 409 护栏（精确集优先）
+    //     ③ emitChanged + openSession  —— 视图重建（替换才立即可见）
     //     ④ sessions.using(...).prompt([{ type: 'text', text }], 'queue')
     //          —— 官方发送面。失败按 error.code/message 上抛，**不再**假成功
     //

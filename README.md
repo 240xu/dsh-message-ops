@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.79.1
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.0
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,14 +50,15 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.79.1**：待发送插话（pending steering）气泡可一键撤回
-> （走官方 `session/state` + `session/updateQueue`，不改官方插件）；以及 0.78.0 的代码级合并；
-> 视觉与性能审计修复（焦点环对比度、本地回显悬停、面板元信息对比度、会话归属与扫描开销）。
-> 回撤后失败回合、动作栏和「已注入上下文」不残留。修复见
-> [验证报告](docs/verification/2026-12-10-0.75.3-revert-turn-chrome.md)。
-> 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.1**，已在四线上实测，
-> 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md)。
-> 版本摘要按版本倒序 → [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> **最新版本 0.80.0**：「笔」（就地编辑）成为独立于回撤的编辑线（独立 `/api/message-ops/edit`
+> 端点与 `[消息编辑]` 标记，不再触发回撤贴条/「已回滚」/恢复）；回撤贴条固定在输入卡正上方、
+> 宽度与官方 dock 卡片一致不再超出输入卡；兼容 **DSH 0.3.0-rc.3 与 0.4.0-alpha.1**；
+> 修复宿主契约测试基线（不再静默 skip）。详见
+> [验证报告](docs/verification/2026-12-24-0.80.0-edit-dock-compat.md)。
+> 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
+> 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
+> [0.80.0 验证报告](docs/verification/2026-12-24-0.80.0-edit-dock-compat.md)。
+> 版本摘要按版本倒序 → [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -122,15 +123,21 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 用法
 
-- **会话头部**的 `Message ops` 按钮 → 右侧 `OpsPanel` 抽屉（消息 / 回收站双 tab）；
-  旧 `OpsDialog` 仅 `window.__MOPS_LEGACY_DIALOG === true` 时回退
-- **助手消息** hover 行的 `Revert to here` / `Quote to composer`
-- **用户消息** hover 行的 `Revert to here` / `Fork from here`（同一动作行，见下）
-- **输入框上方的回撤贴条**：展开后可逐条 `Restore`（消息级恢复入口）
-- **侧栏会话行**的 `...` 菜单
+- **会话头部**的 `Message ops` 按钮 → 右侧 `OpsPanel` 抽屉（消息 / 回收站双 tab）
+- **用户消息** hover 行的动作行：回撤、编辑并重新发送（笔，独立编辑线，见下）
+- **输入框正上方的回撤贴条**：展开后可逐条 `Restore`（消息级恢复入口）；固定在所有 dock
+  最下方、紧贴输入卡上方
+- **待发送插话（pending steering）气泡**：运行中插话可一键撤回
+- **侧栏会话行**的 `...` 菜单：归档 / 删除会话
 
-面板流程：**选一条消息 → 回滚 / 仅删除 / 编辑并重发 / 分叉 → 破坏性操作二次确认**；
+面板流程：**选一条消息 → 回滚 / 仅删除 / 从此条分叉 → 破坏性操作二次确认**；
 整会话删除走面板底部按钮（输入会话标题确认）或「设置 → 会话管理」（批量/永久删除，勾选确认）。
+
+**编辑（笔）是独立线（0.80.0）**：就地编辑并「保存并发送」调用 `POST /api/message-ops/edit`
+写入独立编辑标记（`[消息编辑]`、`opsMarker:'message-ops/edit/v1'`），替换该条及其后可见消息，
+再经官方 `sessions.using(...).prompt(..., 'queue')` 发出改后文本。它不进回撤 dock、不计面板
+「已回滚」（被编辑替换的行显示「已编辑替换」）、不可被 `/restore` 恢复；旧版本写下的回撤标记
+仍按回撤处理、可正常恢复。原文仍保留在本地会话文件，但界面不提供恢复。
 
 ### 0.12.0 · 动作收敛到用户消息（opencode 对齐）
 
@@ -334,13 +341,14 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.79.1
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET  | `/api/message-ops/messages?sessionId=<id>&since=` | 消息级列表（磁盘真相 + 可见性标注 + running 状态）。顶层：`ok/session/running/runningSource/total/visibleCount/shadowedCount/markerCount/turnEndSeq/messages/derivedFrom/frames/logBytes`，以及 0.66.0 起的 `stage`（待提交动作摘要，`null` = 没有）、`stageSupported`（服务端能力标记：客户端据此决定走「先 stage 再提交」还是直接写）；`logBytes` 用于客户端按日志大小放大写超时；行：`seq/type/role/id/marker/snippet/fullText/range/sourceKind/replayed/replayedFrom/restoresSeq/time/turn/syntheticTurn/step/turnStartSeq/visible/shadowed`（marker 行另有 `restoreComplete/committed/superseded/pendingTurns`）。`&view=compact`（**大小写不敏感**）只回 `seq/role/snippet/time/visible/shadowed/turnStartSeq/id/marker/range/restoreComplete/committed/superseded/replayed/replayedFrom`。**增量协议**（`&since=<cursor>` 可省略，省略 = 全量）：`cursor` = 该次派生看到的**日志最大事件 seq**（含 `turn/*` 等非消息事件，**不是**「最后一条消息的 seq」）。带 `since` 时只回 `seq > since` 的行并回新 `cursor`；`full:true` 表示 `messages` 是**全量**（首次请求 / 回滚·恢复·宿主重写·compaction 等**非追加变更** / 无法验证游标时出现，客户端必须整表替换而不是追加）；`cursor:null` 表示本次派生不可增量续传（超大会话的只读尾窗），客户端必须丢弃旧游标。非法 `since`（非整数 / 负数 / 超出安全整数）→ `400 invalid since`；会话不存在 → `404` |
-| GET  | `/api/message-ops/search?sessionId=<id>&q=&role=&limit=` | 服务端检索（**超大会话**只在只读尾窗内检索，响应带 `partial/partialReason/partialWindowBytes/partialFromSeq`；窗口外的命中查不到，调用方必须据此判断「不是全库没有」）：匹配**消息行（含已回滚行，结果带 `shadowed:true`）**、marker 文案、`[tool] <name>` 摘要；**不含** tool/result 正文。`role` 限 `user/assistant/system/tool`；`limit` 默认 50、夹取 1–100；`total` 为过滤后命中总数，`truncated=true` 表示还有更多。返回 query 对齐片段（小写化改变长度的字符也保证片段含命中词），结果行带 `replayed/replayedFrom` |
+| GET  | `/api/message-ops/messages?sessionId=<id>&since=` | 消息级列表（磁盘真相 + 可见性标注 + running 状态）。顶层：`ok/session/running/runningSource/total/visibleCount/shadowedCount/editShadowedCount/markerCount/turnEndSeq/messages/derivedFrom/frames/logBytes`（`shadowedCount` 只计回撤/删除遮蔽，`editShadowedCount` 计被编辑替换的行），以及 0.66.0 起的 `stage`（待提交动作摘要，`null` = 没有）、`stageSupported`（服务端能力标记：客户端据此决定走「先 stage 再提交」还是直接写）；`logBytes` 用于客户端按日志大小放大写超时；行：`seq/type/role/id/marker/snippet/fullText/range/sourceKind/replayed/replayedFrom/restoresSeq/time/turn/syntheticTurn/step/turnStartSeq/visible/shadowed/editShadowed`（marker 行另有 `restoreComplete/committed/superseded/pendingTurns`；0.80.0 编辑标记行 `marker:false`、`editMarker:true`）。`&view=compact`（**大小写不敏感**）只回 `seq/role/snippet/time/visible/shadowed/editShadowed/turnStartSeq/id/marker/editMarker/range/restoreComplete/committed/superseded/replayed/replayedFrom`。**增量协议**（`&since=<cursor>` 可省略，省略 = 全量）：`cursor` = 该次派生看到的**日志最大事件 seq**（含 `turn/*` 等非消息事件，**不是**「最后一条消息的 seq」）。带 `since` 时只回 `seq > since` 的行并回新 `cursor`；`full:true` 表示 `messages` 是**全量**（首次请求 / 回滚·恢复·宿主重写·compaction 等**非追加变更** / 无法验证游标时出现，客户端必须整表替换而不是追加）；`cursor:null` 表示本次派生不可增量续传（超大会话的只读尾窗），客户端必须丢弃旧游标。非法 `since`（非整数 / 负数 / 超出安全整数）→ `400 invalid since`；会话不存在 → `404` |
+| GET  | `/api/message-ops/search?sessionId=<id>&q=&role=&limit=` | 服务端检索（**超大会话**只在只读尾窗内检索，响应带 `partial/partialReason/partialWindowBytes/partialFromSeq`；窗口外的命中查不到，调用方必须据此判断「不是全库没有」）：匹配**消息行（含已回滚行，结果带 `shadowed:true`）**、marker 文案、`[tool] <name>` 摘要；**不含** tool/result 正文。`role` 限 `user/assistant/system/tool`；`limit` 默认 50、夹取 1–100；`total` 为过滤后命中总数，`truncated=true` 表示还有更多。返回 query 对齐片段（小写化改变长度的字符也保证片段含命中词），结果行带 `replayed/replayedFrom`（0.80.0 起还带 `editMarker/editShadowed`） |
 | GET  | `/api/message-ops/text?sessionId=<id>&seq=` | 单条消息全文（引用/铅笔按需取）。`seq` 必须是安全整数且 ≥1（`0` 是日志头哨兵 → 404），返回 `{ok,seq,text}`。**超大会话**（磁盘路径 + 超过 `maxLogBytes`）：`seq` 落在只读尾窗内 → `200` 且带 `partial:true/partialFromSeq`（`text` 与全量读取逐字节一致）；窗口外/窗口内非消息行 → `413` 并写明窗口起点（不是 404 —— 别让调用方以为消息不存在） |
 | GET  | `/api/message-ops/session/trash` | 回收站列表（自动清理过期条目） |
 | POST | `/api/message-ops/revert`  | `{sessionId, seq}` 回滚到该条（含） |
+| POST | `/api/message-ops/edit`    | `{sessionId, seq}` 独立编辑：写入 `[消息编辑]` 编辑标记（`opsMarker:'message-ops/edit/v1'`）替换该条及其后可见消息；不进回退/恢复体系（`/restore` 对它 409），客户端随后用官方 prompt 发出改后文本 |
 | POST | `/api/message-ops/delete`  | `{sessionId, seq}` 仅遮蔽该条 |
-| POST | `/api/message-ops/restore` | `{sessionId, seq, upToSeq?}` 回滚恢复：`seq` 为某次 revert/delete **标记事件**的 seq（不是消息 seq）；`upToSeq` 指定只恢复到某一轮（贴条按轮恢复用它），省略=恢复该标记下所有待恢复轮 |
+| POST | `/api/message-ops/restore` | `{sessionId, seq, upToSeq?}` 回滚恢复：`seq` 为某次 revert/delete **标记事件**的 seq（不是消息 seq）；`upToSeq` 指定只恢复到某一轮（贴条按轮恢复用它），省略=恢复该标记下所有待恢复轮；编辑标记（`[消息编辑]`）不可恢复（409） |
 | POST | `/api/message-ops/stage` | `{sessionId, kind: revert\|delete\|restore, seq, upToSeq?}` 只写**待提交动作**元数据（`<DSH_HOME>/message-ops/stage/<id>.json`，不读日志、~1ms）；界面据此立即隐藏行。已有 stage 时覆盖 |
 | GET | `/api/message-ops/stage/state` | `?sessionId=` 只读：当前待提交动作摘要（`kind/seq/upToSeq/createdAt/commitAt/expiresAt`），无则 `stage:null` |
 | POST | `/api/message-ops/stage/commit` | `{sessionId}` 提交：真正写 marker/replay，返回与 `/revert`、`/delete`、`/restore` 同形（含 `shadowedSeqs`/`cursor`）；成功后清除 stage，失败保留以便重试（404 = 没有 stage） |
@@ -2331,6 +2339,33 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.0 变更摘要
+
+- **「笔」成为独立编辑线**：新增 `POST /api/message-ops/edit` 与独立编辑标记
+  （`[消息编辑]`、`data.opsMarker:'message-ops/edit/v1'`，仍是 `system/message + surfaceOp replace`）；
+  编辑不再调用 `/api/message-ops/revert`、不写回滚标记、不进出回撤 dock、不计入面板
+  「已回滚」（被编辑替换的行标「已编辑替换」）、不可被 `/restore` 恢复。客户端改为
+  `sendEditAndResend`：`/edit` → 官方 `prompt(...,'queue')`；文案去回撤化（「编辑并重新发送」/
+  「保存并发送」等），保留「不是删除、原文仍在本地会话文件、界面不提供恢复」的诚实告知。
+  旧版本写下的 `[消息回滚]` 标记保持回撤语义、可恢复。
+- **回撤贴条固定在输入卡正上方**：`conversation.input.dock` 注册 `order` 从 10 提到 100
+  （官方最大 20），永远是输入卡前最后一条 dock；`.mopsRd` 宽度改为官方 dock 公式
+  `calc(100% - 2*side-clearance - 4*dock-inset)` / `max-width: calc(card-max-width - 4*dock-inset)`
+  + `box-sizing:border-box`，不再超出输入卡左右（实测 1295 宽右栏开：输入卡 393px、
+  贴条 361px，与 Goal/Timeline 对齐）；采用官方卡片外观（`--dsw-specific-menu` +
+  `--dsw-elevation-panel` + 0.5px hairline），并中和紧邻 QueueDock 的负 margin 防止重叠。
+- **DSH 0.4.0-alpha.1 兼容**：`engines.dsh` 声明 `^0.3.0-alpha.1 || ^0.4.0-alpha.1` 并放宽
+  peers；修复 0.4 workspace v3 移除 `Workspace.path` 导致的 `workspaceRoots` 崩溃
+  （回退 `registry.environments.mainDirectory(defaultEnvironmentId)`）；删除死的
+  `dsh.client.inject`。0.3.0-rc.3 与 0.4.0-alpha.1 双版本隔离真机验证；真实宿主保持
+  0.3.0-rc.3。
+- **宿主契约测试基线修复**：`test/_host.js` 识别 `/opt/dsh-*` 与 `DSH_HOST`；
+  `foldSurface`/`Session` 改从 `dsh-session-store` 加载；宿主/契约测试恢复执行。
+- 测试：新增 `test/edit-independent-line.test.js`、`test/client-edit-independent-line.test.js`、
+  `test/client-dock-layout.test.js`、`test/workspace-roots-compat.test.js`、
+  `test/package-compat-range.test.js`、`test/host-gate-edit-marker.test.js`；全量
+  `npm test` 0 fail。
 
 ## 0.79.1 变更摘要
 

@@ -29,17 +29,14 @@ const { encodeSessionFile, readSessionFileAsync } = await import('../src/session
 const { restoreProgress, planRestore, restoreNoticeInfo, buildRestoreNoticeEvent } = await import('../src/ops-core.js')
 const { applyScriptLive, buildRestoreScript, materializeDisk } = await import('../src/ops-write.js')
 const { _internals } = await import('../src/index.js')
-const { findHost } = await import('./_host.js')
+const { findHost, loadHostModules } = await import('./_host.js')
 
 // ── 宿主校验器（缺失时相关断言 skip，与 dock-restore-audit / host-gate 同口径）──
 const HOST_INFO = findHost()
 const HOST_PRESENT = !!(HOST_INFO.root && fs.existsSync(`${HOST_INFO.root}/node_modules/@deepseek-ai/dsh-session/lib/index.js`))
 let validateHost = null
 if (HOST_PRESENT) {
-  const load = rel => import(`${HOST_INFO.root}/node_modules/@deepseek-ai/${rel}`)
-  const { sessionFormatCatalog } = await load('dsh-session-format-catalog/lib/index.js')
-  const { restoreReleasedV4Artifact, assertV4RowAdmission } = await load('dsh-session-format-v3-to-v4/lib/index.js')
-  const { KNOWN_SESSION_EVENT_TYPES, adoptSessionEvent } = await load('dsh-session/lib/index.js')
+  const { sessionFormatCatalog, restoreReleasedV4Artifact, assertV4RowAdmission, KNOWN_SESSION_EVENT_TYPES, adoptSessionEvent } = await loadHostModules(HOST_INFO.root)
   validateHost = header => events => {
     for (const row of events) assertV4RowAdmission(row, KNOWN_SESSION_EVENT_TYPES)
     const restore = sessionFormatCatalog.createRestore(header, { recovery: 'strict', validation: 'transformed' })

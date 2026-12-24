@@ -1,13 +1,13 @@
 /**
  * 0.55.1 · 就地编辑链路审计（真实执行，不是源码形状锁）。
  *
- * 审计对象：编辑器 → 回撤 → 官方 prompt 这条真实用户会踩的链路。每条用例都
+ * 审计对象：编辑器 → 独立编辑写入 → 官方 prompt 这条真实用户会踩的链路。每条用例都
  * 通过 `test/_dom.js` 的 DOM 桩 + `loadPlugin` 把 `src/client.js` 的**真组件**
- * 跑起来（`openInlineEdit` / `rehydrateInlineEdit` / `sendEditAndRevert`），
+ * 跑起来（`openInlineEdit` / `rehydrateInlineEdit` / `sendEditAndResend`），
  * 断言副作用集合（fetch / 草稿 / 通知 / 焦点），而不是 grep 源码。
  *
  * 覆盖：
- *   A 回撤 + 编辑的时序（409 / 断网 / 连点 / 回撤成功但发送被拒的半态）
+ *   A 编辑写入 + 发送的时序（409 / 断网 / 连点 / 编辑成功但发送被拒的半态）
  *   B 本地编辑态与宿主草稿（合并写入、旧格式兼容、取消不写、成功后清理）
  *   C IME / composition（中文候选词的 Enter 与 Esc 不得触发编辑动作）
  *   D 焦点管理（进入编辑 / Esc 归还 / 取消 / 提交成功回 composer / 不抢用户焦点）
@@ -124,28 +124,28 @@ function rememberLiveActions(h) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// A · 回撤 + 编辑的时序（半态 / 连点）
+// A · 编辑写入 + 发送的时序（半态 / 连点）
 // ═══════════════════════════════════════════════════════════════════════════
-test('A1 回撤 409（会话运行中）：编辑器与文本保留，零草稿、零发送、焦点不丢', async () => {
-  const h = createEditor({ sendResult: { ok: false, stage: 'revert', reason: 'session is running', status: 409 } })
+test('A1 编辑写入 409（会话运行中）：编辑器与文本保留，零草稿、零发送、焦点不丢', async () => {
+  const h = createEditor({ sendResult: { ok: false, stage: 'edit', reason: 'session is running', status: 409 } })
   try {
     const ta = h.ta()
     ta.value = '改后的文本'
     ta.dispatch('input')
     ta.dispatch('keydown', { key: 'Enter' })
     await tick()
-    assert.equal(h.calls.send.length, 1, '409 只尝试一次回撤')
+    assert.equal(h.calls.send.length, 1, '409 只尝试一次编辑写入')
     const payload = h.calls.send[0]
     assert.equal(payload.sessionId, '95fa', 'HTTP 用裸 uuid')
     assert.equal(payload.rawSessionId, 'session-95fa', '宿主发送面用 session- 前缀')
     assert.equal(payload.seq, 12)
     assert.equal(payload.text, '改后的文本')
-    assert.equal(payload.reverted, false, '首次提交必须先回撤')
+    assert.equal(payload.applied, false, '首次提交必须先写编辑 marker')
     assert.ok(h.wrap(), '409 后编辑器必须还在（否则用户没法改/重试）')
     assert.equal(h.ta().value, '改后的文本', '文本不得丢失')
     assert.equal(h.status().hidden, false, '必须显示失败原因')
     assert.match(h.status().textContent, /session is running/, '服务端原因必须原样带出')
-    assert.deepEqual(h.calls.stash, [], '回撤失败不得写宿主草稿（会留下「已回滚」的假象）')
+    assert.deepEqual(h.calls.stash, [], '编辑写入失败不得写宿主草稿（会留下「已编辑」的假象）')
     assert.deepEqual(h.calls.notify, [], '失败贴输入框，不另弹 toast')
     assert.equal(h.g.document.activeElement, h.ta(), '焦点仍在编辑框（键盘用户不丢位置）')
     assert.equal(h.g.localStorage.getItem(DRAFT_KEY + h.rawSid), null, '零草稿写入')
@@ -154,13 +154,13 @@ test('A1 回撤 409（会话运行中）：编辑器与文本保留，零草稿�
   }
 })
 
-test('A2 回撤断网（fetch 拒绝）：sendEditAndRevert 返回 stage=revert 且零副作用', async () => {
+test('A2 编辑写入断网（fetch 拒绝）：sendEditAndResend 返回 stage=edit 且零副作用', async () => {
   const dom = installDom()
   const timers = quarantineTimers()
   try {
     const { __test } = loadPlugin(dom.g, src)
     const calls = []
-    const out = await __test.sendEditAndRevert({
+    const out = await __test.sendEditAndResend({
       sessionId: 'uuid',
       rawSessionId: 'session-uuid',
       seq: 12,
@@ -178,7 +178,7 @@ test('A2 回撤断网（fetch 拒绝）：sendEditAndRevert 返回 stage=revert 
       },
     })
     assert.equal(out.ok, false)
-    assert.equal(out.stage, 'revert')
+    assert.equal(out.stage, 'edit')
     assert.match(String(out.reason), /Failed to fetch/)
     assert.deepEqual(calls, [], '断网时不得标遮蔽 / 广播 / 重建视图 / 写草稿 / 发送')
     assert.equal(dom.g.localStorage.getItem(DRAFT_KEY + 'session-uuid'), null)
@@ -188,7 +188,7 @@ test('A2 回撤断网（fetch 拒绝）：sendEditAndRevert 返回 stage=revert 
   }
 })
 
-test('A3 连点/连按：保存中用 Enter + 点击再提交都只发一次回撤', async () => {
+test('A3 连点/连按：保存中用 Enter + 点击再提交都只发一次编辑写入', async () => {
   const h = createEditor({ deferredSend: true })
   try {
     const ta = h.ta()
@@ -209,7 +209,7 @@ test('A3 连点/连按：保存中用 Enter + 点击再提交都只发一次回�
   }
 })
 
-test('A4 回撤成功但发送被拒：文本恰好放回该会话草稿一次，编辑器关闭并 warn', async () => {
+test('A4 编辑已生效但发送被拒：文本恰好放回该会话草稿一次，编辑器关闭并 warn', async () => {
   const h = createEditor({ sendResult: { ok: false, stage: 'send', reason: 'session-busy' } })
   try {
     const ta = h.ta()
@@ -220,15 +220,16 @@ test('A4 回撤成功但发送被拒：文本恰好放回该会话草稿一次�
     assert.equal(h.wrap(), null, '回撤已生效，编辑器所在行会被重建 → 关闭')
     assert.equal(h.calls.notify.length, 1)
     assert.equal(h.calls.notify[0][1], 'warn')
-    assert.match(h.calls.notify[0][0], either('回撤已生效', 'revert went through'))
+    assert.match(h.calls.notify[0][0], either('编辑已生效', 'The edit was applied'))
+    assert.doesNotMatch(h.calls.notify[0][0], /回撤|回滚|撤销|revert/i)
     assert.match(h.calls.notify[0][0], /session-busy/)
   } finally {
     h.dispose()
   }
 })
 
-test('A5 回撤步超时：AbortError 走本地化超时文案，不把英文原文摊给用户', async () => {
-  const h = createEditor({ sendResult: { ok: false, stage: 'revert', reason: 'The operation was aborted.' } })
+test('A5 编辑写入步超时：AbortError 走本地化超时文案，不把英文原文摊给用户', async () => {
+  const h = createEditor({ sendResult: { ok: false, stage: 'edit', reason: 'The operation was aborted.' } })
   try {
     const ta = h.ta()
     ta.value = '改后的文本'
@@ -242,7 +243,7 @@ test('A5 回撤步超时：AbortError 走本地化超时文案，不把英文原
   }
 })
 
-test('A6 草稿写不进去时不假装成功：编辑器保留、错误文案、重试只重发不再回撤', async () => {
+test('A6 草稿写不进去时不假装成功：编辑器保留、错误文案、重试只重发不再写编辑', async () => {
   const h = createEditor({ sendResult: { ok: false, stage: 'send', reason: 'session-busy' }, stashResult: false })
   try {
     const ta = h.ta()
@@ -252,23 +253,23 @@ test('A6 草稿写不进去时不假装成功：编辑器保留、错误文案�
     assert.ok(h.wrap(), '草稿是文本的最后一个副本时不得关掉编辑器')
     assert.match(h.status().textContent, either('没能放进输入框', 'could not be put in the composer'))
     assert.equal(h.status().hidden, false)
-    // 重试：回撤已成功，只能重发（同 seq 再回撤必然 409）
+    // 重试：编辑已生效，只能重发（同 seq 再编辑必然 409）
     ta.dispatch('keydown', { key: 'Enter' })
     await tick()
     assert.equal(h.calls.send.length, 2)
-    assert.equal(h.calls.send[1].reverted, true, '重试必须跳过回撤（reverted=true）')
+    assert.equal(h.calls.send[1].applied, true, '重试必须跳过编辑写入（applied=true）')
   } finally {
     h.dispose()
   }
 })
 
-test('A7 编排层：409 返回 stage=revert 且绝不调用 prompt / 视图重建', async () => {
+test('A7 编排层：409 返回 stage=edit 且绝不调用 prompt / 视图重建', async () => {
   const dom = installDom()
   const timers = quarantineTimers()
   try {
     const { __test } = loadPlugin(dom.g, src)
     const calls = []
-    const out = await __test.sendEditAndRevert({
+    const out = await __test.sendEditAndResend({
       sessionId: 'uuid',
       rawSessionId: 'session-uuid',
       seq: 12,
@@ -284,7 +285,7 @@ test('A7 编排层：409 返回 stage=revert 且绝不调用 prompt / 视图重�
       },
     })
     assert.equal(out.ok, false)
-    assert.equal(out.stage, 'revert')
+    assert.equal(out.stage, 'edit')
     assert.equal(out.status, 409)
     assert.equal(out.reason, 'session is running', '服务端原因保留（不是笼统 HTTP 409）')
     assert.deepEqual(calls, [])
@@ -324,7 +325,7 @@ test('B2 旧格式草稿（纯字符串）与宿主当前快照（{text,referenc
     const { __test } = loadPlugin(dom.g, src)
     const key = DRAFT_KEY + 'session-uuid'
     const run = async () => {
-      const out = await __test.sendEditAndRevert({
+      const out = await __test.sendEditAndResend({
         sessionId: 'uuid',
         rawSessionId: 'session-uuid',
         seq: 12,
@@ -357,7 +358,7 @@ test('B2 旧格式草稿（纯字符串）与宿主当前快照（{text,referenc
 
     // ③ 真实写入路径：落成 {draft:<string>} 且不破坏视图偏好
     dom.g.localStorage.setItem(key, JSON.stringify({ draft: '', view: 'diff' }))
-    out = await __test.sendEditAndRevert({
+    out = await __test.sendEditAndResend({
       sessionId: 'uuid',
       rawSessionId: 'session-uuid',
       seq: 12,
@@ -412,14 +413,15 @@ test('B4 发送成功：官方 prompt 路径零草稿写入、零 setDraft', asy
     assert.deepEqual(h.calls.stash, [], '成功路径不得写草稿（会让文本残留 composer 重复发送）')
     assert.deepEqual(h.calls.live, [])
     assert.equal(h.g.localStorage.getItem(DRAFT_KEY + h.rawSid), null)
-    assert.match(h.calls.notify[0][0], either('已提交', 'has been submitted'))
+    assert.match(h.calls.notify[0][0], either('已编辑，改后的消息已发送', 'Edited; the edited message has been sent'))
+    assert.doesNotMatch(h.calls.notify[0][0], /回撤|回滚|撤销|revert/i)
   } finally {
     h.dispose()
   }
 })
 
 test('B5 发送成功清理「我们自己放进 composer 的等值草稿」；用户改过的不动', async () => {
-  // ① 先制造一次「回撤成功但发送被拒」→ 真实 stageDraft 把文本写进宿主草稿键
+  // ① 先制造一次「编辑已生效但发送被拒」→ 真实 stageDraft 把文本写进宿主草稿键
   const first = createEditor({ sendResult: { ok: false, stage: 'send', reason: 'busy' }, useRealStash: true })
   try {
     first.ta().value = '改后的文本'
@@ -466,7 +468,7 @@ test('B5 发送成功清理「我们自己放进 composer 的等值草稿」；�
   }
 })
 
-test('B6 回撤成功但发送被拒：真实 stageDraft 同时落盘 + 更新活着的 composer', async () => {
+test('B6 编辑已生效但发送被拒：真实 stageDraft 同时落盘 + 更新活着的 composer', async () => {
   const h = createEditor({ sendResult: { ok: false, stage: 'send', reason: 'busy' }, useRealStash: true })
   try {
     rememberLiveActions(h)

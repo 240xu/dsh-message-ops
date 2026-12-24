@@ -24,7 +24,7 @@ const { encodeSessionFile, readSessionFile, computeShadowed } = await import('..
 const { apply, _internals } = await import('../src/index.js')
 const { restoreProgress, pendingRestoreTurns, supersededMarkers } = await import('../src/ops-core.js')
 const { deleteSessionToTrash, restoreTrash, purgeTrash, listTrash } = await import('../src/session-trash.js')
-const { findHost } = await import('./_host.js')
+const { findHost, loadHostModules } = await import('./_host.js')
 const { readSource, blockAt } = await import('./_source.js')
 const { mountClient } = await import('./_render.js')
 const { quarantineTimers } = await import('./_timers.js')
@@ -35,10 +35,7 @@ const HOST_PRESENT = !!(HOST_INFO.root && fs.existsSync(`${HOST_INFO.root}/node_
 const hostSkip = HOST_PRESENT ? false : `host checkout not found: ${HOST_INFO.root}`
 let validateHost = null
 if (HOST_PRESENT) {
-  const load = rel => import(`${HOST_INFO.root}/node_modules/@deepseek-ai/${rel}`)
-  const { sessionFormatCatalog } = await load('dsh-session-format-catalog/lib/index.js')
-  const { restoreReleasedV4Artifact, assertV4RowAdmission } = await load('dsh-session-format-v3-to-v4/lib/index.js')
-  const { KNOWN_SESSION_EVENT_TYPES, adoptSessionEvent } = await load('dsh-session/lib/index.js')
+  const { sessionFormatCatalog, restoreReleasedV4Artifact, assertV4RowAdmission, KNOWN_SESSION_EVENT_TYPES, adoptSessionEvent } = await loadHostModules(HOST_INFO.root)
   validateHost = header => events => {
     for (const row of events) assertV4RowAdmission(row, KNOWN_SESSION_EVENT_TYPES)
     const restore = sessionFormatCatalog.createRestore(header, { recovery: 'strict', validation: 'transformed' })
