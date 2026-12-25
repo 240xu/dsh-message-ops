@@ -8,12 +8,16 @@
 
 | 项 | 值 |
 | --- | --- |
-| 宿主 | `/opt/dsh-0233`（DSH **0.2.3-alpha.3**，web profile） |
+| 宿主 | `/opt/dsh-0300rc`（DSH **0.3.0-rc.3**）与 `/tmp/dsh-0400a1`（DSH **0.4.0-alpha.1**，只读安装） |
 | 安装 | `DSH_HOME=<隔离 home> dsh plugin --profile web add /home/dsh/src/dsh-message-ops` |
 | 服务 | `DSH_HOME=<home> nohup dsh --profile web --no-open --port <309x> > server.log 2>&1 &` |
 | 鉴权 | 启动日志里的 `http://127.0.0.1:<port>/?token=…` → `curl -c jar.txt` 换 cookie |
 | 浏览器 | headless Chrome CDP **9346**（仅 UI/console 项需要） |
 | 隔离 | 每次验证独立 `DSH_HOME` + 独立端口；结束按 pid 精确 kill 并确认端口释放 |
+
+> 注：GitHub Actions CI 不安装 DSH 宿主（`ci.yml` 只跑 Node 语法/构建同步/测试/闸/perf）；
+> 依赖安装版宿主校验器的契约测试在 CI 上按设计 skip，报告中的「宿主契约测试 67/67」为
+> 本地存在 `/opt/dsh-0300rc`、`/tmp/dsh-0400a1` 时的结果。
 
 约定：报告只写**可复核**的结论与数字；判定用 PASS/FAIL；证据文件放在报告里的路径下
 （`/tmp` 会被外部清理，因此结论与关键数字必须落到本目录）。
@@ -22,11 +26,12 @@
 
 | 日期 | 版本 | 主题 | 报告 |
 | --- | --- | --- | --- |
+| 2026-12-25 | 0.80.2 | 工作组缺陷挖掘修复：编辑失败独立重试、面板/缓存/并发竞态、服务端 P0/P1、0.4 生命周期与工作区兼容、GitHub CI 修复 | [2026-12-25-0.80.2-bugfix-round.md](2026-12-25-0.80.2-bugfix-round.md) |
 | 2026-12-24 | 0.80.1 | 遮蔽归属三分（回滚/编辑/宿主压缩）修复面板「已回滚」计数；文案与工具死分支清理 | [2026-12-24-0.80.1-shadow-attribution.md](2026-12-24-0.80.1-shadow-attribution.md) |
 | 2026-12-24 | 0.80.0 | 独立编辑线（`/edit` + `[消息编辑]` 标记）+ 回撤贴条固定输入卡上方/官方宽度 + DSH 0.4.0-alpha.1 兼容 + 宿主契约测试基线 | [2026-12-24-0.80.0-edit-dock-compat.md](2026-12-24-0.80.0-edit-dock-compat.md) |
 | 2026-12-22 | 0.79.1 | 视觉审计（焦点环/回显/对比度）+ Node.js 性能审计（bench 闸/启动/API/CPU profile） | [2026-12-22-0.79.1-visual-perf-audit.md](2026-12-22-0.79.1-visual-perf-audit.md) |
-| 2026-12-19 | 0.79.0 | 待发送插话（pending steering）撤回入口；不改官方插件 | [2026-12-12-0.2.2-rc.5-compat.md](2026-12-12-0.2.2-rc.5-compat.md) |
-| 2026-12-18 | 0.78.0 | 删除级联子代理 + 回收站成组恢复 + purge 标题校验修复 | [2026-12-12-0.2.2-rc.5-compat.md](2026-12-12-0.2.2-rc.5-compat.md) |
+| 2026-12-19 | 0.79.0 | 待发送插话（pending steering）撤回入口；不改官方插件 | —（未单独归档） |
+| 2026-12-18 | 0.78.0 | 删除级联子代理 + 回收站成组恢复 + purge 标题校验修复 | —（未单独归档） |
 | 2026-12-10 | 0.75.3 | 回撤后失败回合/注入上下文残留 | [2026-12-10-0.75.3-revert-turn-chrome.md](2026-12-10-0.75.3-revert-turn-chrome.md) |
 | 2026-11-27 | 0.39.7 | 回撤/恢复/丢弃全流程 11 项 + 面板计数 | [2026-11-27-0.39.7-revert-restore.md](2026-11-27-0.39.7-revert-restore.md) |
 | 2026-11-29 | 0.40.4 | 并发写锁、部分失败可重试、回收站、frames/partial、console 0 | [2026-11-29-0.40.4-concurrency-trash.md](2026-11-29-0.40.4-concurrency-trash.md) |

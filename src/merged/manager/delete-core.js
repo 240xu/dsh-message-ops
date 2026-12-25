@@ -29,6 +29,8 @@ import {
   workspaceRoots,
 } from './session-data.js'
 import { cascadeDescendantsOf } from '../../session-cascade.js'
+import { workspaceAccounts, workspaceEntitiesFor } from '../../host-meta.js'
+import { withSessionLock } from '../../write-lock.js'
 
 /** How long one running agent gets to settle after `cancel`. */
 const STOP_TIMEOUT_MS = 15_000
@@ -108,25 +110,33 @@ async function flushLive(ctx, id) {
  * pair; 0.2.3 publishes no other removal API, so both are feature-detected.
  * @param ctx - plugin context.
  * @param id - session id.
- * @returns `true` when a live entry was detached.
+ * @returns `{live, detached}`: whether a live entry exists and whether it was detached.
  */
 function detachLive(ctx, id) {
   const sessions = serviceOf(ctx, 'sessions')
-  if (sessions === undefined || typeof sessions.get !== 'function') return false
-  if (typeof sessions.liveEntryFor !== 'function' || typeof sessions.detachEntered !== 'function') return false
+  if (sessions === undefined || typeof sessions.get !== 'function') return { live: false, detached: false }
+  let live = false
   for (const variant of variantsOf(id)) {
-    const session = sessions.get(variant)
-    if (session === undefined) continue
+    let session
+    try {
+      session = sessions.get(variant)
+    } catch {
+      // Isolated namespace without that entry: keep trying the other spelling.
+      continue
+    }
+    if (session === undefined || session === null) continue
+    live = true
+    if (typeof sessions.liveEntryFor !== 'function' || typeof sessions.detachEntered !== 'function') continue
     try {
       const entry = sessions.liveEntryFor(session)
+      if (entry === undefined || entry === null) continue
       sessions.detachEntered(entry)
-      return true
+      return { live: true, detached: true }
     } catch {
-      // The next variant may still own the entry; a failed detach falls through
-      // to the directory sweep and is reported as `detached:false`.
+      // The next variant may still own the entry; keep trying before degrading.
     }
   }
-  return false
+  return { live, detached: false }
 }
 
 /**
@@ -152,6 +162,69 @@ async function removeDirs(id) {
   return { removed, dirs }
 }
 
+function errorText(error) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Delete stored history through 0.4's `sessionPersistence.reserveDeletion`
+ * when the service exposes it. Returns the reserved id, or `null` on a 0.3
+ * host without the primitive. Conflicts and unsupported backends map to
+ * explicit errors instead of silently falling back to a raw directory sweep.
+ * @param ctx - plugin context.
+ * @param id - session id.
+ * @param signal - optional cancellation for the reservation.
+ * @returns the reserved id, or `null` when the host has no `reserveDeletion`.
+ */
+async function deleteStoredViaReservation(ctx, id, signal) {
+  const persistence = serviceOf(ctx, 'sessionPersistence')
+  if (persistence === undefined || typeof persistence.reserveDeletion !== 'function') return null
+  let target = id
+  if (typeof persistence.stat === 'function') {
+    for (const variant of variantsOf(id)) {
+      try {
+        if ((await persistence.stat(variant)) !== undefined) {
+          target = variant
+          break
+        }
+      } catch {
+        // Keep probing the other spelling; the reservation itself decides the final spelling.
+      }
+    }
+  }
+  let reservation
+  try {
+    reservation = await persistence.reserveDeletion(target, signal !== undefined ? { signal } : undefined)
+  } catch (error) {
+    if (error && (error.code === 'SESSION_DELETE_UNSUPPORTED' || /SESSION_DELETE_UNSUPPORTED/.test(errorText(error)))) {
+      throw new OpsError('this session store does not support deletion', 501, 'delete-unsupported')
+    }
+    if (error && (error.name === 'SessionAlreadyOwnedError' || error.code === 'SESSION_ALREADY_OWNED')) {
+      throw new OpsError('session is held by an active writer; stop it and retry', 409, 'session-writer-held')
+    }
+    throw new OpsError(`session deletion could not be reserved: ${errorText(error)}`, 500, 'delete-reserve-failed')
+  }
+  let deleted = false
+  try {
+    await reservation.delete()
+    deleted = true
+  } catch (error) {
+    if (error && (error.name === 'SessionAlreadyOwnedError' || error.code === 'SESSION_ALREADY_OWNED')) {
+      throw new OpsError('session is held by an active writer; stop it and retry', 409, 'session-writer-held')
+    }
+    throw new OpsError(`session deletion failed: ${errorText(error)}`, 500, 'delete-failed')
+  } finally {
+    if (!deleted && reservation && typeof reservation.release === 'function') {
+      try {
+        await reservation.release()
+      } catch {
+        // Releasing a failed reservation is best-effort; the original failure wins.
+      }
+    }
+  }
+  return target
+}
+
 /**
  * Drop the projection-cache rows for both id spellings.
  * @param ctx - plugin context.
@@ -175,8 +248,9 @@ async function stripProjection(ctx, id) {
 }
 
 /**
- * Detach the session from workspace accounting and the registry-global archive
- * set. Runs only after the log is confirmed gone.
+ * Detach the session from workspace accounting (durable `accounts()` when
+ * available, else the `sessionIds` projection) and from the registry-global
+ * archive/pin sets. Runs only after the log is confirmed gone.
  * @param ctx - plugin context.
  * @param id - session id.
  * @returns `true` when accounting referenced the session.
@@ -184,33 +258,84 @@ async function stripProjection(ctx, id) {
 async function stripWorkspaceAccounting(ctx, id) {
   const registry = serviceOf(ctx, 'workspaceRegistry')
   if (registry === undefined) return false
+  const variants = variantsOf(id)
   let removed = false
-  if (typeof registry.list === 'function') {
-    for (const workspace of registry.list()) {
-      if (!Array.isArray(workspace.sessionIds)) continue
-      for (const variant of variantsOf(id)) {
-        if (!workspace.sessionIds.includes(variant)) continue
-        if (typeof workspace.detachSession !== 'function') continue
+  for (const workspace of workspaceEntitiesFor(registry, variants)) {
+    if (!workspaceAccounts(workspace, variants)) continue
+    if (typeof workspace.detachSession !== 'function') continue
+    for (const variant of variants) {
+      let member = false
+      if (typeof workspace.accounts === 'function') {
         try {
-          await workspace.detachSession(variant)
-          removed = true
+          member = workspace.accounts(variant) === true
         } catch {
-          // A single workspace's detach failure must not block the deletion.
+          // Fall through to the sessionIds projection.
         }
+      }
+      if (!member) {
+        const ids = Array.isArray(workspace.sessionIds) ? workspace.sessionIds : []
+        member = ids.includes(variant)
+      }
+      if (!member) continue
+      try {
+        await workspace.detachSession(variant)
+        removed = true
+      } catch {
+        // A single workspace's detach failure must not block the deletion.
       }
     }
   }
   if (typeof registry.requireState === 'function' && typeof registry.unarchiveSession === 'function') {
     try {
       const archived = registry.requireState().archivedSessionIds
-      for (const variant of variantsOf(id)) {
-        if (!archived.includes(variant)) continue
-        await registry.unarchiveSession(variant)
-        removed = true
+      if (Array.isArray(archived)) {
+        for (const variant of variants) {
+          if (!archived.includes(variant)) continue
+          await registry.unarchiveSession(variant)
+          removed = true
+        }
       }
     } catch {
       // Archive-set cleanup is best-effort; the orphaning sweep on next delete
       // removes stale ids.
+    }
+  }
+  let pinnedBefore = false
+  try {
+    const direct = registry.pinnedSessionIds
+    if (Array.isArray(direct) && direct.some(x => variants.includes(x))) pinnedBefore = true
+  } catch {
+    // Registry does not expose the set as a property; check requireState below.
+  }
+  if (!pinnedBefore && typeof registry.requireState === 'function') {
+    try {
+      const pinned = registry.requireState().pinnedSessionIds
+      if (Array.isArray(pinned) && pinned.some(x => variants.includes(x))) pinnedBefore = true
+    } catch {
+      // Leave pinnedBefore false; unpinSession is still attempted below.
+    }
+  }
+  if (typeof registry.unpinSession === 'function') {
+    for (const variant of variants) {
+      try {
+        await registry.unpinSession(variant)
+        if (pinnedBefore) removed = true
+      } catch {
+        // Pinned marker cleanup is best-effort.
+      }
+    }
+  } else if (typeof registry.setState === 'function' && pinnedBefore) {
+    try {
+      const state = typeof registry.requireState === 'function' ? registry.requireState() : null
+      if (state && Array.isArray(state.pinnedSessionIds)) {
+        const next = state.pinnedSessionIds.filter(x => !variants.includes(x))
+        if (next.length !== state.pinnedSessionIds.length) {
+          await registry.setState({ ...state, pinnedSessionIds: next })
+          removed = true
+        }
+      }
+    } catch {
+      // Pinned marker cleanup is best-effort.
     }
   }
   return removed
@@ -226,6 +351,25 @@ async function stripWorkspaceAccounting(ctx, id) {
  */
 export async function deleteSession(ctx, rawId, opts) {
   const id = assertSessionId(rawId)
+  const lockOptions = opts && (opts.signal !== undefined || opts.timeoutMs !== undefined)
+    ? { signal: opts.signal, timeoutMs: opts.timeoutMs }
+    : undefined
+  return withSessionLock(id, () => deleteSessionUnderLock(ctx, id, opts), lockOptions)
+}
+
+/**
+ * Permanently delete one session while the caller already holds its session lock.
+ * @param ctx - plugin context.
+ * @param rawId - requested session id in either spelling.
+ * @param opts - `{cascade?: boolean, signal?: AbortSignal}`.
+ * @returns what each stage removed, for the client's reload decision.
+ * @throws {OpsError} 400 on an invalid id, 404 when nothing knows the id, 409 on
+ *   a 0.4 writer conflict or an undetachable cascaded subagent, 500 when a
+ *   directory survives the sweep or 0.4 deletion fails, 501 when the session
+ *   store cannot delete.
+ */
+export async function deleteSessionUnderLock(ctx, rawId, opts) {
+  const id = assertSessionId(rawId)
   if (!(await sessionExists(ctx, id))) throw new OpsError('session not found', 404, 'session-not-found')
   // 0.78.0: subagent descendants are part of the session tree. Deleting a parent
   // must not leave hidden subagent sessions orphaned on disk. Descendants go
@@ -235,10 +379,21 @@ export async function deleteSession(ctx, rawId, opts) {
   const cascaded = []
   for (const childId of descendants) {
     try {
-      const child = await deleteSession(ctx, childId, { cascade: false })
+      const child = await deleteSession(ctx, childId, {
+        cascade: false,
+        ...(opts && opts.signal !== undefined ? { signal: opts.signal } : {}),
+      })
+      if (child && child.degraded) {
+        throw new OpsError(
+          `subagent session ${childId} is still loaded by the host and could not be detached; the parent session was left in place`,
+          409,
+          'delete-cascade-degraded',
+        )
+      }
       cascaded.push(child.sessionId || childId)
     } catch (error) {
       if (error && error.status === 404) continue
+      if (error instanceof OpsError && error.code === 'delete-cascade-degraded') throw error
       const status = error && Number.isSafeInteger(error.status) ? error.status : 500
       const message = error && error.message ? error.message : String(error)
       throw new OpsError(`failed to delete subagent session ${childId}: ${message}`, status, 'delete-cascade-failed')
@@ -246,7 +401,25 @@ export async function deleteSession(ctx, rawId, opts) {
   }
   const stopped = await stopAgent(ctx, id)
   const flushed = await flushLive(ctx, id)
-  const detached = detachLive(ctx, id)
+  const { live, detached } = detachLive(ctx, id)
+  if (live && !detached) {
+    return {
+      sessionId: id,
+      stopped,
+      flushed,
+      detached: false,
+      dirRemoved: false,
+      projRemoved: false,
+      workspaceRemoved: false,
+      dirs: [],
+      degraded: 'detach-unavailable',
+      warnings: [
+        'this host keeps the session loaded in memory and exposes no working detach primitive; its files were left in place',
+      ],
+      ...(cascaded.length > 0 ? { cascaded } : {}),
+    }
+  }
+  const reservedId = await deleteStoredViaReservation(ctx, id, opts && opts.signal)
   const firstPass = await removeDirs(id)
   const projRemoved = await stripProjection(ctx, id)
   // The store's dispose path can materialize the log again after the first
@@ -259,7 +432,7 @@ export async function deleteSession(ctx, rawId, opts) {
     throw new OpsError(`session files could not be fully removed: ${remaining.join(', ')}`, 500, 'remove-failed')
   }
   const workspaceRemoved = await stripWorkspaceAccounting(ctx, id)
-  const dirRemoved = firstPass.removed || secondPass.removed || thirdPass.removed
+  const dirRemoved = firstPass.removed || secondPass.removed || thirdPass.removed || reservedId !== null
   if (!dirRemoved && !projRemoved && !detached && !workspaceRemoved) {
     throw new OpsError('session not found', 404, 'session-not-found')
   }
@@ -275,7 +448,6 @@ export async function deleteSession(ctx, rawId, opts) {
     ...(cascaded.length > 0 ? { cascaded } : {}),
   }
 }
-
 /**
  * Delete one produced file. The target must be a plain file listed in that
  * session's detail snapshot and must resolve strictly inside a registered

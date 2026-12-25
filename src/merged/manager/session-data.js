@@ -13,7 +13,7 @@
  */
 import { readdir, stat, realpath, rm, rmdir } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
-import { homedir } from 'node:os'
+import { resolveDshHome } from '../../dsh-home.js'
 
 /** Upper bound for the detail snapshot's file and fetch lists. */
 export const MAX_DETAIL_FILES = 200
@@ -78,13 +78,7 @@ export function normId(id) {
  * @returns the absolute path.
  */
 export function dshHome() {
-  const raw = process.env.DSH_HOME
-  const configured = typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined
-  let base = configured ?? join(homedir(), '.dsh')
-  if (base === '~') base = homedir()
-  else if (base.startsWith('~/') || base.startsWith('~\\')) base = join(homedir(), base.slice(2))
-  else if (base.startsWith('~')) base = join(homedir(), base.slice(1))
-  return resolve(base)
+  return resolveDshHome()
 }
 
 /**

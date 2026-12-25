@@ -11,10 +11,10 @@
  * can be tested with a temporary DSH_HOME and an in-memory storageDomain.
  */
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { serviceOf } from './host-services.js'
+import { resolveDshHome } from './dsh-home.js'
 // 0.57.0（error-surface）：存储/歧义类错误与文案单点在 errors.js —— 回收站与消息级
 // 写路径必须是同一套 507/403 文案（此前各写一套：同一 ENOSPC 在回收站是 507，
 // 在消息级 /delete 是 500「internal error」）。
@@ -52,12 +52,8 @@ const AUTO_PURGE_STATES = new Set(['trashed', 'pending-move'])
  */
 const TRASH_ID_TIMESTAMP_FLOOR = 1e12
 
-function dshHome() {
-  return process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
-}
-
 export function trashRoot() {
-  return path.join(dshHome(), 'trash', 'session-ops')
+  return path.join(resolveDshHome(), 'trash', 'session-ops')
 }
 
 function cloneJson(value) {

@@ -12,21 +12,17 @@
  * @module prefs
  */
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
+import { resolveDshHome } from './dsh-home.js'
 
 /** 回收站入口的三个显示位置。`settings` 是设置页分区本身，另外两个是快捷入口。 */
 export const TRASH_LOCATIONS = Object.freeze(['settings', 'sidebar', 'floating'])
 /** 默认值：入口就在设置页里（默认不再显示右下角浮层胶囊）。 */
 export const DEFAULT_PREFS = Object.freeze({ v: 1, trashLocation: 'settings' })
 
-function dshHome() {
-  return process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
-}
-
 /** 偏好文件路径（测试通过 DSH_HOME 隔离）。 */
 export function prefsPath() {
-  return path.join(dshHome(), 'message-ops', 'prefs.json')
+  return path.join(resolveDshHome(), 'message-ops', 'prefs.json')
 }
 
 /**

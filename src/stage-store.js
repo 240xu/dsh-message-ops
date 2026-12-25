@@ -26,8 +26,8 @@
  * @module stage-store
  */
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
+import { resolveDshHome } from './dsh-home.js'
 
 /** 允许的动作类型：revert（回撤到某条）/ delete（遮蔽单条）/ restore（重放恢复）。 */
 export const STAGE_KINDS = Object.freeze(['revert', 'delete', 'restore'])
@@ -38,13 +38,9 @@ export const DEFAULT_STAGE_COMMIT_DELAY_MS = 10_000
 /** 目录与文件名里只允许这些字符（会话 id 是未校验的 branded string，落路径前必须收敛）。 */
 const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,200}$/
 
-function dshHome() {
-  return process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
-}
-
 /** stage 目录（测试通过 DSH_HOME 隔离）。 */
 export function stageDir() {
-  return path.join(dshHome(), 'message-ops', 'stage')
+  return path.join(resolveDshHome(), 'message-ops', 'stage')
 }
 
 /** 会话 id 归一化成文件名用的裸 id（接受 `session-<uuid>` 与裸 uuid 两种拼写）。 */

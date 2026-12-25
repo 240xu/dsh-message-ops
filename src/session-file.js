@@ -13,7 +13,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import os from 'node:os'
+import { resolveDshHome } from './dsh-home.js'
 import { constants, zstdCompressSync, zstdDecompressSync } from 'node:zlib'
 
 const ZSTD_MAGIC = 0xfd2fb528
@@ -327,8 +327,7 @@ export function encodeSessionFile(header, events) {
 
 /** 会话根目录（尊重 DSH_HOME；Windows/Termux 通吃）。 */
 export function sessionsRoot() {
-  const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
-  return path.join(home, 'sessions')
+  return path.join(resolveDshHome(), 'sessions')
 }
 
 const SESSION_ID_RE = /^(session-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

@@ -52,6 +52,15 @@ function apply(ctx, config) {
             const sessionId = String(args.sessionId ?? '').trim()
             try {
               const result = await deleteSession(ctx, sessionId)
+              if (result.degraded) {
+                return [
+                  `delete degraded: ${result.sessionId}`,
+                  `reason: ${result.degraded}`,
+                  `live session detached: ${result.detached}`,
+                  `log directory removed: ${result.dirRemoved}`,
+                  ...(Array.isArray(result.warnings) ? result.warnings.map(warning => `warning: ${warning}`) : []),
+                ].join('\n')
+              }
               return [
                 `deleted: ${result.sessionId}`,
                 `agent stopped: ${result.stopped}`,

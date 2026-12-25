@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.1
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.2
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,13 +50,15 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.1**：遮蔽归属三分修正面板「已回滚」计数（真实会话 285 → 8，宿主压缩/系统
-> 重写不再算已回滚），新增「宿主压缩」徽标与「含已隐藏」筛选；清理旧编辑文案与工具死分支。
-> 详见 [验证报告](docs/verification/2026-12-24-0.80.1-shadow-attribution.md)。
+> **最新版本 0.80.2**：工作组缺陷挖掘修复——编辑发送被拒改为独立重试浮条（不再回填输入框）；
+> 面板/缓存/并发竞态、服务端 P0/P1（增量缓存并发、写后自检、opId 作用域、工具 text 遮蔽泄漏、
+> live 头节点误回滚、增量归属摘要）与 0.4 生命周期/回收站/工作区兼容修复；GitHub CI 在
+> Node 22/24 双矩阵恢复绿色。详见
+> [验证报告](docs/verification/2026-12-25-0.80.2-bugfix-round.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.1 验证报告](docs/verification/2026-12-24-0.80.1-shadow-attribution.md)。
-> 版本摘要按版本倒序 → [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.2 验证报告](docs/verification/2026-12-25-0.80.2-bugfix-round.md)。
+> 版本摘要按版本倒序 → [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -135,7 +137,9 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 写入独立编辑标记（`[消息编辑]`、`opsMarker:'message-ops/edit/v1'`），替换该条及其后可见消息，
 再经官方 `sessions.using(...).prompt(..., 'queue')` 发出改后文本。它不进回撤 dock、不计面板
 「已回滚」（被编辑替换的行显示「已编辑替换」）、不可被 `/restore` 恢复；旧版本写下的回撤标记
-仍按回撤处理、可正常恢复。原文仍保留在本地会话文件，但界面不提供恢复。
+仍按回撤处理、可正常恢复。原文仍保留在本地会话文件，但界面不提供恢复。官方 prompt 被拒时
+不会把文本放回输入框，而是在页面底部显示独立重试条（「重试发送 / 放弃发送」；重试只重发、
+不再次写入编辑）。
 
 ### 0.12.0 · 动作收敛到用户消息（opencode 对齐）
 
@@ -200,7 +204,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.1
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.2
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -274,7 +278,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.1
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.2
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2340,6 +2344,30 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.2 变更摘要
+
+- **编辑线**：官方 prompt 发送被拒改为独立重试浮条（`#dsh-message-ops-edit-retry`，重试只重发不
+  二次 `/edit`、可放弃并刷新到已编辑状态；**不再回填 composer 草稿**）；本地乐观遮蔽按
+  `edit/revert` 归属更新并保留缓存行 `editShadowed`/`ownShadowed`；面板直接回滚/删除/stage/
+  commit 与 `applyStageToRows` 正确维护归属与计数；`stage` 摘要纳入缓存；保存中拒绝切换消息
+  编辑、结算不误关其它消息编辑器；铅笔 busy 标志/单次请求去重；steering 重建与 rehydrate 修复；
+  回撤贴条「已回撤」计数只计回滚/删除归属。
+- **服务端**：修复增量缓存与并发宿主追加快照竞态（P0）、写后自检与大尾帧校验盲区（P0）；
+  `withOpId` 幂等键纳入路由/会话/参数并合并在途请求；agent 工具 `text` 不再泄露被遮蔽原文；
+  live `planRevert` 对 system 头节点单节点也拒绝；增量摘要纳入 `editShadowed`/`ownShadowed`
+  等归属字段；`restoreProgress` 反向无凭据对齐；own/edit marker 身份互斥；`readSessionPrefix`
+  撕裂尾容错；空事件日志 `cursor:null`；edit marker 作目标的 409 文案修正。
+- **DSH 0.4 / 生命周期**：workspace 元数据清理与恢复优先走 `workspaceRegistry` 官方 API
+  （修复 0.4 内存实体缓存不一致/幽灵会话）；跳过 `~deleting-*` 残留避免父会话删除 404；
+  `workspaceRoots` 覆盖 0.4 环境全部目录资源；级联删除根预检与失败补偿（永久删除不先丢子代理）；
+  `purgePending` 过期清理执行真实 purge；`restoreTrash` archive 模式 registry 缺失 409 且
+  投影恢复顺序修正；清理脚本补齐测试前缀；`deleteSession`/`DSH_HOME` 统一修复。
+- **GitHub CI**：合并的 session-manager/session-delete 不再顶层静态导入宿主包（`schemastery`/
+  `dsh-tools` 改为可选/按需动态加载），无 `node_modules` 的 GitHub runner 上 `ci.yml` 双
+  Node 22/24 矩阵恢复绿色。
+- 验证：全量 `npm test` 0 fail / 0 skip；三闸与 `bench:gate` 14/14；隔离 0.3/0.4 宿主与真实
+  web profile 复核见 [验证报告](docs/verification/2026-12-25-0.80.2-bugfix-round.md)。
 
 ## 0.80.1 变更摘要
 
