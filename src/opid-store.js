@@ -25,6 +25,22 @@ export const OPID_TTL_MS = 10 * 60 * 1000
 export const OPID_MAX_LENGTH = 128
 
 /**
+ * 同一 opId 被用于**不同请求**（路由 / 会话 / 参数不同）时抛出。
+ *
+ * 这不是「重试」：重试必须复用同一动作的同一组参数。静默返回首次结果会让一个
+ * 完全不同的操作假装成功（跨端点/跨会话复用 opId 曾这样返回 200）；静默再执行
+ * 一遍又等于丢掉幂等保护。因此冲突必须显式拒绝。
+ */
+export class OpIdConflictError extends Error {
+  constructor(opId) {
+    super(`opId ${JSON.stringify(String(opId))} was already used for a different request; use a new opId for a different action or parameters`)
+    this.name = 'OpIdConflictError'
+    this.code = 'OPID_CONFLICT'
+    this.status = 409
+  }
+}
+
+/**
  * 极简 LRU：Map 的插入序即访问序，命中时删了重插即为「提升」。
  */
 export class OpIdStore {
@@ -33,6 +49,10 @@ export class OpIdStore {
     this.ttlMs = ttlMs
     this.now = now
     this.entries = new Map()
+    /** opId → { fingerprint, promise }：在途执行（并发同键共享结果）。 */
+    this.inFlight = new Map()
+    /** clear() 递增；旧世代在途任务完成后不得回填新表。 */
+    this.generation = 0
     this.hits = 0
     this.misses = 0
   }
@@ -76,6 +96,70 @@ export class OpIdStore {
     if (!OpIdStore.isValid(opId)) return
     this.entries.delete(opId)
     this.entries.set(opId, { at: this.now(), result })
+    this.trim()
+  }
+
+  /**
+   * 以「作用域指纹 + 在途合并」执行一次动作。
+   *
+   * - 已完成且指纹相同 → 返回首次结果（`idempotent:true`）；
+   * - 已完成但指纹不同 → 抛 `OpIdConflictError`（不返回假成功、不重复执行）；
+   * - 在途且指纹相同 → 等待同一 Promise（`idempotent:true`，只执行一次）；
+   * - 在途但指纹不同 → 抛 `OpIdConflictError`；
+   * - 未命中 → 作为领导者执行，成功才缓存（失败不缓存，重试会真的再试）。
+   *
+   * @param {string} opId 动作 id
+   * @param {string|null} fingerprint 请求作用域指纹（路由 + 归一化 sessionId + 参数）
+   * @param {Function} task 真正的执行函数（返回结果对象）
+   * @returns {Promise<{result:object, idempotent:boolean}>} 结果与是否幂等命中
+   */
+  async run(opId, fingerprint, task) {
+    if (!OpIdStore.isValid(opId)) return { result: await task(), idempotent: false }
+    const fp = typeof fingerprint === 'string' ? fingerprint : null
+    const hit = this.entries.get(opId)
+    if (hit) {
+      if (this.now() - hit.at > this.ttlMs) {
+        this.entries.delete(opId)
+      } else {
+        if (typeof hit.fingerprint === 'string' && fp !== null && hit.fingerprint !== fp) {
+          throw new OpIdConflictError(opId)
+        }
+        this.entries.delete(opId)
+        this.entries.set(opId, hit)
+        this.hits += 1
+        return { result: hit.result, idempotent: true }
+      }
+    }
+    const pending = this.inFlight.get(opId)
+    if (pending) {
+      if (typeof pending.fingerprint === 'string' && fp !== null && pending.fingerprint !== fp) {
+        throw new OpIdConflictError(opId)
+      }
+      this.hits += 1
+      const result = await pending.promise
+      return { result, idempotent: true }
+    }
+    const generation = this.generation
+    const promise = Promise.resolve().then(task)
+    const entry = { fingerprint: fp, promise }
+    this.inFlight.set(opId, entry)
+    try {
+      const result = await promise
+      if (this.inFlight.get(opId) === entry) this.inFlight.delete(opId)
+      if (this.generation === generation) {
+        this.entries.delete(opId)
+        this.entries.set(opId, { at: this.now(), result, ...(fp === null ? {} : { fingerprint: fp }) })
+        this.trim()
+      }
+      return { result, idempotent: false }
+    } catch (error) {
+      if (this.inFlight.get(opId) === entry) this.inFlight.delete(opId)
+      throw error
+    }
+  }
+
+  /** 裁掉超出容量的最旧条目。 */
+  trim() {
     while (this.entries.size > this.max) {
       const oldest = this.entries.keys().next().value
       this.entries.delete(oldest)
@@ -84,12 +168,21 @@ export class OpIdStore {
 
   /** 观测/测试用：命中与未命中计数。 */
   stats() {
-    return { size: this.entries.size, hits: this.hits, misses: this.misses, max: this.max, ttlMs: this.ttlMs }
+    return {
+      size: this.entries.size,
+      hits: this.hits,
+      misses: this.misses,
+      inFlight: this.inFlight.size,
+      max: this.max,
+      ttlMs: this.ttlMs,
+    }
   }
 
   /** 清空（测试用）。 */
   clear() {
     this.entries.clear()
+    this.inFlight.clear()
+    this.generation += 1
     this.hits = 0
     this.misses = 0
   }

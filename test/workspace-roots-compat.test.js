@@ -181,3 +181,129 @@ test('0.4 注册表下 deleteProducedFile 能删除工作区内产出文件', as
   assert.deepEqual(result, { path: file, deleted: true })
   assert.equal(fs.existsSync(file), false)
 })
+
+// --- 0.80.2：0.4 多资源环境（environments.get().resources）---------------------
+
+test('0.4 多资源环境：收集 resources 中的全部目录，不只主目录', async t => {
+  const main = tempDir(t, 'iso-compatfix-wsroots-')
+  const extra = tempDir(t, 'iso-compatfix-wsroots-')
+  const asked = []
+  const ctx = makeCtx({
+    workspaceRegistry: {
+      list: () => [{ id: 'ws-1', defaultEnvironmentId: 'env-1' }],
+      environments: {
+        get(id) {
+          if (id !== 'env-1') return undefined
+          return {
+            id,
+            resources: [
+              { kind: 'dir', path: main },
+              { kind: 'dir', path: extra },
+            ],
+          }
+        },
+        mainDirectory() {
+          throw new Error('resources 存在时不应只依赖 mainDirectory')
+        },
+      },
+    },
+  })
+  assert.deepEqual(await workspaceRoots(ctx), [main, extra])
+  void asked
+})
+
+test('0.4 多资源环境：resources 顺序变化仍全部收集，重复目录去重', async t => {
+  const a = tempDir(t, 'iso-compatfix-wsroots-')
+  const b = tempDir(t, 'iso-compatfix-wsroots-')
+  const makeCtxWith = resources => makeCtx({
+    workspaceRegistry: {
+      list: () => [{ defaultEnvironmentId: 'env-1' }],
+      environments: {
+        get: () => ({ resources }),
+        mainDirectory: () => a,
+      },
+    },
+  })
+  assert.deepEqual(await workspaceRoots(makeCtxWith([{ kind: 'dir', path: b }, { kind: 'dir', path: a }])), [b, a])
+  resetCapturedServicesForTests()
+  assert.deepEqual(await workspaceRoots(makeCtxWith([{ kind: 'dir', path: a }, { kind: 'dir', path: b }, { kind: 'dir', path: a }])), [a, b], '重复目录必须去重')
+})
+
+test('0.4 异常形状：resources 非法条目不崩溃，无可用资源时回退 mainDirectory', async t => {
+  const main = tempDir(t, 'iso-compatfix-wsroots-')
+  const extra = tempDir(t, 'iso-compatfix-wsroots-')
+  const withEnv = envFn => makeCtx({
+    workspaceRegistry: {
+      list: () => [{ defaultEnvironmentId: 'env-1' }],
+      environments: {
+        get: envFn,
+        mainDirectory: () => main,
+      },
+    },
+  })
+  // 非法条目（null、非 dir kind、path 非字符串/空串）被忽略，合法的保留。
+  assert.deepEqual(
+    await workspaceRoots(withEnv(() => ({
+      resources: [null, { kind: 'file', path: '/nope' }, { kind: 'dir', path: 42 }, { kind: 'dir', path: '' }, { kind: 'dir', path: extra }],
+    }))),
+    [extra],
+  )
+  // resources 缺失/空/类型错误 → 保持旧 mainDirectory 兼容。
+  resetCapturedServicesForTests()
+  assert.deepEqual(await workspaceRoots(withEnv(() => ({ resources: [] }))), [main])
+  resetCapturedServicesForTests()
+  assert.deepEqual(await workspaceRoots(withEnv(() => ({ resources: 'oops' }))), [main])
+  resetCapturedServicesForTests()
+  assert.deepEqual(await workspaceRoots(withEnv(() => undefined)), [main])
+  resetCapturedServicesForTests()
+  // get 抛错且 mainDirectory 也抛错 → 只跳过该 workspace，不拖垮其它 workspace。
+  const good = tempDir(t, 'iso-compatfix-wsroots-')
+  const ctx = makeCtx({
+    workspaceRegistry: {
+      list: () => [{ defaultEnvironmentId: 'env-bad' }, { defaultEnvironmentId: 'env-good' }],
+      environments: {
+        get(id) {
+          if (id === 'env-bad') throw environmentUnknownError(id)
+          return { resources: [{ kind: 'dir', path: good }] }
+        },
+        mainDirectory(id) {
+          if (id === 'env-bad') throw environmentUnknownError(id)
+          return good
+        },
+      },
+    },
+  })
+  assert.deepEqual(await workspaceRoots(ctx), [good])
+})
+
+test('0.4 多资源环境：deleteProducedFile 能删除额外 resources 目录中的产出文件', async t => {
+  const main = tempDir(t, 'iso-compatfix-wsroots-')
+  const extra = tempDir(t, 'iso-compatfix-wsroots-')
+  const file = path.join(extra, 'out.txt')
+  fs.writeFileSync(file, 'produced')
+  const sessionId = 'session-eeeeeeee-0000-4000-8000-000000000002'
+  const events = [{
+    type: 'tool/call',
+    seq: 0,
+    time: 1,
+    data: { name: 'write', arguments: JSON.stringify({ file_path: file }) },
+  }]
+  const ctx = makeCtx({
+    sessions: {
+      get: id => (id === sessionId
+        ? { header: { id: sessionId, cwd: main }, seq: events.length, snapshotEvents: () => events }
+        : undefined),
+    },
+    sessionPersistence: { stat: async () => undefined, list: async () => [] },
+    workspaceRegistry: {
+      list: () => [{ id: 'ws-1', defaultEnvironmentId: 'env-1' }],
+      environments: {
+        get: () => ({ resources: [{ kind: 'dir', path: main }, { kind: 'dir', path: extra }] }),
+        mainDirectory: () => main,
+      },
+    },
+  })
+  const result = await deleteProducedFile(ctx, file, sessionId)
+  assert.deepEqual(result, { path: file, deleted: true })
+  assert.equal(fs.existsSync(file), false)
+})

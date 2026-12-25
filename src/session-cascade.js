@@ -29,6 +29,22 @@ export const MAX_SCAN_SESSIONS = 5000
 export const MAX_DEPTH = 64
 
 /**
+ * DSH 0.4 删除残留目录的中缀（与 `dsh-session-persistence-jsonl/deletion.ts`
+ * 的 `DELETION_RESIDUE_INFIX` 同值）。宿主删除会话时先把目录 rename 成
+ * `<id>~deleting-<hex>`，该目录已不是会话，下次列举时会被清理。
+ */
+export const DELETION_RESIDUE_INFIX = '~deleting-'
+
+/**
+ * 目录名是否是删除残留（不是会话目录）。
+ * @param {string} name 项目目录下的一级目录名
+ * @returns {boolean} 含 `~deleting-` 中缀时为 true
+ */
+export function isDeletionResidue(name) {
+  return typeof name === 'string' && name.includes(DELETION_RESIDUE_INFIX)
+}
+
+/**
  * 扫一遍 sessions 根，建立「会话 id → 头部信息」与「父 id → 子 id[]」两张表。
  *
  * 只读 header（不解压事件），单个会话读失败就跳过（不阻断整次枚举）。
@@ -58,6 +74,9 @@ export function buildLineageIndex(options = {}) {
     }
     for (const name of names) {
       if (!name.isDirectory()) continue
+      // 0.4 删除残留（`<id>~deleting-<hex>`）已不是会话：残留目录里通常还能读到
+      // 旧 header，若把它当真实子代理，父会话删除会去找一个不存在的目录并 404。
+      if (isDeletionResidue(name.name)) continue
       if (scanned >= MAX_SCAN_SESSIONS) {
         console.warn('[message-ops] lineage scan hit the session cap; cascade may be incomplete')
         return { byId, childrenOf, scanned, failed }
@@ -87,6 +106,12 @@ export function buildLineageIndex(options = {}) {
       }
       const id = header && typeof header.id === 'string' ? header.id : null
       if (!id) {
+        failed += 1
+        continue
+      }
+      // 目录名与 header.id 必须指向同一会话（两种拼写按归一化 id 比较）；
+      // 不一致的目录不进入谱系，避免把别的会话错挂到当前父子链上。
+      if (normCascadeId(id) !== normCascadeId(name.name)) {
         failed += 1
         continue
       }

@@ -128,11 +128,36 @@ function mixRow(hash, row) {
   if (row.superseded === true) flags |= 32
   if (row.replayed === true) flags |= 64
   if (row.syntheticTurn === true) flags |= 128
+  // 0.80.2（P1-4）：0.80.1 的归属/身份字段也会随追加重叠的 edit/revert marker
+  // 翻转旧行（例如 ownShadowed → editShadowed）；它们不进摘要会让 since 增量
+  // 把旧前缀原样留在客户端，归属徽标与计数永久错位。
+  if (row.editShadowed === true) flags |= 256
+  if (row.ownShadowed === true) flags |= 512
+  if (row.hostShadowed === true) flags |= 1024
+  if (row.editMarker === true) flags |= 2048
   h = mixNumber(h, flags)
   h = mixNumber(h, Number.isSafeInteger(row.turnStartSeq) ? row.turnStartSeq : -1)
   const range = row.range
-  h = mixNumber(h, range && Number.isSafeInteger(range.start) ? range.start : -1)
-  h = mixNumber(h, range && Number.isSafeInteger(range.end) ? range.end : -1)
+  // range 在派生行上有两种拼写：listMessages 的 {start,end} 与 readReplaceOp 的
+  // {startSeq,endSeq}（deriveFromEvents 会用后者覆盖 marker 行）。两种都纳入摘要，
+  // 避免旧实现只读 start/end 时对标记行恒为 -1（range 变化检测失效）。
+  const rangeStart = range
+    ? Number.isSafeInteger(range.startSeq)
+      ? range.startSeq
+      : Number.isSafeInteger(range.start)
+        ? range.start
+        : -1
+    : -1
+  const rangeEnd = range
+    ? Number.isSafeInteger(range.endSeq)
+      ? range.endSeq
+      : Number.isSafeInteger(range.end)
+        ? range.end
+        : -1
+    : -1
+  h = mixNumber(h, rangeStart)
+  h = mixNumber(h, rangeEnd)
+  h = mixNumber(h, Number.isSafeInteger(row.replayedFrom) ? row.replayedFrom : -1)
   const pending = Array.isArray(row.pendingTurns) ? row.pendingTurns : null
   h = mixNumber(h, pending ? pending.length : 0)
   // 恢复进度（每轮 upTo/count）会随新的 restore 事件变化，而 pendingTurns 的

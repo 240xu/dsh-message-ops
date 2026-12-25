@@ -386,16 +386,18 @@ function applyInternal(derived, batch, ctx) {
         for (let q = range.startSeq; q <= range.endSeq; q += 1) shadowedList.push(q)
       }
     }
-    // restoreProgressFromIndex 的候选集口径：遮蔽集优先，判定不了才退回数值区间
-    // （反向区间在这里取 min..max —— 与 index 版实现保持一致，别改成 restoreProgress 的反向空集）。
+    // restoreProgressFromIndex 的候选集口径：遮蔽集优先，判定不了才退回数值区间；
+    // 反向区间且无凭据时与直算/索引版同口径 —— 视为未遮蔽任何东西（不猜 min..max）。
     let pending
     if (shadowedList) {
       const set = new Set(shadowedList.filter(q => Number.isSafeInteger(q)))
       pending = candidates.filter(q => set.has(q))
-    } else {
+    } else if (range.startSeq <= range.endSeq) {
       const lo = Math.min(range.startSeq, range.endSeq)
       const hi = Math.max(range.startSeq, range.endSeq)
       pending = candidates.filter(q => q >= lo && q <= hi)
+    } else {
+      pending = []
     }
     newMarkers.push({ seq: e.seq, event: e, pending })
     markerProgress.set(e.seq, { pending, legacy: false, discarded: false })

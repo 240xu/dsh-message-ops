@@ -50,6 +50,7 @@ import {
   planRevert,
   planDelete,
   isMarkerEvent,
+  markerTargetRejection,
   planRestore,
   restoreProgress,
   pendingRestoreTurns,
@@ -126,7 +127,7 @@ import {
 // deleteSessionToTrash 单条实现，不另写一套删除流水线）。
 import { deleteSessionsBatch } from './session-batch.js'
 // 0.68.2（幂等）：写操作可以安全重试 —— 「已成功但响应丢了」的重试直接返回首次结果。
-import { OpIdStore } from './opid-store.js'
+import { OpIdStore, OpIdConflictError } from './opid-store.js'
 // 0.57.0（error-surface）：错误映射与文案单点在 errors.js —— 这里不再自己写一套，
 // 否则同一个原因在回收站/写路径/工具面上会长出不同的状态码与措辞。
 import {
@@ -2284,7 +2285,9 @@ async function opsList(targetCtx, sessionId, opts = {}) {
   // `derived.partial`（>500 帧）只是「派生省了内存」，内容是完整的 —— 游标照发。
   const since = Number.isSafeInteger(opts && opts.since) ? opts.since : null
   const maxSeq = derivedMaxSeq.get(derived)
-  let cursor = !tail && Number.isSafeInteger(maxSeq) ? maxSeq : null
+  // 0.80.2（P2-8）：空事件日志的 maxSeq 是 -1；cursor=-1 会被客户端当作 since
+  // 回传，而 parseSinceParam 拒绝负数（400），游标永远不可用。空事件时回 null。
+  let cursor = !tail && Number.isSafeInteger(maxSeq) && maxSeq >= 0 ? maxSeq : null
   let incremental = false
   let digests = null
   if (cursor !== null) {
@@ -2653,8 +2656,20 @@ async function opsText(sessionId, seq, targetCtx, opts = {}) {
   )
   const { derived, tail } = state
   const texts = derivedTexts.get(derived)
+  const excludeShadowed = opts && opts.excludeShadowed === true
+  const isShadowedSeq = () =>
+    (derived.shadowed instanceof Set && derived.shadowed.has(seq)) ||
+    (derived.ownShadowed instanceof Set && derived.ownShadowed.has(seq)) ||
+    (derived.editShadowed instanceof Set && derived.editShadowed.has(seq))
+  const shadowedTextError = () =>
+    new OpsError(
+      `seq ${seq} is shadowed (reverted, deleted, or edited) and its text is not available here; ` +
+        'revert/delete/edit removed it from the model context',
+      409,
+    )
   if (tail) {
     if (texts && texts.has(seq)) {
+      if (excludeShadowed && isShadowedSeq()) throw shadowedTextError()
       if (opts.meta && typeof opts.meta === 'object') {
         opts.meta.partial = true
         opts.meta.partialFromSeq = tail.fromSeq ?? null
@@ -2665,7 +2680,10 @@ async function opsText(sessionId, seq, targetCtx, opts = {}) {
     const st = await statSessionLog(logPath)
     throw tailWindowTextError(st.size, seq, tail.fromSeq, !texts)
   }
-  if (texts && texts.has(seq)) return texts.get(seq)
+  if (texts && texts.has(seq)) {
+    if (excludeShadowed && isShadowedSeq()) throw shadowedTextError()
+    return texts.get(seq)
+  }
   // 冷分支：缓存里没有这条 seq。两种可能 ——
   //   a) 它压根不是消息事件（tool/result 之类）：旧实现也会找到 event 并返回
   //      messageTextFull 的结果（可能非空），所以这里同样按需读盘，**不改变** 404 语义；
@@ -2673,6 +2691,7 @@ async function opsText(sessionId, seq, targetCtx, opts = {}) {
   const { events } = await readSessionLog(logPath)
   const ev = events.find(e => e && e.seq === seq)
   if (!ev) throw new OpsError('seq not found', 404)
+  if (excludeShadowed && isShadowedSeq()) throw shadowedTextError()
   return messageTextFull(ev)
 }
 
@@ -2752,13 +2771,33 @@ async function runLiveScript(targetCtx, session, sessionId, win, script, diag) {
  * @param {Array} batch 本次写入的事件（diskAppend 的 batch）
  * @returns {void}
  */
-function adoptIncrementalCache(logPath, preEvents, batch, statBefore) {
+function adoptIncrementalCache(logPath, preEvents, batch, statBefore, verified) {
+  const entry = derivedCache.get(logPath)
   try {
-    const entry = derivedCache.get(logPath)
     // 铁律 1：只有缓存派生与「本次读盘前的文件状态」一致才允许增量；
     // 不一致（宿主在缓存之后又写过）就删条目，让下一次 GET 全量重建。
     if (!statBefore || !entry || entry.mtimeMs !== statBefore.mtimeMs || entry.size !== statBefore.size || !entry.value) {
       if (entry) derivedCache.delete(logPath)
+      return
+    }
+    // 0.80.2（P0-1）：缓存条目必须绑定到「文件最终内容恰好是旧派生 + 本批」的状态。
+    // 追加阶段宿主可能已经先追写了自己的事件：此时 verified.batchAtTail=false / stat
+    // 覆盖了更多字节，若仍按最终 stat 写入只含本批的派生，下一次 GET 会命中一份
+    // 永久漏掉宿主事件且 cursor 落后的快照。无法证明就删条目，让下一 GET 全量重建。
+    const batchList = Array.isArray(batch) ? batch : []
+    const batchMax = batchList.length > 0 && batchList[batchList.length - 1]
+      ? batchList[batchList.length - 1].seq
+      : null
+    if (
+      !verified ||
+      verified.batchAtTail !== true ||
+      !verified.stat ||
+      !Number.isSafeInteger(verified.tailMax) ||
+      verified.tailMax !== batchMax ||
+      !Number.isSafeInteger(verified.stat.size) ||
+      verified.stat.size <= statBefore.size
+    ) {
+      derivedCache.delete(logPath)
       return
     }
     const prev = entry.value
@@ -2781,19 +2820,20 @@ function adoptIncrementalCache(logPath, preEvents, batch, statBefore) {
       if (event && Number.isSafeInteger(event.seq) && event.seq > nextMaxSeq) nextMaxSeq = event.seq
     }
     derivedMaxSeq.set(next, nextMaxSeq)
-    statFile(logPath)
-      .then(st => {
-        // 0.49.0：增量结果也要登记字节估算并重新裁缓存 —— 写后条目与全量重建的
-        // 条目按同一口径参与预算，否则连续写会让缓存悄悄突破字节上限。
-        derivedBytes.set(next, estimateDerivedBytes(next, derivedTexts.get(next)))
-        derivedCache.delete(logPath)
-        derivedCache.set(logPath, { mtimeMs: st.mtimeMs, size: st.size, promise: Promise.resolve(next), value: next })
-        trimDerivedCache(logPath)
-      })
-      .catch(() => {
-        /* 拿不到新 stat 就不动缓存：下一次 GET 会因 mtime 不符而重建 */
-      })
+    // 0.49.0：增量结果也要登记字节估算并重新裁缓存 —— 写后条目与全量重建的
+    // 条目按同一口径参与预算，否则连续写会让缓存悄悄突破字节上限。
+    derivedBytes.set(next, estimateDerivedBytes(next, derivedTexts.get(next)))
+    derivedCache.delete(logPath)
+    derivedCache.set(logPath, {
+      mtimeMs: verified.stat.mtimeMs,
+      size: verified.stat.size,
+      promise: Promise.resolve(next),
+      value: next,
+    })
+    trimDerivedCache(logPath)
   } catch (error) {
+    // 无法证明等价（NotIncrementalError / 计算异常）→ 删除而不是写入。
+    derivedCache.delete(logPath)
     if (!(error instanceof NotIncrementalError)) {
       console.warn('[message-ops] incremental derived adoption failed:', error && error.message)
     }
@@ -2831,17 +2871,122 @@ function adoptIncrementalCache(logPath, preEvents, batch, statBefore) {
  * @param {string} logPath 会话日志绝对路径
  * @returns {Promise<number|null>} 尾部最大 seq，或 null
  */
-async function diskTailMaxSeq(logPath) {
+/**
+ * 读日志尾部（必要时回溯扩大窗口，支持 >64KB 的大尾帧），返回尾窗事件与最大 seq。
+ *
+ * 读不到完整尾帧、撕裂尾/坏行或文件不存在均抛 409（fail-closed）：调用方不能再把
+ * 「无法校验」当作「无需校验」放行。
+ * @param {string} logPath 会话日志绝对路径
+ * @returns {Promise<{events:Array, maxSeq:number}>} 尾窗事件（按文件顺序）与最大 seq（无事件为 -1）
+ */
+async function readDiskTailInfo(logPath) {
+  let size = 0
   try {
-    const tail = await readSessionTail(logPath, { minWindowBytes: 4096, maxWindowBytes: 65536, minMessages: 0 })
-    if (!tail || tail.unavailable) return null
-    let max = -1
-    for (const e of tail.events || []) {
-      if (e && Number.isSafeInteger(e.seq) && e.seq > max) max = e.seq
-    }
-    return max < 0 ? null : max
+    size = (await statFile(logPath)).size
+  } catch (error) {
+    throw new OpsError(
+      `cannot verify the tail of the session log (${error && error.code ? error.code : 'stat failed'}); ` +
+        'reopen the session or run scripts/repair-log.mjs, then retry',
+      409,
+    )
+  }
+  let tail
+  try {
+    // maxWindowBytes = 整个文件：尾帧超过 64KB 时逐次翻倍回溯，直到能容纳完整尾帧。
+    tail = await readSessionTail(logPath, {
+      minWindowBytes: Math.min(Math.max(4, size), 4096),
+      targetWindowBytes: Math.min(Math.max(4, size), 65536),
+      maxWindowBytes: Math.max(4, size),
+      minMessages: 0,
+    })
+  } catch (error) {
+    throw new OpsError(
+      `cannot verify the tail of the session log (${error && error.message ? String(error.message).slice(0, 120) : 'unreadable tail'}); ` +
+        'reopen the session or run scripts/repair-log.mjs, then retry',
+      409,
+    )
+  }
+  if (!tail || tail.unavailable) {
+    throw new OpsError(
+      'cannot verify the tail of the session log (no complete frame at the tail); ' +
+        'reopen the session or run scripts/repair-log.mjs, then retry',
+      409,
+    )
+  }
+  if (tail.tornTail === true || (Number.isSafeInteger(tail.tornRecords) && tail.tornRecords > 0)) {
+    throw new OpsError(
+      'cannot verify the tail of the session log (torn tail or torn record); open the session once in the host to repair it, then retry',
+      409,
+    )
+  }
+  const events = Array.isArray(tail.events) ? tail.events : []
+  let maxSeq = -1
+  for (const e of events) {
+    if (e && Number.isSafeInteger(e.seq) && e.seq > maxSeq) maxSeq = e.seq
+  }
+  return { events, maxSeq }
+}
+
+async function diskTailMaxSeq(logPath) {
+  const info = await readDiskTailInfo(logPath)
+  return info.maxSeq
+}
+
+/** 两个事件的 JSON 形态是否一致（用于确认尾窗里确实是本批写入的那几帧）。 */
+function sameEventJson(a, b) {
+  try {
+    return JSON.stringify(a) === JSON.stringify(b)
   } catch {
-    return null
+    return false
+  }
+}
+
+/**
+ * 校验一段事件窗口的完整性并定位本批写入。
+ *
+ * 判据（比旧实现 `tailMax >= batchMax` 严格）：
+ *   1. 窗口内所有事件 seq 必须严格 +1 递增（重复/缺口/乱序都判损坏 —— 覆盖
+ *      「并发写者追加相同 seq」的碰撞）；
+ *   2. 本批事件必须以逐字节相同的内容连续出现（尾帧确实完整写入）；
+ *   3. 本批之后若还有事件，其 seq 必须已由第 1 条保证连续递增（即 batchMax+1 起）；
+ *      此时 batchAtTail=false，派生缓存不得接管。
+ * @param {Array} events 尾窗（或全量）事件
+ * @param {Array} batch 本次写入批次
+ * @returns {{ok:true, tailMax:number, batchAtTail:boolean}|{ok:false, reason:string}}
+ */
+function verifyTailEvents(events, batch) {
+  if (!Array.isArray(events)) return { ok: false, reason: 'no events' }
+  let prev = null
+  for (let i = 0; i < events.length; i += 1) {
+    const e = events[i]
+    if (!e || !Number.isSafeInteger(e.seq) || e.seq < 0) return { ok: false, reason: 'invalid seq in tail' }
+    if (prev !== null && e.seq !== prev + 1) {
+      return { ok: false, reason: e.seq <= prev ? 'duplicate seq ' + e.seq : 'seq gap ' + prev + '->' + e.seq }
+    }
+    prev = e.seq
+  }
+  if (!Array.isArray(batch) || batch.length === 0) return { ok: false, reason: 'empty batch' }
+  let found = -1
+  for (let i = events.length - batch.length; i >= 0; i -= 1) {
+    if (!events[i] || events[i].seq !== batch[0].seq) continue
+    let same = true
+    for (let j = 0; j < batch.length; j += 1) {
+      const actual = events[i + j]
+      if (!actual || actual.seq !== batch[j].seq || !sameEventJson(actual, batch[j])) {
+        same = false
+        break
+      }
+    }
+    if (same) {
+      found = i
+      break
+    }
+  }
+  if (found === -1) return { ok: false, reason: 'batch not found in log tail' }
+  return {
+    ok: true,
+    tailMax: events.length > 0 ? events[events.length - 1].seq : -1,
+    batchAtTail: found + batch.length === events.length,
   }
 }
 
@@ -2873,22 +3018,32 @@ function noteDiskWritePhase(name) {
  * @returns {Promise<void>} 校验失败抛错
  */
 async function assertAppendIntact(logPath, statBefore, materialized) {
-  const after = await statFile(logPath).catch(() => null)
-  if (!statBefore || !after) return
-  const tailMax = await diskTailMaxSeq(logPath)
-  const batchMax = materialized && Array.isArray(materialized.batch) && materialized.batch.length > 0
-    ? materialized.batch[materialized.batch.length - 1].seq
-    : null
-  if (tailMax === null || batchMax === null || tailMax >= batchMax) return
-  // 尾部没有我们的最后一条 → 有并发写者覆盖了尾部；密度是唯一可靠判据。
-  const read = await readSessionLog(logPath, 'verify the append').catch(() => null)
-  const density = read ? checkEventSeqDensity(read.events) : null
-  if (density && density.ok) return
-  throw new OpsError(
-    'this write may have collided with another writer; the session log failed its seq check. ' +
-      'Run `node scripts/repair-log.mjs <log> --write` (with the host stopped) and retry.',
-    409,
-  )
+  const batch = materialized && Array.isArray(materialized.batch) ? materialized.batch : []
+  const collisionError = detail =>
+    new OpsError(
+      'this write may have collided with another writer; the session log failed its seq check' +
+        (detail ? ` (${detail})` : '') +
+        '. Run `node scripts/repair-log.mjs <log> --write` (with the host stopped) and retry.',
+      409,
+    )
+  if (batch.length === 0) throw collisionError('empty batch')
+  // stat 必须在读尾之前取：后续若宿主又追加，旧 stat 会让下一次 GET 自然 cache miss。
+  const stat = await statFile(logPath).catch(() => null)
+  if (!stat) throw collisionError('the session log disappeared after the append')
+  let info
+  try {
+    info = await readDiskTailInfo(logPath)
+  } catch (error) {
+    throw collisionError(error instanceof OpsError ? error.message : String((error && error.message) || error))
+  }
+  let verified = verifyTailEvents(info.events, batch)
+  if (!verified.ok && verified.reason === 'batch not found in log tail') {
+    // 宿主在本批之后又追加了大量事件 / 超大尾帧，尾窗窗口不含本批：全量读复核（罕见路径）。
+    const read = await readSessionLog(logPath, 'verify the append').catch(() => null)
+    if (read) verified = verifyTailEvents(read.events, batch)
+  }
+  if (!verified.ok) throw collisionError(verified.reason)
+  return { stat, tailMax: verified.tailMax, batchAtTail: verified.batchAtTail }
 }
 
 /**
@@ -2905,7 +3060,6 @@ async function assertAppendIntact(logPath, statBefore, materialized) {
  */
 async function assertDiskNotAhead(logPath, memoryEvents) {
   const diskMax = await diskTailMaxSeq(logPath)
-  if (diskMax === null) return
   const nextFromMemory = nextSeqFrom(memoryEvents)
   if (diskMax < nextFromMemory) return
   throw new OpsError(
@@ -3010,7 +3164,7 @@ async function runDiskWrite({ op, logPath, sessionId, diag, plannedOf, plannedOf
           }
           const sizeChanged = !!(statBefore && nowStat.size !== statBefore.size)
           const tailMax = await diskTailMaxSeq(logPath)
-          const tailMismatch = tailMax !== null && tailMax !== startSeq - 1
+          const tailMismatch = tailMax !== startSeq - 1
           if (sizeChanged || tailMismatch) {
             if (attempt >= DISK_WRITE_ATTEMPTS) {
               throw new OpsError(
@@ -3026,13 +3180,13 @@ async function runDiskWrite({ op, logPath, sessionId, diag, plannedOf, plannedOf
           noteDiskWritePhase('precheck')
           await diskAppend(logPath, materialized.batch)
           noteDiskWritePhase('append')
-          await assertAppendIntact(logPath, statBefore, materialized)
+          const verifiedAppend = await assertAppendIntact(logPath, statBefore, materialized)
           noteDiskWritePhase('verify')
           // D6：写后增量更新派生缓存（失败静默退回全量）。
           // 索引路径手里没有全量事件 → 传 undefined：派生增量状态若已由更早的全量写建立，
           // applyDerivedBatch 仍可接管；否则它抛 NotIncrementalError 被静默吞掉，
           // 下一次 GET 走全量重建（与「缓存未命中」同语义）。
-          adoptIncrementalCache(logPath, read.indexed === true ? undefined : read.events, materialized.batch, statBefore)
+          adoptIncrementalCache(logPath, read.indexed === true ? undefined : read.events, materialized.batch, statBefore, verifiedAppend)
           // 写路径增量索引：本次是**全量读**（索引未命中/刚失效/被规划兜底丢弃）才有事件流，
           // 用它在写成功后建立下一轮可命中的索引；索引路径不需要刷新（下一次读时增量合并）。
           if (typeof plannedOfIndex === 'function' && read.indexed !== true) {
@@ -3319,7 +3473,7 @@ async function commitUnderLock(targetCtx, mode, sessionId, seq, opts) {
       if (liveEvents) {
         const target = liveEvents.find(e => e && e.seq === seq)
         if (target && isMarkerEvent(target))
-          throw new OpsError(`seq ${seq} is a revert/delete marker and cannot be a ${mode} target (would create a self-eating marker)`, 409)
+          throw new OpsError(markerTargetRejection(seq, target, mode), 409)
       }
       const liveLog = sessionLogOf(session) || []
       const targetEvent = liveLog.find(e => e && e.seq === seq)
@@ -3410,7 +3564,14 @@ async function commitUnderLock(targetCtx, mode, sessionId, seq, opts) {
     },
     // 0.69.0：同一份规划在**增量日志索引**上的实现（索引命中时替代全量读）。
     // 索引规划抛错时 runDiskWrite 会丢弃索引、全量重读后按本文件的 plannedOf 重新决定。
-    plannedOfIndex: index => planFromIndex(index, mode, seq),
+    plannedOfIndex: index => {
+      // 0.80.2（P2-9）：索引只记录类型/区间、不记录 marker 身份（edit vs own）。
+      // 目标是 replace 事件时强制回退到全量读，让 plannedOf 按真实事件给出准确身份文案。
+      if (index && index.replaces instanceof Map && index.replaces.has(seq)) {
+        throw new OpsError('indexed marker target requires identity check', 409)
+      }
+      return planFromIndex(index, mode, seq)
+    },
     scriptOf: ({ win: plannedWin, plan: plannedPlan }) => buildCommitScript({ mode, seq, win: plannedWin, plan: plannedPlan }),
     resultOf: ({ win: plannedWin, plan: plannedPlan }, { markerSeq }) => ({
       ok: true,
@@ -3717,7 +3878,9 @@ export function createMessageOpsTool({ defineTool, ops, ctx, authorizeTarget = a
             result = await ops.search(ctx, sessionId, args.query, { limit: args.limit, tailWindow: true })
             break
           case 'text':
-            result = await ops.text(ctx, sessionId, args.seq, { tailWindow: true })
+            // 0.80.2（P1-2）：模型侧 text 不得返回被回滚/删除/编辑遮蔽的原文
+            // （HTTP /text 保持原行为，供面板引用隐藏行）。
+            result = await ops.text(ctx, sessionId, args.seq, { tailWindow: true, excludeShadowed: true })
             break
           case 'revert':
             result = await ops.revert(ctx, sessionId, args.seq)
@@ -4168,7 +4331,11 @@ export function apply(ctx, config) {
       // 0.58.0（并发面）：请求方断开 → 排队中的等待者立刻退出（已开始写不放弃）。
       const disconnect = disconnectSignalOf(req, res)
       try {
-        const out = await withOpId(body, () => opsCommit(targetCtx, mode, body.sessionId, body.seq, { signal: disconnect.signal }))
+        const out = await withOpId(
+          body,
+          () => opsCommit(targetCtx, mode, body.sessionId, body.seq, { signal: disconnect.signal }),
+          '/api/message-ops/' + mode,
+        )
         return sendJson(res, 200, out)
       } catch (err) {
         return sendFailure(res, err)
@@ -4242,15 +4409,18 @@ export function apply(ctx, config) {
               // 0.58.0（并发面）：同 revert/delete —— 断连即退出排队。
               const disconnect = disconnectSignalOf(req, res)
               try {
-                const out = await withOpId(body, () =>
-                  opsRestore(
-                    targetCtx,
-                    body.sessionId,
-                    body.seq,
-                    body.upToSeq === undefined || body.upToSeq === null ? undefined : body.upToSeq,
-                    body.discard === true,
-                    { signal: disconnect.signal },
-                  ),
+                const out = await withOpId(
+                  body,
+                  () =>
+                    opsRestore(
+                      targetCtx,
+                      body.sessionId,
+                      body.seq,
+                      body.upToSeq === undefined || body.upToSeq === null ? undefined : body.upToSeq,
+                      body.discard === true,
+                      { signal: disconnect.signal },
+                    ),
+                  '/api/message-ops/restore',
                 )
                 return sendJson(res, 200, out)
               } finally {
@@ -4357,7 +4527,11 @@ export function apply(ctx, config) {
             }
             const disconnect = disconnectSignalOf(req, res)
             try {
-              const out = await withOpId(body, () => commitStage(targetCtx, body.sessionId, { signal: disconnect.signal }))
+              const out = await withOpId(
+                body,
+                () => commitStage(targetCtx, body.sessionId, { signal: disconnect.signal }),
+                '/api/message-ops/stage/commit',
+              )
               return sendJson(res, 200, out)
             } catch (err) {
               return sendFailure(res, err)
@@ -4436,14 +4610,45 @@ export function apply(ctx, config) {
      * @param {Function} run 真正的执行函数（返回要回给客户端的对象）
      * @returns {Promise<object>} 首次结果或缓存结果（附 `idempotent:true`）
      */
-    const withOpId = async (body, run) => {
+    /**
+     * 请求作用域指纹：路由 + 归一化 sessionId + 其余参数（去掉 opId）。
+     *
+     * 幂等重试必须携带**同一动作的同一组参数**；跨端点/跨会话/改 seq 复用同一
+     * opId 是另一件事，必须拒绝而不是返回首次结果（假成功）或再执行一次。
+     * @param {string} route 路由路径（动作身份）
+     * @param {object} body 已解析请求体
+     * @returns {string} 稳定的请求指纹
+     */
+    const opIdFingerprint = (route, body) => {
+      const canonical = value => {
+        if (value === null || typeof value !== 'object') return JSON.stringify(value)
+        if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
+        const keys = Object.keys(value).sort()
+        return '{' + keys.map(key => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}'
+      }
+      const params = {}
+      if (body && typeof body === 'object' && !Array.isArray(body)) {
+        for (const key of Object.keys(body).sort()) {
+          if (key === 'opId') continue
+          let value = body[key]
+          if (key === 'sessionId' && typeof value === 'string') value = bareStageId(value).toLowerCase()
+          params[key] = value
+        }
+      }
+      return String(route) + '|' + canonical(params)
+    }
+
+    const withOpId = async (body, run, route) => {
       const opId = body && body.opId
       if (!OpIdStore.isValid(opId)) return run()
-      const cached = opIdStore.get(opId)
-      if (cached !== undefined) return { ...cached, idempotent: true }
-      const result = await run()
-      opIdStore.set(opId, result)
-      return result
+      const fingerprint = opIdFingerprint(route || '', body)
+      try {
+        const { result, idempotent } = await opIdStore.run(opId, fingerprint, run)
+        return idempotent ? { ...result, idempotent: true } : result
+      } catch (error) {
+        if (error instanceof OpIdConflictError) throw new OpsError(error.message, 409)
+        throw error
+      }
     }
 
     const sessionAction = (path, action) =>
@@ -4463,7 +4668,11 @@ export function apply(ctx, config) {
               const disconnect = disconnectSignalOf(req, res)
               try {
                 // 0.68.2：同一 opId 的重试直接返回首次结果（不再执行第二遍）。
-                const out = await withOpId(body, () => action(targetCtx, body, { signal: disconnect.signal }))
+                const out = await withOpId(
+                  body,
+                  () => action(targetCtx, body, { signal: disconnect.signal }),
+                  path,
+                )
                 return sendJson(res, 200, out)
               } catch (err) {
                 return sendFailure(res, err)

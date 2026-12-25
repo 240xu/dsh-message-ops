@@ -40,11 +40,11 @@ export const EDIT_OPS_MARKER = 'message-ops/edit/v1'
  * @returns {boolean} 是否自有标记
  */
 export function looksLikeOwnMarker(e) {
-  if (!e || e.type !== 'system/message') return false
-  const d = e.data || {}
-  if (d.opsMarker === 'message-ops/v1') return true
-  const text = messageText(e) || (typeof d.text === 'string' ? d.text : '')
-  return MARKER_TEXT_PREFIXES.some(prefix => String(text).trimStart().startsWith(prefix))
+  const signals = markerSignals(e)
+  // 0.80.2（P2-3）：身份互斥且 edit 优先 —— 同时带 own 与 edit 证据（opsMarker 与
+  // 正文前缀矛盾）的事件归 edit，绝不再同时被 listMessages/isOwnMarkerEvent/
+  // computeShadowAttribution 判成回撤/删除标记。
+  return signals.own && !signals.edit
 }
 
 /**
@@ -56,11 +56,24 @@ export function looksLikeOwnMarker(e) {
  * @returns {boolean} 是否编辑标记
  */
 export function looksLikeEditMarker(e) {
-  if (!e || e.type !== 'system/message') return false
+  return markerSignals(e).edit
+}
+
+/**
+ * 标记身份原始信号（own / edit 各自独立判定，互不短路）；统一出口见
+ * looksLikeOwnMarker（own && !edit）与 looksLikeEditMarker（edit）。
+ * @param {object} e 单条事件
+ * @returns {{own:boolean, edit:boolean}} 两种身份信号
+ */
+function markerSignals(e) {
+  if (!e || e.type !== 'system/message') return { own: false, edit: false }
   const d = e.data || {}
-  if (d.opsMarker === EDIT_OPS_MARKER) return true
-  const text = messageText(e) || (typeof d.text === 'string' ? d.text : '')
-  return String(text).trimStart().startsWith(EDIT_MARKER_PREFIX)
+  const text = String(messageText(e) || (typeof d.text === 'string' ? d.text : '')).trimStart()
+  const ownByMarker = d.opsMarker === 'message-ops/v1'
+  const editByMarker = d.opsMarker === EDIT_OPS_MARKER
+  const ownByText = MARKER_TEXT_PREFIXES.some(prefix => text.startsWith(prefix))
+  const editByText = text.startsWith(EDIT_MARKER_PREFIX)
+  return { own: ownByMarker || ownByText, edit: editByMarker || editByText }
 }
 
 /** 带语义状态码的操作错误（单点：HTTP 直接映射 status，工具端转失败文本）。 */
@@ -836,7 +849,6 @@ export function readSessionPrefix(file, { maxFrames = 16, initialBytes = 1 << 20
   let limit = Math.min(st.size, Math.max(64 * 1024, initialBytes))
   let buf
   let frames = []
-  let torn = false
   for (;;) {
     // `readFileSync` 没有长度参数：只读前缀时用 open+read，避免把整文件读进内存。
     if (limit >= st.size) {
@@ -852,15 +864,19 @@ export function readSessionPrefix(file, { maxFrames = 16, initialBytes = 1 << 20
       }
     }
     const scanned = scanZstdFrames(buf)
-    frames = scanned.frames
-    torn = scanned.tornStart !== undefined && limit < st.size
-    if (frames.length === 0) throw new Error('empty or header-less session log')
-    // 部分读时最后一帧可能不完整：丢弃它，再判断是否够用。
-    const usable = torn ? frames.slice(0, -1) : frames
-    if (usable.length >= maxFrames || limit >= st.size) {
-      frames = usable
-      break
+    const rawFrames = scanned.frames
+    frames = rawFrames
+    if (rawFrames.length === 0) throw new Error('empty or header-less session log')
+    // 0.80.2（P2-6）：与 readSessionFile 同逻辑丢弃撕裂尾截断帧 —— 包括
+    // limit >= st.size（整份读入）时末尾真正截断的半帧；完整帧之后只剩 1–3 字节
+    // 残魔数时 tornStart 不等于末帧起点，必须保留末帧。
+    if (scanned.tornStart !== undefined) {
+      const last = rawFrames[rawFrames.length - 1]
+      if (last && last.start === scanned.tornStart && last.end === buf.length) {
+        frames = rawFrames.slice(0, -1)
+      }
     }
+    if (frames.length >= maxFrames || limit >= st.size) break
     limit = Math.min(st.size, limit * 2)
   }
   const events = []

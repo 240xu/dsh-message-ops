@@ -22,7 +22,17 @@ const dryRun = argv.includes('--dry-run')
 const olderIdx = argv.indexOf('--older-ms')
 const olderMs = olderIdx >= 0 && argv[olderIdx + 1] ? Number(argv[olderIdx + 1]) : 10 * 60 * 1000
 // 只清本仓库测试产生的前缀（见 test/*.test.js 的 mkdtempSync 调用）。
-const PREFIXES = ['mops-', 'dsh-message-ops-', 'message-ops-']
+// 0.80.2：实际测试里大量使用 `dsh-msgops-*`、`shadow-attr-*`（以及跨进程锁
+// 夹具 `dsh-xproc-lock-*`），旧清单漏掉它们导致 /tmp 里堆了 600+ 个残留目录。
+// `mops-` 保持原行为（它同时覆盖 mops-xproc-lock- 等历史夹具前缀，都是测试产出）。
+const PREFIXES = [
+  'mops-',
+  'dsh-msgops-',
+  'shadow-attr-',
+  'dsh-xproc-lock-',
+  'dsh-message-ops-',
+  'message-ops-',
+]
 const now = Date.now()
 let removed = 0
 let bytes = 0

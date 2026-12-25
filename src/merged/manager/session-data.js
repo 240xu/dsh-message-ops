@@ -596,51 +596,79 @@ export async function listSessions(ctx) {
 // --- Workspace roots --------------------------------------------------------
 
 /**
- * The declared root directory of one listed workspace across Host generations.
- * 0.3 exposes `workspace.path`; 0.4 dropped it for `defaultEnvironmentId` and
- * resolves the main directory through `registry.environments`.
+ * Every declared root directory of one listed workspace across Host generations.
+ * 0.3 exposes `workspace.path`; 0.4 dropped it for `defaultEnvironmentId`, whose
+ * environment stores an ordered `resources` list of `{kind:'dir', path}`
+ * directories (the first is the main directory, later ones are additional writable
+ * roots). Older 0.4 stubs and 0.3 only provide `environments.mainDirectory(id)`,
+ * which stays as the compatibility fallback.
  * @param registry - workspace registry service.
  * @param workspace - one workspace from `registry.list()`.
- * @returns the declared path, or `null` when this Host cannot provide one.
+ * @returns declared paths in resource order; empty when this Host cannot provide any.
  */
-function declaredWorkspaceRoot(registry, workspace) {
+function declaredWorkspaceRoots(registry, workspace) {
   const legacy = workspace?.path
-  if (typeof legacy === 'string' && legacy !== '') return legacy
+  if (typeof legacy === 'string' && legacy !== '') return [legacy]
   const environmentId = workspace?.defaultEnvironmentId
-  if (typeof environmentId !== 'string' || environmentId === '') return null
+  if (typeof environmentId !== 'string' || environmentId === '') return []
   const environments = registry?.environments
-  if (environments === undefined || typeof environments.mainDirectory !== 'function') return null
+  if (environments === undefined) return []
+  if (typeof environments.get === 'function') {
+    let environment
+    try {
+      environment = environments.get(environmentId)
+    } catch {
+      // EnvironmentUnknownError or an unstarted domain: fall through to the
+      // legacy mainDirectory probe, which skips this workspace when it fails too.
+      environment = undefined
+    }
+    if (environment !== null && typeof environment === 'object' && Array.isArray(environment.resources)) {
+      const roots = []
+      for (const resource of environment.resources) {
+        if (resource === null || typeof resource !== 'object' || resource.kind !== 'dir') continue
+        if (typeof resource.path !== 'string' || resource.path.trim() === '') continue
+        roots.push(resource.path)
+      }
+      if (roots.length > 0) return roots
+    }
+  }
+  if (typeof environments.mainDirectory !== 'function') return []
   try {
     const main = environments.mainDirectory(environmentId)
-    return typeof main === 'string' && main !== '' ? main : null
+    return typeof main === 'string' && main !== '' ? [main] : []
   } catch {
     // Missing environment (EnvironmentUnknownError) or an unstarted domain:
     // skip only this workspace; the fence stays fail-closed for its files.
-    return null
+    return []
   }
 }
 
 /**
  * Resolve every registered workspace root to its real path. Reads the 0.3
- * `workspace.path` field and the 0.4 `defaultEnvironmentId` environment store.
+ * `workspace.path` field and the 0.4 `defaultEnvironmentId` environment store
+ * (all resources, not only the main directory).
  * @param ctx - plugin context.
- * @returns real roots in absolute form.
+ * @returns real roots in absolute form (deduplicated, declaration order kept).
  */
 export async function workspaceRoots(ctx) {
   const registry = serviceOf(ctx, 'workspaceRegistry')
   const roots = []
+  const seen = new Set()
   if (registry === undefined || typeof registry.list !== 'function') return roots
   for (const workspace of registry.list()) {
-    const declared = declaredWorkspaceRoot(registry, workspace)
-    if (declared === null) continue
-    const root = resolve(declared)
-    let real = root
-    try {
-      real = await realpath(root)
-    } catch {
-      // A moved or missing root keeps its declared path for the fence check.
+    for (const declared of declaredWorkspaceRoots(registry, workspace)) {
+      const root = resolve(declared)
+      let real = root
+      try {
+        real = await realpath(root)
+      } catch {
+        // A moved or missing root keeps its declared path for the fence check.
+      }
+      const normalized = real.replace(/[\\/]+$/, '')
+      if (seen.has(normalized)) continue
+      seen.add(normalized)
+      roots.push(normalized)
     }
-    roots.push(real.replace(/[\\/]+$/, ''))
   }
   return roots
 }

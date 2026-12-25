@@ -454,10 +454,12 @@ test('POST /edit 目标保护与 running 409 沿用回撤规则', async t => {
   const again = await post(routes, '/api/message-ops/edit', { sessionId: sid, seq: 9 })
   assert.equal(again.status, 409)
 
-  // marker 不能当目标
+  // marker 不能当目标（0.80.2 P2-9：edit marker 按 edit 身份给出不可恢复文案，不再误导「restore it instead」）
   const markerTarget = await post(routes, '/api/message-ops/edit', { sessionId: sid, seq: first.body.eventSeq })
   assert.equal(markerTarget.status, 409)
-  assert.match(markerTarget.body.error, /revert\/delete marker|not a message/i)
+  assert.match(markerTarget.body.error, /edit marker/i)
+  assert.match(markerTarget.body.error, /not a message/i)
+  assert.doesNotMatch(markerTarget.body.error, /restore it instead/i)
 })
 
 // ---------------------------------------------------------------------------

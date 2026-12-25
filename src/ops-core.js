@@ -76,6 +76,28 @@ export function isOwnMarkerEvent(e) {
   return looksLikeOwnMarker(e)
 }
 
+/**
+ * 「marker 不能作为写目标」的统一 409 文案（0.80.2，P2-9）。
+ *
+ * edit marker 不可恢复（/restore 拒绝它），因此旧文案「restore it instead」对 edit
+ * marker 是误导；按 edit 身份明确说明不可恢复，并说明它也不能作为目标。回撤/删除
+ * marker 仍保留原有「restore it instead」指引。
+ * @param {number} seq 目标 seq
+ * @param {object} event 目标事件
+ * @param {'revert'|'delete'|'edit'} action 正在执行的动作
+ * @returns {string} 409 文案
+ */
+export function markerTargetRejection(seq, event, action = 'revert') {
+  if (looksLikeEditMarker(event)) {
+    return (
+      `seq ${seq} is an edit marker, not a message — edit markers cannot be restored (they are not revert markers) ` +
+      'and cannot be a revert/delete/edit target'
+    )
+  }
+  const verb = action === 'delete' ? 'deleting' : action === 'edit' ? 'editing' : 'reverting'
+  return `seq ${seq} is a revert/delete marker, not a message — restore it instead of ${verb} it`
+}
+
 export function planRevert(surface, targetSeq) {
   const nodes = surface && Array.isArray(surface.nodes) ? surface.nodes : []
   const startIdx = nodes.indexOf(targetSeq)
@@ -83,16 +105,23 @@ export function planRevert(surface, targetSeq) {
   const shadowedSeqs = nodes.slice(startIdx)
   if (shadowedSeqs.length === 0) throw new OpsError('nothing to revert', 409)
   // 0.26.0：节点 0 保护面（宿主 assertSystemHeadRewrite，见 systemHeadRejection 的
-  // 长注释）。live 路径拿到的是宿主**真实** surface，头节点即 system prompt，
-  // 多节点回滚它会被宿主拒绝整份日志 —— 规划层必须同判（磁盘路径已同判）。
-  const head = nodes[0]
-  const headEvent = head === targetSeq ? surfaceHeadEventOf(surface) : null
-  if (startIdx === 0 && headEvent && headEvent.type === 'system/message' && shadowedSeqs.length !== 1) {
-    throw new OpsError(
-      'surface replace: node 0 holds the system prompt and may be rewritten only by a system/message over exactly that node' +
-        `（目标 seq ${targetSeq} 是 surface 头节点，回滚它会把系统提示连同后面 ${shadowedSeqs.length - 1} 个节点一起遮蔽 —— 宿主会整份拒绝该日志）`,
-      409,
-    )
+  // 长注释）。0.80.2（P1-3）：与磁盘 systemHeadRejection 同判 —— 单节点遮蔽
+  // system prompt 同样不可逆（restore 只能重放消息，无法把系统提示放回 surface），
+  // 旧实现只拦多节点（`shadowedSeqs.length !== 1`），live `/revert`、`/edit` 会
+  // 在单头节点上放行并真的写事件。单/多节点一律 409。
+  if (startIdx === 0) {
+    const headEvent = surfaceHeadEventOf(surface)
+    if (headEvent && headEvent.type === 'system/message') {
+      const tail =
+        shadowedSeqs.length > 1
+          ? `回滚它会把系统提示连同后面 ${shadowedSeqs.length - 1} 个节点一起遮蔽 —— 宿主会整份拒绝该日志`
+          : `遮蔽它之后系统提示不在 surface 上，恢复（重放）无法把它放回来 —— 这是不可逆的`
+      throw new OpsError(
+        'surface replace: node 0 holds the system prompt and may be rewritten only by a system/message over exactly that node' +
+          `（目标 seq ${targetSeq} 是 surface 头节点；${tail}）`,
+        409,
+      )
+    }
   }
   return {
     startSeq: targetSeq,
@@ -1026,11 +1055,14 @@ export function restoreProgressFromIndex(index, markerSeq) {
   if (shadowed) {
     const set = new Set(shadowed.filter(q => Number.isSafeInteger(q)))
     for (const q of index.candidates) if (set.has(q)) candidates.push(q)
-  } else {
+  } else if (startSeq <= endSeq) {
     const lo = Math.min(startSeq, endSeq)
     const hi = Math.max(startSeq, endSeq)
     for (const q of index.candidates) if (q >= lo && q <= hi) candidates.push(q)
   }
+  // 反向区间且遮蔽集无法判定（无凭据）→ 与直算版 restoreCandidates 同口径：视为
+  // 未遮蔽任何东西（不拿 min..max 瞎猜）。旧索引版会在这里退回数值区间，导致
+  // /messages 的 marker 行显示「仍有 4 条待恢复」，而 restore 直算认为已完成。
   const notices = index.noticesByMarker.get(markerSeq) || []
   const restored = new Set()
   let legacy = false
@@ -1378,7 +1410,7 @@ export function planRevertFromEvents(events, targetSeq) {
   // 0.14.0 护栏：marker 不是对话，不能被回滚（否则产生自噬的空 replace 记录）。
   const targetEvent = (events ?? []).find(e => e && e.seq === targetSeq)
   if (isMarkerEvent(targetEvent)) {
-    throw new OpsError(`seq ${targetSeq} is a revert/delete marker, not a message — restore it instead of reverting it`, 409)
+    throw new OpsError(markerTargetRejection(targetSeq, targetEvent, 'revert'), 409)
   }
   if (readReplaceOp(targetEvent) !== null) {
     // 宿主自己的 replace 事件（compaction checkpoint / 系统提示改写 / tool 改写）
@@ -1423,7 +1455,7 @@ export function planDeleteFromEvents(events, seq) {
   // 存在但被遮蔽/非消息 → 409。旧实现两者都报 409「not visible」。
   if (!targetEvent) throw new OpsError(`seq ${seq} not found in this session log`, 404)
   if (isMarkerEvent(targetEvent)) {
-    throw new OpsError(`seq ${seq} is a revert/delete marker, not a message — restore it instead of deleting it`, 409)
+    throw new OpsError(markerTargetRejection(seq, targetEvent, 'delete'), 409)
   }
   if (readReplaceOp(targetEvent) !== null) {
     throw new OpsError(`seq ${seq} is a host surface rewrite, not a message — refusing to delete it`, 409)

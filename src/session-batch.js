@@ -16,7 +16,7 @@
 import { OpsError } from './ops-core.js'
 import { isSessionId } from './session-file.js'
 import { buildLineageIndex, subagentDescendantsOf } from './session-cascade.js'
-import { deleteSessionToTrash, purgeSessionDirect } from './session-trash.js'
+import { deleteSessionToTrash, purgeSessionDirect, restoreTrash, preflightCascadeRoot, preflightCascadeChildren } from './session-trash.js'
 
 /** 单次批量删除的条目上限。 */
 export const MAX_BATCH_ITEMS = 200
@@ -68,7 +68,9 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
   const checked = new Set()
 
   const record = (sessionId, patch) => {
-    results.push({ sessionId, ...patch })
+    const row = { sessionId, ...patch }
+    results.push(row)
+    return row
   }
 
   /** 删除一个会话并把结果归入三类之一。 */
@@ -90,7 +92,21 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
             ...opts,
             cascade: false,
             ...(extra && extra.cascadeOf ? { cascadeOf: extra.cascadeOf, skipTitleCheck: true } : {}),
+            ...(extra && extra.preArchived ? { __preArchived: extra.preArchived } : {}),
           })
+      if (purge && out.degraded && extra && extra.cascadeOf) {
+        // 子会话仍被宿主加载且无法摘除：不能当作成功继续删根（会留下孤儿/半删除）。
+        const row = {
+          sessionId,
+          ok: false,
+          status: 409,
+          error: `subagent session ${sessionId} is still loaded by the host and could not be detached`,
+          ...(extra.cascadeOf ? { cascadeOf: extra.cascadeOf } : {}),
+          ...(extra.role ? { role: extra.role } : {}),
+        }
+        record(sessionId, row)
+        return row
+      }
       deleted.add(sessionId)
       const row = {
         sessionId,
@@ -101,8 +117,7 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
         ...(extra && extra.cascadeOf ? { cascadeOf: extra.cascadeOf } : {}),
         ...(extra && extra.role ? { role: extra.role } : {}),
       }
-      record(sessionId, row)
-      return row
+      return record(sessionId, row)
     } catch (error) {
       // 单条失败不影响其它条目：状态码与文案沿用单条删除的（409 运行中 / 404 不存在 …）。
       const row = {
@@ -113,9 +128,28 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
         ...(extra && extra.cascadeOf ? { cascadeOf: extra.cascadeOf } : {}),
         ...(extra && extra.role ? { role: extra.role } : {}),
       }
-      record(sessionId, row)
-      return row
+      return record(sessionId, row)
     }
+  }
+
+  const restoreTrashedChildren = async (processed) => {
+    const failures = []
+    for (const item of processed.slice().reverse()) {
+      try {
+        await restoreTrash(ctx, item.trashId)
+        const row = item.row
+        if (row) {
+          row.ok = true
+          row.kind = 'warning'
+          row.warning = 'subagent-restored-after-root-failure'
+          row.restored = true
+          delete row.trashId
+        }
+      } catch {
+        failures.push(item.sessionId)
+      }
+    }
+    return failures
   }
 
   for (const item of items) {
@@ -126,28 +160,90 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
       continue
     }
     const lineage = subagentDescendantsOf(index, item.sessionId)
+    const hasDescendants = lineage.descendants.length > 0
+    let preflight = {}
+    if (hasDescendants) {
+      // 0.80.2（atomicity）：删任何子代理前先做根/子代可拒绝性预检；回收站模式的根
+      // 预归档也在这里，archive 被拒时子代理零改动。
+      try {
+        preflight = await preflightCascadeRoot(ctx, item.sessionId, item.expectedTitle, { mode, skipTitleCheck: false })
+        if (preflight.degraded) {
+          // 根 live 且不可摘除：只取根的降级结果（不动文件），子代理零改动。
+          await removeOne(item.sessionId, item.expectedTitle, { role: 'root' })
+          continue
+        }
+        preflightCascadeChildren(ctx, lineage.descendants, { mode })
+      } catch (error) {
+        const status = error && Number.isSafeInteger(error.status) ? error.status : 500
+        const message = error && error.message ? error.message : String(error)
+        if (!checked.has(item.sessionId)) {
+          checked.add(item.sessionId)
+          record(item.sessionId, { sessionId: item.sessionId, ok: false, status, error: message, role: 'root' })
+        }
+        continue
+      }
+    }
+    const processedChildren = []
     // 深先：先删叶子，成功后再删根 —— 中途失败时留下的是「根还在、少部分子已删」，
     // 比「根没了、子成孤儿」可恢复得多（用户在回收站还能把子恢复回去）。
     let descendantFailure = null
     for (const childId of lineage.descendants) {
       const row = await removeOne(childId, '', { cascadeOf: item.sessionId, role: 'descendant' })
-      if (row && row.ok === false && descendantFailure === null) descendantFailure = row
+      if (row && row.ok === false) {
+        if (row.status === 404) {
+          // 子代理已经被别处删掉 / 只剩 0.4 删除残留：没有东西需要级联，不阻断根会话。
+          row.ok = true
+          row.kind = 'warning'
+          row.warning = 'subagent-already-gone'
+          delete row.status
+          delete row.error
+        } else if (descendantFailure === null) {
+          descendantFailure = row
+        }
+      } else if (row && row.ok === true && typeof row.trashId === 'string') {
+        processedChildren.push({ sessionId: childId, trashId: row.trashId, row })
+      }
     }
     if (descendantFailure !== null) {
-      // 子代理没删掉时不能删根，否则又留下一个没有父会话的子代理孤儿。
+      // 子代理没删掉时不能删根，否则又留下一个没有父会话的子代理孤儿；
+      // 已移入回收站的兄弟子代理恢复回去，并回滚根预归档，保持零改动。
+      const restoreFailures = await restoreTrashedChildren(processedChildren)
+      if (preflight && typeof preflight.rollback === 'function') await preflight.rollback()
       if (!checked.has(item.sessionId)) {
         checked.add(item.sessionId)
+        const base = `not deleted because subagent session ${descendantFailure.sessionId} could not be deleted: ${descendantFailure.error}`
         record(item.sessionId, {
           sessionId: item.sessionId,
           ok: false,
           status: descendantFailure.status || 409,
-          error: `not deleted because subagent session ${descendantFailure.sessionId} could not be deleted: ${descendantFailure.error}`,
+          error: restoreFailures.length > 0
+            ? `${base}; rolled-back subagent restore failed: ${restoreFailures.join(', ')}`
+            : base,
           role: 'root',
         })
       }
       continue
     }
-    await removeOne(item.sessionId, item.expectedTitle, { role: 'root' })
+    const rootRow = await removeOne(item.sessionId, item.expectedTitle, {
+      role: 'root',
+      ...(preflight && preflight.preArchived ? { preArchived: preflight.preArchived } : {}),
+    })
+    if (rootRow && rootRow.ok === false) {
+      // 根失败：把已进回收站的子代理恢复回 sessions/，并回滚根预归档。
+      const restoreFailures = await restoreTrashedChildren(processedChildren)
+      if (preflight && typeof preflight.rollback === 'function') await preflight.rollback()
+      if (restoreFailures.length > 0) {
+        results.push({
+          sessionId: item.sessionId,
+          ok: true,
+          kind: 'warning',
+          warning: 'subagent-restore-failed',
+          sessions: restoreFailures.slice(),
+          role: 'root',
+        })
+      }
+      continue
+    }
     if (lineage.forks.length > 0) {
       results.push({ sessionId: item.sessionId, ok: true, kind: 'note', forks: lineage.forks.slice(), role: 'root' })
     }

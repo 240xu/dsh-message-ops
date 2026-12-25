@@ -96,6 +96,90 @@ export function workspaceRegistryOf(ctx) {
 }
 
 /**
+ * 工作区实体是否仍把 `variants` 中的某个拼写算作成员。
+ *
+ * 0.4 的 `workspace.accounts(id)` 读取 durable 记录（即使 header 还没进索引也
+ * 返回 true）；0.3 没有 `accounts`，退回 `sessionIds` 投影。
+ * @param {object} entity workspace 实体
+ * @param {string[]} variants 会话 id 的两种拼写
+ * @returns {boolean} 任一拼写被该工作区记账时为 true
+ */
+export function workspaceAccounts(entity, variants) {
+  if (!entity || typeof entity !== 'object') return false
+  if (typeof entity.accounts === 'function') {
+    for (const variant of variants) {
+      try {
+        if (entity.accounts(variant) === true) return true
+      } catch {
+        /* 老实体/关闭的域：继续看投影 */
+      }
+    }
+  }
+  const ids = Array.isArray(entity.sessionIds) ? entity.sessionIds : []
+  return variants.some(variant => ids.includes(variant))
+}
+
+/**
+ * 收集可能与某会话相关的 workspace 实体：`registry.list()` 的全部实体 +
+ * 清单点名的 workspace id（`registry.get`）+ 0.4 的 `resolveBySession`。
+ * @param {object|null} registry workspace registry
+ * @param {string[]} variants 会话 id 的两种拼写
+ * @param {string[]} [workspaceIds] 清单/元数据记录的 workspace id
+ * @returns {object[]} 去重后的 workspace 实体
+ */
+export function workspaceEntitiesFor(registry, variants, workspaceIds = []) {
+  const seen = new Set()
+  const entities = []
+  const add = (entity) => {
+    if (!entity || typeof entity !== 'object' || seen.has(entity)) return
+    seen.add(entity)
+    entities.push(entity)
+  }
+  if (!registry) return entities
+  if (typeof registry.list === 'function') {
+    try {
+      const listed = registry.list()
+      if (Array.isArray(listed)) for (const workspace of listed) add(workspace)
+    } catch {
+      /* registry 未启动：降级路径会处理 */
+    }
+  }
+  if (typeof registry.get === 'function') {
+    for (const wid of Array.isArray(workspaceIds) ? workspaceIds : []) {
+      if (typeof wid !== 'string' || wid === '') continue
+      try {
+        add(registry.get(wid))
+      } catch {
+        /* 该 workspace 不可读：由调用方决定降级/告警 */
+      }
+    }
+  }
+  if (typeof registry.resolveBySession === 'function') {
+    for (const variant of variants) {
+      try {
+        add(registry.resolveBySession(variant))
+      } catch {
+        /* 不在 registry 里或未启动 */
+      }
+    }
+  }
+  return entities
+}
+
+/**
+ * 记录一次「降级直写」告警：调用方走了持久表/旧路径而没有官方 registry API。
+ * 与 `noteMetaFailure` 不同，这不是失败，而是明确告知元数据同步方式降级。
+ * @param {string[]} warnings 收集数组（就地 push）
+ * @param {string} what 降级的元数据项
+ * @param {string} detail 原因/影响（面向排障）
+ * @returns {void}
+ */
+export function noteMetaDegraded(warnings, what, detail) {
+  warnings.push(`${what}: degraded: ${detail}`)
+  console.warn('[message-ops] metadata update degraded:', what, detail)
+}
+
+/**
  * 收集「元数据清理/恢复」失败的告警（0.43.1，srv-audit D15）。
  *
  * 旧实现每个 `table.delete/put`、`global.set` 各自 `try/catch{}` —— 失败被吞掉，
@@ -159,9 +243,19 @@ export async function purgeHostMetadata(ctx, manifest) {
   }
 
   const ws = workspaceDomain(ctx)
+  const registry = workspaceRegistryOf(ctx)
   const workspaceIds = new Set(
     (Array.isArray(manifest.workspaceIds) ? manifest.workspaceIds : []).filter(wid => typeof wid === 'string' && wid),
   )
+  // registry.list()/resolveBySession 能发现清单没记、或 storageDomain 尚未打开
+  // 时的成员关系（0.4 实体有 accounts）；只增加候选，不会误删其它工作区的会话。
+  if (registry) {
+    for (const entity of workspaceEntitiesFor(registry, keys, [...workspaceIds])) {
+      if (entity && typeof entity.id === 'string' && entity.id !== '' && workspaceAccounts(entity, keys)) {
+        workspaceIds.add(entity.id)
+      }
+    }
+  }
   let residueSeen = false
   if (ws && typeof ws.table === 'function') {
     try {
@@ -185,7 +279,6 @@ export async function purgeHostMetadata(ctx, manifest) {
     }
   }
 
-  const registry = workspaceRegistryOf(ctx)
   if (!registry) {
     // 没有 registry 服务就没有内存副本要同步；但也不能直接改文件（宿主可能有
     // 不可见的 registry 实例，下一次落盘会覆盖）。只把残留说清楚。
@@ -201,6 +294,10 @@ export async function purgeHostMetadata(ctx, manifest) {
     let entity = null
     try {
       entity = typeof registry.get === 'function' ? registry.get(wid) : null
+      if (!entity && typeof registry.list === 'function') {
+        const listed = registry.list()
+        if (Array.isArray(listed)) entity = listed.find(workspace => workspace && workspace.id === wid) || null
+      }
     } catch (error) {
       noteMetaFailure(warnings, `workspace ${wid} lookup`, error)
     }
