@@ -157,6 +157,8 @@ test('多 marker：丢弃按 marker 逐个下 POST（各自的 seq）', async ()
     await h.settle()
     assert.deepEqual(be.state.restoreBodies.map(b => b.seq), [30, 40], '两个 marker 各一次 POST')
     assert.ok(be.state.restoreBodies.every(b => b.discard === true))
+    assert.ok(be.state.restoreBodies.every(b => typeof b.opId === 'string' && b.opId.length > 0), '丢弃请求必须带 opId')
+    assert.equal(new Set(be.state.restoreBodies.map(b => b.opId)).size, 2, '不同 marker 的丢弃动作必须使用不同 opId')
   } finally {
     h.dispose()
   }

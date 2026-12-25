@@ -893,6 +893,27 @@ test('⑮ 广播 session-delete 命中本面板会话时，面板关闭且不再
 })
 
 // ---------------------------------------------------------------------------
+// ⑰ 插件卸载：发送端 BroadcastChannel 必须 close 并置空（不泄漏）
+// ---------------------------------------------------------------------------
+test('⑰ 插件卸载：sender BroadcastChannel 被 close；组件卸载 + ctx 清理后本页零残留通道', async () => {
+  const timers = debounceTimers()
+  const server = makeServer({ sid: SID, rows: [row(1, 'user'), row(2, 'assistant'), row(3, 'user')], cursor: 7 })
+  const tab = oneTab(server)
+  try {
+    tab.h.mount(tab.h.component(PANEL_ID), {})
+    await openPanel(tab.h)
+    await revertViaPanel(tab.h, 2, server)
+    assert.ok(channelsOf(tab.hub, 'B').length > 0, '前置：面板/注入器已建立接收通道，落盘应建立 sender 通道')
+    tab.h.unmount()
+    tab.h.unload()
+    assert.equal(channelsOf(tab.hub, 'B').length, 0, '卸载后本页 sender 与所有接收通道都必须 close')
+  } finally {
+    tab.dispose()
+    timers.restore()
+  }
+})
+
+// ---------------------------------------------------------------------------
 // ⑯ 广播刷新后必须自己跑 scan：被回滚的就地编辑器要当场关闭并保存文本，
 //    不能藏在 hidden 块里等下一次用户滚动/hover 才结算
 // ---------------------------------------------------------------------------

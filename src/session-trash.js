@@ -79,7 +79,9 @@ function findAllSessionDirs(sessionId) {
     for (const variant of variants) {
       const dir = path.join(root, slug.name, variant)
       try {
-        if (fs.statSync(dir).isDirectory() && !found.some(x => x.dir === dir)) {
+        // 与 session-file.findSessionDirs 同口径（sec L4）：用 lstat 拒绝符号链接会话目录。
+        const st = fs.lstatSync(dir)
+        if (st.isDirectory() && !st.isSymbolicLink() && !found.some(x => x.dir === dir)) {
           found.push({ dir, slug: slug.name, name: variant })
         }
       } catch {
@@ -263,6 +265,34 @@ export async function resolveDeleteConfirmation(ctx, sessionId) {
   const eventTitle = await eventTitleOf(dirs[0].dir, dirs[0].logPath)
   const title = resolveSessionTitle(ctx, sessionId, { eventTitle, dir: dirs[0].dir, logPath: dirs[0].logPath }) || sessionId
   return { dirs, meta, title, confirmTitle: title }
+}
+
+/**
+ * live 无磁盘目录会话（宿主只在 flush 时建文件）的确认信息。
+ *
+ * 没有日志/header 可读，标题回退链与 `resolveSessionTitle` 的无目录分支一致：
+ * 投影行标题 → sessionId。仍然走同一套严格标题校验，不跳过用户确认保护。
+ * @param {object} ctx 插件上下文
+ * @param {string} sessionId 会话 id
+ * @returns {{dirs:Array, meta:object, title:string, confirmTitle:string}}
+ */
+function resolveLiveNoDirConfirmation(ctx, sessionId) {
+  const meta = readMetadata(ctx, sessionId)
+  const title = titleOfRow(meta.projRow) || sessionId
+  return { dirs: [], meta, title, confirmTitle: title }
+}
+
+/**
+ * purge 路径共用的确认信息：有磁盘目录时走完整标题链（与 `/messages` 同源）；
+ * live 无目录会话走专用回退，不再因为 `findAllSessionDirs` 为空而恒 404。
+ * @param {object} ctx 插件上下文
+ * @param {string} sessionId 会话 id
+ * @param {Array} dirs `findAllSessionDirs` 的结果
+ * @returns {Promise<{dirs:Array, meta:object, title:string, confirmTitle:string}>}
+ */
+async function resolvePurgeConfirmation(ctx, sessionId, dirs) {
+  if (dirs.length === 1) return await resolveDeleteConfirmation(ctx, sessionId)
+  return resolveLiveNoDirConfirmation(ctx, sessionId)
 }
 
 function readMetadata(ctx, sessionId) {
@@ -868,8 +898,10 @@ function assertTrashId(trashId) {
  * srv-audit D10：旧实现 `readManifest` 对损坏清单抛 500，`listTrash` 却用 `continue`
  * 吞掉 → 条目永久隐身且无法 purge；purge 自身也因 500 无法清理。三个调用方统一用
  * `{ corrupt: true }` 分支处理损坏条目（按目录名可见 / 可清）。
+ * 可解析但缺少必需字段（sessionId / 单目录 rel 等）的清单同样归入 corrupt，
+ * 避免 `{}` 之类的对象渗入 `withSessionLock(undefined)` 或恢复/清理路径。
  * @param {string} trashId 回收站条目名（必须匹配 TRASH_ID_RE）
- * @returns {{manifest: object} | {corrupt: true}} 清单，或「清单不可用」标记
+ * @returns {{manifest: object} | {corrupt: true, reason?: string}} 清单，或「清单不可用」标记
  * @throws {OpsError} 条目目录不存在时 404
  */
 function readManifestEntry(trashId) {
@@ -890,11 +922,54 @@ function readManifestEntry(trashId) {
   }
   try {
     const parsed = JSON.parse(raw)
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { manifest: parsed }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if (!isSessionId(parsed.sessionId)) return { corrupt: true, reason: 'its sessionId is not a session id' }
+      const state = typeof parsed.state === 'string' && parsed.state ? parsed.state : 'trashed'
+      // 旧版 pending-move 清单可能省略 dirs（恢复只需 unarchive）；其它状态必须
+      // 描述唯一会话目录，dirs 一出现就必须合法。
+      if (parsed.dirs !== undefined || state !== 'pending-move') {
+        const problem = manifestTargetProblem(parsed)
+        if (problem) return { corrupt: true, reason: problem }
+      }
+      return { manifest: parsed }
+    }
   } catch {
     /* 落到损坏分支 */
   }
   return { corrupt: true }
+}
+
+/**
+ * 校验清单的目标目录形状（sessionId + 唯一 rel 目录）。
+ * @param {object} manifest 回收站清单
+ * @returns {string|null} 问题原因；合法时 null
+ */
+function manifestTargetProblem(manifest) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    return 'it does not describe exactly one session directory'
+  }
+  if (!isSessionId(manifest.sessionId)) return 'its sessionId is not a session id'
+  if (!Array.isArray(manifest.dirs) || manifest.dirs.length !== 1) {
+    return 'it does not describe exactly one session directory'
+  }
+  const dir = manifest.dirs[0]
+  const raw = dir && typeof dir === 'object' ? dir.rel : null
+  if (typeof raw !== 'string' || raw.length === 0 || path.isAbsolute(raw)) {
+    return 'its directory entry is not a relative path'
+  }
+  const parts = raw.split(/[\\/]+/)
+  if (parts.length !== 2 || parts.some(part => !part || part === '.' || part === '..')) {
+    return 'its directory entry is not <project>/<session>'
+  }
+  if (!sessionIdVariants(manifest.sessionId).includes(parts[1])) {
+    return 'its directory entry does not match its sessionId'
+  }
+  const root = path.resolve(sessionsRoot())
+  const target = path.join(root, ...parts)
+  if (!target.startsWith(root + path.sep)) {
+    return 'its directory entry escapes the sessions root'
+  }
+  return null
 }
 
 /**
@@ -993,7 +1068,7 @@ function isArchivedByVariant(registry, variants) {
  * @param {string} sessionId 会话 id（任一拼写）
  * @returns {Promise<string>} 实际生效的拼写
  */
-async function unarchiveByVariant(registry, sessionId) {
+export async function unarchiveByVariant(registry, sessionId) {
   const variants = sessionIdVariants(sessionId)
   const archived = (() => {
     try {
@@ -1160,7 +1235,7 @@ export async function preflightCascadeRoot(ctx, sessionId, confirmTitle, opts = 
   if (rootDirs.length > 1) throw ambiguousSessionError(rootDirs.length)
   if (rootRunning) throw new OpsError('session is running; stop it first', 409)
   if (!skipTitleCheck) {
-    const { confirmTitle: expected } = await resolveDeleteConfirmation(ctx, sessionId)
+    const { confirmTitle: expected } = await resolvePurgeConfirmation(ctx, sessionId, rootDirs)
     if (String(confirmTitle == null ? '' : confirmTitle).trim() !== expected) {
       throw new OpsError(`title mismatch: type "${expected}" to delete`, 400)
     }
@@ -1645,9 +1720,9 @@ export async function listTrash(ctx, { purgeExpired = false, now = Date.now() } 
       const timing = corruptEntryTiming(name.name)
       if (purgeExpired && timing.expiresAt !== null && timing.expiresAt <= now) {
         try {
-          fs.rmSync(entryPath, { recursive: true, force: true })
-        } catch {
-          /* retry next time */
+          await purgeCorruptEntry(ctx, name.name)
+        } catch (error) {
+          console.warn('[message-ops] corrupt trash entry auto-cleanup failed:', name.name, String((error && error.message) || error))
         }
         continue
       }
@@ -1745,7 +1820,9 @@ export async function sweepDeferredPurges(ctx) {
         leftover = [String((error && error.message) || error)]
       }
       // 上限 3 次：永久的「本宿主没有该服务」不该把这个已删会话的条目永久挂在回收站里。
-      const attempts = Number.isSafeInteger(manifest.metaAttempts) ? manifest.metaAttempts : 0
+      // metaAttempts 是磁盘上的不可信字段：数字字符串/畸形值先归一化，避免字符串拼接
+      // （'0' + 1 = '01'）让计数永远到不了上限。
+      const attempts = normalizeMetaAttempts(manifest.metaAttempts)
       if (metadataLeftBehind && attempts + 1 >= 3) {
         console.warn(
           '[message-ops] deferred purge: host metadata could not be cleaned after ' +
@@ -1760,7 +1837,7 @@ export async function sweepDeferredPurges(ctx) {
       }
       if (metadataLeftBehind) {
         try {
-          const retry = { ...manifest, purgePending: true, metaPending: true, metaAttempts: (manifest.metaAttempts || 0) + 1 }
+          const retry = { ...manifest, purgePending: true, metaPending: true, metaAttempts: attempts + 1 }
           writeManifest(path.join(root, name.name), retry)
         } catch {
           /* 清单都写不进去就只剩文件删除，下次启动仍会尝试 */
@@ -1775,6 +1852,21 @@ export async function sweepDeferredPurges(ctx) {
     }
   }
   return { swept, retryNeeded: retryNeeded.size > 0 }
+}
+
+/**
+ * 归一化清单里的 metaAttempts：只接受非负安全整数或十进制数字字符串，
+ * 其余（负值/小数/乱码/NaN）一律按 0 处理，保证重试计数始终是数字且单调递增。
+ * @param {unknown} value 清单里的 metaAttempts
+ * @returns {number} 非负安全整数
+ */
+function normalizeMetaAttempts(value) {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? value : 0
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim())
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0
+  }
+  return 0
 }
 
 /**
@@ -1807,33 +1899,158 @@ function corruptManifestError(reason, action) {
  * @throws {OpsError} 409 = 清单形状损坏
  */
 function restoreTarget(manifest, action = 'restore') {
-  if (!manifest || !Array.isArray(manifest.dirs) || manifest.dirs.length !== 1) {
-    throw corruptManifestError('it does not describe exactly one session directory', action)
-  }
-  if (!isSessionId(manifest.sessionId)) {
-    throw corruptManifestError('its sessionId is not a session id', action)
-  }
-  const raw = manifest.dirs[0].rel
-  if (typeof raw !== 'string' || raw.length === 0 || path.isAbsolute(raw)) {
-    throw corruptManifestError('its directory entry is not a relative path', action)
-  }
-  const parts = raw.split(/[\\/]+/)
-  if (parts.length !== 2 || parts.some(part => !part || part === '.' || part === '..')) {
-    throw corruptManifestError('its directory entry is not <project>/<session>', action)
-  }
-  if (!sessionIdVariants(manifest.sessionId).includes(parts[1])) {
-    throw corruptManifestError('its directory entry does not match its sessionId', action)
-  }
+  const problem = manifestTargetProblem(manifest)
+  if (problem) throw corruptManifestError(problem, action)
+  const parts = manifest.dirs[0].rel.split(/[\\/]+/)
   const root = path.resolve(sessionsRoot())
   const target = path.join(root, ...parts)
-  if (!target.startsWith(root + path.sep)) {
-    throw corruptManifestError('its directory entry escapes the sessions root', action)
-  }
   return { rel: path.join(...parts), target }
 }
 
 /** 会话日志文件名（与 `session-file.findSessionDirs` 的探测序列同源）。 */
 const SESSION_LOG_NAMES = ['session.v4.jsonl.zstd', 'session.v3.jsonl.zstd', 'session.jsonl.zstd']
+
+/**
+ * 损坏/畸形条目里尽量恢复 sessionId 与 workspaceIds（用于清理宿主元数据）。
+ * 来源优先级：可解析清单里的合法 sessionId → 载荷目录/日志 header → 清单 dirs 末段。
+ * 只读取，不修改任何文件。
+ * @param {string} trashId 回收站条目名
+ * @returns {{sessionId: string|null, workspaceIds: string[], title: string|null}}
+ */
+function recoverCorruptEntryInfo(trashId) {
+  const entryRoot = path.join(trashRoot(), trashId)
+  let sessionId = null
+  let workspaceIds = []
+  let title = null
+  let manifestDirSessionId = null
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(entryRoot, 'manifest.json'), 'utf8'))
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if (isSessionId(parsed.sessionId)) sessionId = parsed.sessionId
+      if (Array.isArray(parsed.workspaceIds)) {
+        workspaceIds = parsed.workspaceIds.filter(id => typeof id === 'string' && id !== '')
+      }
+      if (typeof parsed.title === 'string' && parsed.title.trim()) title = parsed.title.trim()
+      if (Array.isArray(parsed.dirs) && parsed.dirs.length === 1) {
+        const raw = parsed.dirs[0] && parsed.dirs[0].rel
+        if (typeof raw === 'string') {
+          const parts = raw.split(/[\\/]+/)
+          const candidate = parts[parts.length - 1]
+          if (isSessionId(candidate)) manifestDirSessionId = candidate
+        }
+      }
+    }
+  } catch {
+    /* 清单不可读：继续尝试载荷 */
+  }
+  if (!sessionId) {
+    const dataRoot = path.join(entryRoot, 'data')
+    let pathCandidate = null
+    let headerCandidate = null
+    let slugs = []
+    try {
+      slugs = fs.readdirSync(dataRoot, { withFileTypes: true })
+    } catch {
+      /* 没有载荷目录 */
+    }
+    for (const slug of slugs) {
+      if (!slug.isDirectory()) continue
+      const slugDir = path.join(dataRoot, slug.name)
+      let entries = []
+      try {
+        entries = fs.readdirSync(slugDir, { withFileTypes: true })
+      } catch {
+        continue
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue
+        if (!pathCandidate && isSessionId(entry.name)) pathCandidate = entry.name
+        if (headerCandidate) continue
+        const sessionDir = path.join(slugDir, entry.name)
+        for (const logName of SESSION_LOG_NAMES) {
+          const logPath = path.join(sessionDir, logName)
+          try {
+            const st = fs.lstatSync(logPath)
+            if (!st.isFile() || st.isSymbolicLink()) continue
+            const header = readSessionHeader(logPath)
+            if (header && isSessionId(header.id)) {
+              headerCandidate = header.id
+              break
+            }
+          } catch {
+            /* 探测下一个日志文件名 */
+          }
+        }
+      }
+    }
+    sessionId = headerCandidate || pathCandidate || manifestDirSessionId
+  }
+  return { sessionId, workspaceIds, title }
+}
+
+/**
+ * 删除一个损坏条目并尽量清理宿主元数据（调用方已持有或不需要会话锁）。
+ * @param {object} ctx 插件上下文
+ * @param {string} trashId 回收站条目名
+ * @param {{sessionId:string|null, workspaceIds:string[]}} info 恢复出的条目信息
+ * @returns {Promise<{ok:true, trashId:string, corrupt:true, warnings?:string[]}>}
+ */
+async function purgeCorruptEntryUnderLock(ctx, trashId, info) {
+  const entryRoot = path.join(trashRoot(), trashId)
+  try {
+    fs.rmSync(entryRoot, { recursive: true, force: true })
+  } catch (error) {
+    throw storageError('purge trash entry', 'the trash entry', error)
+  }
+  const warnings = []
+  if (info && info.sessionId) {
+    try {
+      const metaWarnings = await purgeHostMetadata(ctx, {
+        sessionId: info.sessionId,
+        workspaceIds: Array.isArray(info.workspaceIds) ? info.workspaceIds : [],
+      })
+      if (Array.isArray(metaWarnings)) warnings.push(...metaWarnings)
+    } catch (error) {
+      warnings.push(`host metadata: ${String((error && error.message) || error)}`)
+    }
+  } else {
+    warnings.push('sessionId could not be recovered from the corrupt trash entry; host metadata was left in place')
+  }
+  if (warnings.length > 0) {
+    console.warn('[message-ops] corrupt trash entry purged with warnings:', trashId, warnings.join('; '))
+  }
+  return { ok: true, trashId, corrupt: true, ...(warnings.length > 0 ? { warnings } : {}) }
+}
+
+/**
+ * 按 id 清理损坏条目：恢复出的合法 sessionId 用于串行锁 + 清宿主元数据；
+ * 恢复不出 sessionId 时不调用 `withSessionLock(undefined)`，直接按目录名清理。
+ * @param {object} ctx 插件上下文
+ * @param {string} trashId 回收站条目名
+ * @param {{signal?: AbortSignal, timeoutMs?: number, force?: boolean}} [opts] 会话锁选项
+ * @returns {Promise<object>} 清理结果
+ */
+async function purgeCorruptEntry(ctx, trashId, opts) {
+  const info = recoverCorruptEntryInfo(trashId)
+  if (!info.sessionId) return await purgeCorruptEntryUnderLock(ctx, trashId, info)
+  return await withSessionLock(
+    info.sessionId,
+    async () => {
+      let fresh
+      try {
+        fresh = readManifestEntry(trashId)
+      } catch (error) {
+        if (error instanceof OpsError && error.status === 404) throw error
+        fresh = { corrupt: true }
+      }
+      if (!fresh.corrupt) {
+        return await purgeTrashUnderLock(ctx, trashId, fresh.manifest, { force: Boolean(opts && opts.force === true) })
+      }
+      return await purgeCorruptEntryUnderLock(ctx, trashId, recoverCorruptEntryInfo(trashId))
+    },
+    opts,
+  )
+}
 
 /**
  * 载荷不可恢复时的统一错误（与清单损坏同族：409 + 出口「purge by id」）。
@@ -1914,13 +2131,13 @@ function assertRestorablePayload(source, sessionId) {
 export async function restoreTrash(ctx, trashId, opts) {
   const peek = readManifestEntry(trashId)
   // D10：清单损坏时恢复无从下手，但必须给明确出口（旧实现是 500「corrupt trash manifest」）。
-  if (peek.corrupt) throw new OpsError('trash entry is corrupt (unreadable manifest); purge it by id instead of restoring', 409)
+  if (peek.corrupt) throw corruptManifestError(peek.reason || 'unreadable manifest', 'restore')
   // 先读清单只为拿到 sessionId 参与会话锁；**真正执行的清单必须在锁内重读** ——
   // 0.52.1（disk-audit）：锁外快照可能落后（delete 正把 state=moving 推进到 trashed），
   // 用快照决策会在锁内动作时按旧状态做错事（实测：清单已变 moving 仍把目录搬回去）。
   return withSessionLock(peek.manifest.sessionId, () => {
     const fresh = readManifestEntry(trashId)
-    if (fresh.corrupt) throw new OpsError('trash entry is corrupt (unreadable manifest); purge it by id instead of restoring', 409)
+    if (fresh.corrupt) throw corruptManifestError(fresh.reason || 'unreadable manifest', 'restore')
     return restoreTrashUnderLock(ctx, trashId, fresh.manifest)
   }, opts)
 }
@@ -2062,23 +2279,13 @@ export async function purgeTrash(ctx, trashId, opts) {
   // D10：清单损坏时 sessionId 不可知（也就不可能再有会话锁）；按目录名删除是唯一能让
   // 损坏条目退出回收站的方式（旧实现读清单 500，条目永远清不掉）。
   if (peek.corrupt) {
-    try {
-      fs.rmSync(path.join(trashRoot(), trashId), { recursive: true, force: true })
-    } catch (error) {
-      throw storageError('purge trash entry', 'the trash entry', error)
-    }
-    return { ok: true, trashId, corrupt: true }
+    return await purgeCorruptEntry(ctx, trashId, opts)
   }
   // 同 restoreTrash：锁外快照只用于拿 sessionId，执行用锁内重读的清单。
   return withSessionLock(peek.manifest.sessionId, () => {
     const fresh = readManifestEntry(trashId)
     if (fresh.corrupt) {
-      try {
-        fs.rmSync(path.join(trashRoot(), trashId), { recursive: true, force: true })
-      } catch (error) {
-        throw storageError('purge trash entry', 'the trash entry', error)
-      }
-      return { ok: true, trashId, corrupt: true }
+      return purgeCorruptEntryUnderLock(ctx, trashId, recoverCorruptEntryInfo(trashId))
     }
     return purgeTrashUnderLock(ctx, trashId, fresh.manifest, {
       force: Boolean(opts && opts.force === true),
@@ -2339,7 +2546,7 @@ export async function purgeSessionDirect(ctx, sessionId, confirmTitle, opts) {
       if (rootRunning) throw new OpsError('session is running; stop it first', 409)
       const skipTitleCheck = !!(opts && opts.skipTitleCheck === true)
       if (!skipTitleCheck) {
-        const { confirmTitle: expected } = await resolveDeleteConfirmation(ctx, sessionId)
+        const { confirmTitle: expected } = await resolvePurgeConfirmation(ctx, sessionId, rootDirs)
         if (String(confirmTitle == null ? '' : confirmTitle).trim() !== expected) {
           throw new OpsError(`title mismatch: type "${expected}" to delete`, 400)
         }
@@ -2415,7 +2622,7 @@ async function purgeSessionDirectUnderLock(ctx, sessionId, confirmTitle, opts) {
   if (running) throw new OpsError('session is running; stop it first', 409)
 
   const skipTitleCheck = !!(opts && opts.skipTitleCheck === true)
-  const { meta, title, confirmTitle: expected } = await resolveDeleteConfirmation(ctx, sessionId)
+  const { meta, title, confirmTitle: expected } = await resolvePurgeConfirmation(ctx, sessionId, dirs)
   if (!skipTitleCheck && String(confirmTitle == null ? '' : confirmTitle).trim() !== expected) {
     throw new OpsError(`title mismatch: type "${expected}" to delete`, 400)
   }

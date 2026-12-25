@@ -22,6 +22,11 @@
      *   它 0 个读取方，留着只会让后来者以为还有一条「最后一次已知」的退路。）
      */
     var __inputActionsBySession = new Map()
+    // 0.80.3（P2-8）：同会话可能同时挂载多个 MsgSlotActions / RevertDock 实例，
+    // 它们共享同一个 InputActions 对象。只按值相等删除会让任一实例卸载就清空
+    // 整条登记；这里按「会话 → 实例 → 引用计数」记录存活实例，当前值取最近
+    // 仍存活的实例（最新挂载优先，卸载后回退到仍在挂载的旧实例）。
+    var __inputActionsLive = new Map()
 
     /** 会话键归一：`session-x` 与 `x` 视为同一会话（宿主两种拼写都会传）。 */
     function sessionKeyOf(sessionId) {
@@ -39,19 +44,47 @@
       return __inputActionsBySession.get(key) || null
     }
 
+    /** 依据存活实例表刷新当前会话的当前 InputActions（空表时删除键）。 */
+    function syncInputActionsCurrent(key) {
+      const live = __inputActionsLive.get(key)
+      if (!live || live.size === 0) {
+        __inputActionsLive.delete(key)
+        __inputActionsBySession.delete(key)
+        return
+      }
+      let latest = null
+      for (const instance of live.keys()) latest = instance
+      if (latest) __inputActionsBySession.set(key, latest)
+      else __inputActionsBySession.delete(key)
+    }
+
     /** 捕获：会话挂载时登记它自己的 InputActions。 */
     function rememberInputActions(sessionId, inputActions) {
       if (!inputActions || typeof inputActions.setDraft !== 'function') return
       const key = sessionKeyOf(sessionId)
       if (key == null) return
-      __inputActionsBySession.set(key, inputActions)
+      let live = __inputActionsLive.get(key)
+      if (!live) {
+        live = new Map()
+        __inputActionsLive.set(key, live)
+      }
+      const count = live.get(inputActions) || 0
+      // 重新登记视为最新挂载：先删再插，保持 Map 插入序即「最近挂载」顺序。
+      if (live.has(inputActions)) live.delete(inputActions)
+      live.set(inputActions, count + 1)
+      syncInputActionsCurrent(key)
     }
 
-    /** 卸载：只在登记的仍是这一个实例时才删，避免把同会话新挂的实例删掉。 */
+    /** 卸载：引用计数归零才移除该实例；不会影响同会话仍在挂载的其它实例。 */
     function forgetInputActions(sessionId, inputActions) {
       const key = sessionKeyOf(sessionId)
       if (key == null) return
-      if (__inputActionsBySession.get(key) === inputActions) __inputActionsBySession.delete(key)
+      const live = __inputActionsLive.get(key)
+      if (!live || !live.has(inputActions)) return
+      const count = live.get(inputActions)
+      if (count > 1) live.set(inputActions, count - 1)
+      else live.delete(inputActions)
+      syncInputActionsCurrent(key)
     }
     var __uiWorkspace = null
     var __currentSessionId = null

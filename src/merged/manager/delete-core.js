@@ -12,8 +12,8 @@
  *
  * @module dsh-session-manager/delete-core
  */
-import { rm, stat, realpath } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { lstat, rm, stat, realpath } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 import {
   OpsError,
   assertSessionId,
@@ -22,6 +22,7 @@ import {
   findSessionDirs,
   isInsideWorkspace,
   pruneEmptyDirs,
+  snapshotParentDirs,
   serviceOf,
   sessionExists,
   sessionsRoot,
@@ -462,11 +463,18 @@ export async function deleteProducedFile(ctx, pathValue, sessionIdValue) {
   const id = assertSessionId(sessionIdValue)
   if (typeof pathValue !== 'string' || pathValue === '') throw new OpsError('path is required', 400, 'bad-request')
   const requested = resolve(pathValue)
+  let entryInfo
+  try {
+    entryInfo = await lstat(requested)
+  } catch {
+    throw new OpsError('file not found (it may already be deleted)', 404, 'file-not-found')
+  }
+  const isSymlink = entryInfo.isSymbolicLink()
   let target = requested
   try {
     target = await realpath(requested)
   } catch {
-    // A vanished file still goes through the fences below before rm is skipped.
+    throw new OpsError('file not found (it may already be deleted)', 404, 'file-not-found')
   }
   let info
   try {
@@ -489,11 +497,26 @@ export async function deleteProducedFile(ctx, pathValue, sessionIdValue) {
     throw new OpsError('only files produced by this session can be deleted', 403, 'not-produced-file')
   }
   const roots = await workspaceRoots(ctx)
+  if (isSymlink) {
+    // Deleting a path whose final component is a symbolic link must remove the
+    // link itself, never the resolved target. Both the link entry and its
+    // resolved target must stay inside a registered workspace.
+    const linkDir = await realpath(dirname(requested))
+    const linkPath = join(linkDir, basename(requested))
+    if (!isInsideWorkspace(roots, linkPath) || !isInsideWorkspace(roots, target)) {
+      throw new OpsError('only files inside a registered workspace can be deleted', 403, 'outside-workspace')
+    }
+    const before = await snapshotParentDirs(linkPath, roots)
+    await rm(linkPath, { force: true })
+    await pruneEmptyDirs(linkPath, roots, before)
+    return { path: linkPath, deleted: true }
+  }
   if (!isInsideWorkspace(roots, target)) {
     throw new OpsError('only files inside a registered workspace can be deleted', 403, 'outside-workspace')
   }
+  const before = await snapshotParentDirs(target, roots)
   await rm(target, { force: true })
-  await pruneEmptyDirs(target, roots)
+  await pruneEmptyDirs(target, roots, before)
   return { path: target, deleted: true }
 }
 

@@ -107,7 +107,13 @@ test('贴条真执行：mount → 加载标记 → 展开 → 按轮恢复（upT
 
     h.click(restoreButtons(h)[0])
     await h.settle()
-    assert.deepEqual(backend.state.restoreBodies[0], { sessionId: SID, seq: 20, upToSeq: 15 }, '按轮恢复必须带 upToSeq')
+    assert.deepEqual(
+      (({ sessionId, seq, upToSeq }) => ({ sessionId, seq, upToSeq }))(backend.state.restoreBodies[0]),
+      { sessionId: SID, seq: 20, upToSeq: 15 },
+      '按轮恢复必须带 upToSeq',
+    )
+    assert.equal(typeof backend.state.restoreBodies[0].opId, 'string', '按轮恢复必须带 opId')
+    assert.ok(backend.state.restoreBodies[0].opId.length > 0)
     assert.match(h.text(), /1 轮待恢复（共 9 条仍被回撤）/, '恢复一轮后计数递减')
   } finally {
     h.dispose()

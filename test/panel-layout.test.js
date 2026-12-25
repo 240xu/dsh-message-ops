@@ -74,8 +74,10 @@ test('滚动锁不得用 position:fixed（会丢滚动位置）', () => {
 
 test('背景隔离三件套齐全：inert + aria-hidden + 焦点回归', () => {
   const src = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
-  // 锚到"背景隔离"那个 effect 的起点（含 inert/aria/焦点回归的那段）
-  const at = src.indexOf("if (!open) return undefined")
+  // 锚到"背景隔离" effect 内的 scrim 起点（含 inert/aria/焦点回归的那段）。
+  // 0.80.3：面板里其它 `if (!open) return undefined` effect 增多，不能再按它定位。
+  const at = src.indexOf('const scrim = scrimRef.current')
+  assert.ok(at > 0, '找不到背景隔离 effect 的 scrim 锚点')
   // 0.58.0 起这段多了「同步聚焦 + 延迟补焦」两段；窗口按内容增长放宽（仍锚定同一 effect）。
   const seg = src.slice(at, at + 7000)
   assert.match(seg, /setAttribute\('inert', ''\)/, '背景节点必须 inert（不可聚焦/点击）')

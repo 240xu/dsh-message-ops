@@ -448,6 +448,7 @@ function loadModule(env, extraRequire) {
 /** 最小 cordis ctx：slots 记录 + 其余服务可注入。 */
 function applyPlugin(api, services = {}) {
   const slots = new Map()
+  const disposers = []
   const ctx = {
     get(name) {
       return Object.hasOwn(services, name) ? services[name] : undefined
@@ -467,7 +468,9 @@ function applyPlugin(api, services = {}) {
       return () => {}
     },
     effect(fn) {
-      return typeof fn === 'function' ? fn() : fn
+      const out = typeof fn === 'function' ? fn() : fn
+      if (typeof out === 'function') disposers.push(out)
+      return out
     },
     slots: {
       inject(_name, fn) {
@@ -480,7 +483,19 @@ function applyPlugin(api, services = {}) {
     },
   }
   api.apply(ctx)
-  return { ctx, slots }
+  return {
+    ctx,
+    slots,
+    unload() {
+      for (const fn of disposers.splice(0).reverse()) {
+        try {
+          fn()
+        } catch {
+          /* noop */
+        }
+      }
+    },
+  }
 }
 
 /** 通过 dock 组件的生产渲染路径设置 `__currentSessionId`（组件 render 时赋值）。 */
@@ -1159,4 +1174,105 @@ test('0.73.0 C：运行中点击回撤 → 本地提示，零 POST', async () =>
     0,
     '运行中不得发必 409 的 POST（必须先提示停止会话）',
   )
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 0.80.3（P2-8）· 纯卸载释放资源；HMR 旧清理不得误杀新实例
+// ═══════════════════════════════════════════════════════════════════════════
+test('1b 纯卸载：注入器 dispose 移除监听 / 断开 MO / 取消滚动 rAF / 清空安装标记，重装仍工作', async () => {
+  const env = freshEnv()
+  const api = loadModule(env)
+  const first = applyPlugin(api)
+  setSession(first.slots, SID_A)
+  const m = buildMessage(env, { kind: 'user', key: '13:input-messageA' })
+  let cancelled = 0
+  let pendingRaf = null
+  env.window.requestAnimationFrame = fn => {
+    pendingRaf = fn
+    return 77
+  }
+  env.window.cancelAnimationFrame = id => {
+    if (id === 77) cancelled += 1
+  }
+  env.window.dispatchEvent({ type: 'scroll' })
+  assert.ok(pendingRaf, 'scroll 应排程一次 rAF')
+  assert.equal(env.document.listenerCount('mouseover'), 1)
+  assert.equal(env.window.listenerCount('scroll'), 1)
+  const mo = env.observers.find(o => o.options && o.options.attributes)
+  assert.equal(mo.disconnected, false)
+
+  first.unload()
+  assert.equal(cancelled, 1, '卸载必须取消待执行的滚动 rAF')
+  assert.equal(env.document.listenerCount('mouseover'), 0, 'document mouseover 监听必须移除')
+  assert.equal(env.window.listenerCount('scroll'), 0, 'window scroll 监听必须移除')
+  assert.equal(env.window.listenerCount('dsh-message-ops:changed'), 0, 'CHANGED 监听必须移除')
+  assert.equal(env.window.listenerCount('dsh-message-ops:session-changed'), 0, 'SESSION 监听必须移除')
+  assert.equal(mo.disconnected, true, 'MutationObserver 必须 disconnect')
+  assert.equal(env.g.window.__MOPS_USER_REVERT_INSTALLED, undefined, '纯卸载后安装标记必须清空')
+  const before = env.fetchCalls.length
+  // 即使旧 rAF 回调被外部误调，也不得再 scan / 发请求。
+  pendingRaf()
+  await flush()
+  assert.equal(env.fetchCalls.length, before, '卸载后旧回调不得再触发 scan/请求')
+
+  // 同模块重新启用（无新模块接管）仍可正常安装并注入。
+  const again = applyPlugin(api)
+  setSession(again.slots, SID_A)
+  env.window.requestAnimationFrame = fn => {
+    fn()
+    return 1
+  }
+  env.window.dispatchEvent({ type: 'scroll' })
+  await flush()
+  assert.equal(env.document.listenerCount('mouseover'), 1)
+  assert.ok(env.g.window.__MOPS_USER_REVERT_INSTALLED, '重新启用后安装标记应重建')
+  assert.equal(m.block.getAttribute('data-mops-seq'), '5', '重新启用后注入器仍能打标')
+  again.unload()
+})
+
+test('2b HMR：旧模块 ctx 清理晚于新模块接管时，不得 dispose 新注入器/清掉新标记', async () => {
+  const env = freshEnv()
+  const mod1 = loadModule(env)
+  const first = applyPlugin(mod1)
+  setSession(first.slots, SID_A)
+  const m1 = buildMessage(env, { kind: 'user', key: '13:input-messageA' })
+  env.window.dispatchEvent({ type: 'scroll' })
+  await flush()
+  assert.equal(m1.block.getAttribute('data-mops-seq'), '5')
+
+  const mod2 = loadModule(env)
+  const second = applyPlugin(mod2)
+  setSession(second.slots, SID_B)
+  env.body.removeChild(m1.block)
+  const m2 = buildMessage(env, { kind: 'user', key: '13:input-messageC' })
+  env.window.dispatchEvent({ type: 'scroll' })
+  await flush()
+  assert.equal(m2.block.getAttribute('data-mops-seq'), '12')
+  const install2 = env.g.window.__MOPS_USER_REVERT_INSTALLED
+  assert.ok(install2, '新模块已接管安装标记')
+
+  // 宿主随后才回收旧 fiber：旧 cleanup 绝不能杀掉新模块的注入器。
+  first.unload()
+  await flush()
+  assert.equal(env.g.window.__MOPS_USER_REVERT_INSTALLED, install2, '旧清理不得删除/替换新安装标记')
+  assert.equal(env.document.listenerCount('mouseover'), 1, '新模块 mouseover 保持')
+  assert.equal(env.window.listenerCount('scroll'), 1, '新模块 scroll 保持')
+  const injectorMOs = env.observers.filter(o => o.options && o.options.attributes)
+  assert.equal(injectorMOs[1].disconnected, false, '新模块观察器保持连接')
+
+  env.body.removeChild(m2.block)
+  const m3 = buildMessage(env, { kind: 'user', key: '13:input-messageC' })
+  env.window.dispatchEvent({ type: 'scroll' })
+  await flush()
+  assert.equal(m3.block.getAttribute('data-mops-seq'), '12', '旧清理后新注入器仍能工作')
+  second.unload()
+})
+
+test('0.80.3 小项：data-mops-seq 缺失不得被当成 0（不得回滚 seq=0）；actions 兜底走可信判据', () => {
+  // 行为回归通过源码契约 + 真执行均可；这里锁住关键判据（完整 DOM 行为由注入器
+  // 真执行用例覆盖）：
+  assert.match(src, /var seqOfBlock = block =>/, '必须集中解析 data-mops-seq')
+  assert.match(src, /Number\.isSafeInteger\(seq\) \? seq : null/, '缺失/非法必须返回 null 而不是 Number(null)=0')
+  assert.doesNotMatch(src, /const seq = Number\(block\.getAttribute\('data-mops-seq'\)\)/, '不得再把缺失属性直接 Number()')
+  assert.match(src, /if \(isCredibleActionsRow\(el, block\)\)/, 'ensureActionsHost 兜底必须检查 data-clock 可信判据')
 })

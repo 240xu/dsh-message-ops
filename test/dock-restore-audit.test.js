@@ -557,7 +557,11 @@ test('D2 恢复请求撞上会话已被删除/移走（404）：贴条清空隐�
       return { ok: true, status: 200, json: async () => ({ ok: true, session: { id: SID }, running: false, shadowedCount: 9, turnEndSeq: {}, messages: [{ seq: 11, role: 'user', visible: false, shadowed: true, snippet: '旧' }, marker] }) }
     }
     assert.equal(url, '/api/message-ops/restore')
-    assert.deepEqual(JSON.parse(init.body), { sessionId: SID, seq: 20, upToSeq: 15 }, 'dock 按轮恢复必须带该轮 upToSeq')
+    const restoreBody = JSON.parse(init.body)
+    assert.equal(restoreBody.sessionId, SID)
+    assert.equal(restoreBody.seq, 20)
+    assert.equal(restoreBody.upToSeq, 15, 'dock 按轮恢复必须带该轮 upToSeq')
+    assert.equal(typeof restoreBody.opId, 'string', '0.80.3：restore 走 postWithLockRetry，带稳定 opId')
     hangMessages = true
     return { ok: false, status: 404, json: async () => ({ ok: false, error: 'restore: event seq 20 not found in log' }) }
   }

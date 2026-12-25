@@ -179,6 +179,8 @@
       const [tab, setTab] = useState('messages')
       const [hits, setHits] = useState(null)
       const [searching, setSearching] = useState(false)
+      const [searchError, setSearchError] = useState(null)
+      const [searchEpoch, setSearchEpoch] = useState(0)
       const [trash, setTrash] = useState([])
       const [trashState, setTrashState] = useState('idle')
       const [trashError, setTrashError] = useState(null)
@@ -220,6 +222,8 @@
       const detailReq = useRef(0)
       const loadSeqRef = useRef(0)
       const trashSeqRef = useRef(0)
+      const searchSeqRef = useRef(0)
+      const runningRecheckRef = useRef([])
       const openRef = useRef(false)
       const sessionRef = useRef(null)
       /** 外部广播触发的重拉：这次结果要用来纠正选中/详情（本站写操作不纠正）。 */
@@ -227,6 +231,8 @@
       const pickedRef = useRef(null)
       const roleRef = useRef('all')
       const includeShadowedRef = useRef(false)
+      const queryRef = useRef('')
+      const tabRef = useRef('messages')
       /** 外部（其它标签页）删除本面板会话时用的关闭出口（见 xtab 订阅）。 */
       const closeRef = useRef(null)
       openRef.current = open
@@ -234,6 +240,35 @@
       pickedRef.current = picked
       roleRef.current = role
       includeShadowedRef.current = includeShadowed
+      queryRef.current = query
+      tabRef.current = tab
+
+      const clearRunningRechecks = useCallback(() => {
+        for (const timer of runningRecheckRef.current) clearTimeout(timer)
+        runningRecheckRef.current = []
+      }, [])
+      /** 当前查询的 hits 已失效但不需要立刻重跑（等待随后的 loadMessages 成功再 bump epoch）。 */
+      const markSearchStale = useCallback(() => {
+        if (!queryRef.current.trim() || tabRef.current !== 'messages') return
+        setHits(null)
+        setSearchError(null)
+        setSearching(true)
+      }, [])
+      /** 数据发生变化：立即清掉当前查询的旧 hits 并重跑当前查询。 */
+      const invalidateSearchHits = useCallback(() => {
+        if (!queryRef.current.trim() || tabRef.current !== 'messages') return
+        setHits(null)
+        setSearchError(null)
+        setSearching(true)
+        setSearchEpoch(n => n + 1)
+      }, [])
+
+      useEffect(
+        () => () => {
+          clearRunningRechecks()
+        },
+        [clearRunningRechecks],
+      )
 
       useEffect(() => {
         ensurePanelStyle()
@@ -245,12 +280,16 @@
             loadSeqRef.current += 1
             trashSeqRef.current += 1
             detailReq.current += 1
+            searchSeqRef.current += 1
+            clearRunningRechecks()
             setTarget(null)
             setOpen(true)
             setTab('trash')
             setState('idle')
             setMessages([])
             setHits(null)
+            setSearching(false)
+            setSearchError(null)
             setPicked(null)
             setDetail('')
             setDetailState('idle')
@@ -259,6 +298,10 @@
             setConfirmDelete(false)
             setConfirmAction(null)
             setPurgeId(null)
+            setStaged(null)
+            setStageSupported(false)
+            setDeferredPurge(null)
+            setForceArm(null)
             setError(null)
             setActionError(null)
             setDone('')
@@ -272,12 +315,16 @@
           loadSeqRef.current += 1
           trashSeqRef.current += 1
           detailReq.current += 1
+          searchSeqRef.current += 1
+          clearRunningRechecks()
           setTarget({ sessionId: d.sessionId, title: d.title || null, running: d.running === true })
           setOpen(true)
           setState('loading')
           setLoadError(null)
           setMessages([])
           setHits(null)
+          setSearching(false)
+          setSearchError(null)
           setQuery('')
           setRole('all')
           setIncludeShadowed(false)
@@ -293,6 +340,10 @@
           setDeleteError(null)
           setConfirmAction(null)
           setPurgeId(null)
+          setStaged(null)
+          setStageSupported(false)
+          setDeferredPurge(null)
+          setForceArm(null)
           setChildId(null)
           setError(null)
           setActionError(null)
@@ -302,7 +353,7 @@
         }
         window.addEventListener(EVENT, handler)
         return () => window.removeEventListener(EVENT, handler)
-      }, [])
+      }, [clearRunningRechecks])
 
       // 0.33.3（ui-live P1-2）：面板是独立 slot，拿不到 sessionId；会话切换由 dock
       // 广播。继续开着等于「界面已是 B、面板还对 A 执行 revert/delete」——直接关闭。
@@ -312,25 +363,27 @@
           const cur = sessionRef.current
           if (!next || !cur) return
           if (bareSessionId(next) !== bareSessionId(cur)) {
+            clearRunningRechecks()
+            searchSeqRef.current += 1
             setOpen(false)
             setTarget(null)
+            setStaged(null)
+            setStageSupported(false)
+            setDeferredPurge(null)
+            setForceArm(null)
+            setHits(null)
+            setSearching(false)
+            setSearchError(null)
           }
         }
         window.addEventListener(SESSION_EVENT, onSession)
         return () => window.removeEventListener(SESSION_EVENT, onSession)
-      }, [])
+      }, [clearRunningRechecks])
 
       const sid = target && target.sessionId
       // PA-1：409 会把 target.running 锁成 true；面板没有轮询 → 用户停掉会话后按钮仍全灰。
       // overlay 槽不保证有 useSessions，故用有限次重查：1s/3s/8s 各拉一次 /messages，
       // loadMessages 会把 running 同步回权威值（停下来了就自动解锁）。
-      const runningRecheckRef = useRef([])
-      useEffect(
-        () => () => {
-          for (const timer of runningRecheckRef.current) clearTimeout(timer)
-        },
-        [],
-      )
 
       const loadMessages = useCallback(
         async quiet => {
@@ -361,31 +414,43 @@
             //（`localStageAtRef` 更新），迟到的「没有 stage」响应不得把横幅擦掉 ——
             // 旧实现无条件 `setStaged(null)`，用户会看到行已隐藏、却没有任何可撤销入口。
             const probeAt = Date.now()
+            const dropStaleStage = () =>
+              setStaged(prev => (prev && prev.localAt && prev.localAt > probeAt ? prev : null))
             void fetchStageState(requestSid)
               .then(r => {
                 if (requestId !== loadSeqRef.current) return
-                if (!(r && r.ok)) return
+                if (!(r && r.ok)) {
+                  // 0.80.3（P2-3）：探测失败/旧服务端无此端点不得留下旧 stage 横幅；
+                  // 404/405 明确表示服务端没有 stage 能力 → 退回直接写路径。
+                  if (r && (r.status === 404 || r.status === 405)) setStageSupported(false)
+                  dropStaleStage()
+                  return
+                }
                 if (r.data && r.data.stage) {
                   setStaged(prev => {
                     // 本地更新的 stage 优先（服务端这份是更早的快照）
                     if (prev && prev.localAt && prev.localAt > probeAt) return prev
-                    return { ...r.data.stage, fromServer: true }
+                    return { ...r.data.stage, fromServer: true, sessionId: requestSid }
                   })
                 } else {
-                  setStaged(prev => {
-                    if (prev && prev.localAt && prev.localAt > probeAt) return prev
-                    return null
-                  })
+                  dropStaleStage()
                 }
               })
-              .catch(() => {})
+              .catch(() => {
+                if (requestId !== loadSeqRef.current) return
+                dropStaleStage()
+              })
             // 多客户端/刷新后同步：服务端 stage 才是权威，本地按它重建横幅。
             if (data && data.stage) {
-              setStaged({
-                kind: data.stage.kind,
-                seq: data.stage.seq,
-                upToSeq: data.stage.upToSeq,
-                fromServer: true,
+              setStaged(prev => {
+                if (prev && prev.localAt && prev.localAt > probeAt) return prev
+                return {
+                  kind: data.stage.kind,
+                  seq: data.stage.seq,
+                  upToSeq: data.stage.upToSeq,
+                  fromServer: true,
+                  sessionId: requestSid,
+                }
               })
             } else {
               setStaged(prev => (prev && prev.fromServer ? null : prev))
@@ -442,6 +507,8 @@
             setLoadError(null)
             setError(null)
             setState('ready')
+            // 刷新后当前搜索的 hits 可能已过时：立即失效并重跑（query 为空时 no-op）。
+            invalidateSearchHits()
           } catch (reason) {
             if (requestId !== loadSeqRef.current) return
             const message = timeoutText(reason, t('panel.loadFail'))
@@ -452,7 +519,7 @@
             }
           }
         },
-        [sid, t],
+        [sid, t, invalidateSearchHits],
       )
 
       useEffect(() => {
@@ -462,26 +529,33 @@
 
       // 409 之后的有限重查（1s/3s/8s）：loadMessages 会把 running 同步回权威值
       const scheduleRunningRecheck = useCallback(() => {
+        // 0.80.3（P2-8）：重复 409 先清掉上一批未触发的重查，避免定时器累积。
+        clearRunningRechecks()
         for (const ms of [1000, 3000, 8000]) {
           const timer = setTimeout(() => {
+            runningRecheckRef.current = runningRecheckRef.current.filter(x => x !== timer)
             loadMessages(true).catch(() => {})
           }, ms)
           runningRecheckRef.current.push(timer)
         }
-      }, [loadMessages])
+      }, [loadMessages, clearRunningRechecks])
 
       useEffect(() => {
         if (!open || tab !== 'messages') return
         const q = query.trim()
+        const stamp = ++searchSeqRef.current
         if (!q) {
           setHits(null)
           setSearching(false)
+          setSearchError(null)
           return
         }
+        // 0.80.3（P2-5）：query/role 变化立即清空旧 hits 并标记加载，不等防抖/响应。
+        setHits(null)
         setSearching(true)
+        setSearchError(null)
         let cancelled = false
         const timer = setTimeout(() => {
-          setError(null)
           const url =
             '/api/message-ops/search?sessionId=' +
             encodeURIComponent(sid) +
@@ -493,23 +567,34 @@
           fetchWithTimeout(url, undefined, __readTimeoutMs)
             .then(readOpsJson)
             .then(r => {
-              if (cancelled) return
+              if (cancelled || stamp !== searchSeqRef.current) return
               if (!r.ok) throw opsError(r.status, r.data)
               setHits(Array.isArray(r.data.results) ? r.data.results : [])
-              setError(null)
+              setSearchError(null)
             })
             .catch(reason => {
-              if (!cancelled) setError(errText(reason, t('panel.searchFail')))
+              if (cancelled || stamp !== searchSeqRef.current) return
+              // 错误态不保留旧结果：清空 hits 再报错。
+              setHits(null)
+              setSearchError(errText(reason, t('panel.searchFail')))
             })
             .finally(() => {
-              if (!cancelled) setSearching(false)
+              if (!cancelled && stamp === searchSeqRef.current) setSearching(false)
             })
         }, 200)
         return () => {
           cancelled = true
           clearTimeout(timer)
         }
-      }, [open, tab, sid, query, role, t])
+      }, [open, tab, sid, query, role, t, searchEpoch])
+
+      // 0.80.3（P2-5）：本页写操作/其它组件写盘广播 CHANGED → 当前搜索立即失效并重跑。
+      useEffect(() => {
+        if (!open) return undefined
+        const onChanged = () => invalidateSearchHits()
+        window.addEventListener(CHANGED_EVENT, onChanged)
+        return () => window.removeEventListener(CHANGED_EVENT, onChanged)
+      }, [open, invalidateSearchHits])
 
       const loadTrash = useCallback(async () => {
         const requestId = ++trashSeqRef.current
@@ -561,26 +646,38 @@
           }
           if (tab === 'trash') loadTrash()
           else if (cur) {
+            // 刷新数据期间旧 hits 已可能过时：先清掉并显示加载态，loadMessages
+            // 成功后会 bump searchEpoch 重跑当前查询。
+            markSearchStale()
             reconcileRef.current = true
             loadMessages(true).catch(() => {})
           }
         })
-      }, [open, tab, loadMessages, loadTrash])
+      }, [open, tab, loadMessages, loadTrash, markSearchStale])
 
       const close = useCallback(() => {
         if (busy) return
         loadSeqRef.current += 1
         trashSeqRef.current += 1
         detailReq.current += 1
+        searchSeqRef.current += 1
+        clearRunningRechecks()
         setOpen(false)
         setTarget(null)
         setPicked(null)
         setConfirmDelete(false)
         setConfirmAction(null)
+        setStaged(null)
+        setStageSupported(false)
+        setDeferredPurge(null)
+        setForceArm(null)
+        setHits(null)
+        setSearching(false)
+        setSearchError(null)
         setDeleteError(null)
         setLoadError(null)
         setTrashError(null)
-      }, [busy])
+      }, [busy, clearRunningRechecks])
       closeRef.current = close
 
       const closeConfirm = useCallback(() => {
@@ -1034,6 +1131,7 @@
                 count: String(count),
                 fromServer: false,
                 localAt: Date.now(),
+                sessionId: actionSid,
                 // 0.68.2：同一次「回滚 → 提交」共用一个 opId；提交重试时服务端返回首次结果。
                 opId: newOpId(),
               })
@@ -1129,6 +1227,10 @@
       const commitStaged = useCallback(async () => {
         if (!target || !staged || busy) return
         const actionSid = target.sessionId
+        if (!staged.sessionId || bareSessionId(staged.sessionId) !== bareSessionId(actionSid)) {
+          setStaged(null)
+          return
+        }
         setBusy('stage-commit')
         setActionError(null)
         try {
@@ -1186,6 +1288,10 @@
       const cancelStaged = useCallback(async () => {
         if (!target || !staged || busy) return
         const actionSid = target.sessionId
+        if (!staged.sessionId || bareSessionId(staged.sessionId) !== bareSessionId(actionSid)) {
+          setStaged(null)
+          return
+        }
         setBusy('stage-cancel')
         setActionError(null)
         try {
@@ -1400,8 +1506,15 @@
 
       // 待提交动作影响多少行：从**本地行表**算（服务端只给摘要，不给计数；
       // 增量响应里的计数也只是「本次返回的行」，不可用）。
+      // 0.80.3（P2-3）：staged 必须属于当前 target 的会话；不一致时既不显示也不可操作。
+      const stagedLive = !!(
+        staged &&
+        target &&
+        staged.sessionId &&
+        bareSessionId(staged.sessionId) === bareSessionId(target.sessionId)
+      )
       const stagedCount = useMemo(() => {
-        if (!staged) return 0
+        if (!staged || !stagedLive) return 0
         // 0.66.5（F14）：restore 是「追加内容」，不改任何既有行的可见性 —— 不能
         // 沿用 revert/delete 的命中规则，否则横幅会说「已回撤 N 条」而界面一条没动。
         if (staged.kind === 'restore') return 0
@@ -1421,7 +1534,7 @@
           }
         }
         return n
-      }, [staged, messages])
+      }, [staged, stagedLive, messages])
 
       if (!open) return null
 
@@ -1543,14 +1656,23 @@
                           type: 'button',
                           className: 'mopsPanelIdChip',
                           title: t('panel.copySessionId') + ' · ' + target.sessionId,
-                          onClick: () => {
+                          onClick: async () => {
+                            const id = target.sessionId
                             try {
-                              if (navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-                                navigator.clipboard.writeText(target.sessionId)
-                                notifyDone(t('panel.copySessionIdDone'))
+                              const clip =
+                                (typeof window !== 'undefined' &&
+                                  window &&
+                                  window.navigator &&
+                                  window.navigator.clipboard) ||
+                                (typeof navigator !== 'undefined' && navigator && navigator.clipboard) ||
+                                null
+                              if (!clip || typeof clip.writeText !== 'function') {
+                                throw new Error('clipboard unavailable')
                               }
+                              await clip.writeText(id)
+                              notifyDone(t('panel.copySessionIdDone'))
                             } catch {
-                              /* 剪贴板不可用：title 里仍能看到完整 id */
+                              notifyDone(t('panel.copySessionIdFail'), 'error')
                             }
                           },
                         },
@@ -1669,10 +1791,10 @@
             targetRunning && tab === 'messages' && !confirmAction
               ? React.createElement('div', { className: 'mopsBanner warn' }, t('panel.running'))
               : null,
-            (actionError || error) && !confirmAction
-              ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, actionError || error)
+            (actionError || error || searchError) && !confirmAction
+              ? React.createElement('div', { className: 'mopsBanner err', role: 'alert' }, actionError || error || searchError)
               : null,
-            staged && !confirmAction
+            stagedLive && !confirmAction
               ? React.createElement(
                   'div',
                   { className: 'mopsBanner warn', role: 'status' },
@@ -1784,7 +1906,12 @@
                         if (first) pick(first)
                       },
                       onChange: e => {
-                        setQuery(e.target.value)
+                        const nextQuery = e.target.value
+                        setQuery(nextQuery)
+                        // 0.80.3（P2-5）：立即清掉旧 hits 并标记加载，不等防抖/响应。
+                        setHits(null)
+                        setSearchError(null)
+                        setSearching(nextQuery.trim().length > 0)
                         clearPick()
                         setScrollTop(0)
                         if (listRef.current) listRef.current.scrollTop = 0
@@ -1803,6 +1930,9 @@
                           className: 'mopsChip' + (role === key ? ' on' : ''),
                           onClick: () => {
                             setRole(key)
+                            setHits(null)
+                            setSearchError(null)
+                            setSearching(query.trim().length > 0)
                             clearPick()
                             setScrollTop(0)
                             if (listRef.current) listRef.current.scrollTop = 0
@@ -1936,14 +2066,6 @@
                                     // 副本原件 seq）走 aria-describedby，指向行内 display:none 的
                                     // 说明节点：accname 允许引用隐藏节点，而它不会进入可见文本。
                                     'aria-describedby': 'mops-row-desc-' + m.seq,
-                                    title:
-                                      '#' +
-                                      m.seq +
-                                      ' ' +
-                                      (m.role || '') +
-                                      ' · ' +
-                                      (m.snippet || '') +
-                                      (m.replayed === true ? ' · ' + replayCopyText(t, m.replayedFrom) : ''),
                                   },
                                   React.createElement(
                                     'span',

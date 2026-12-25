@@ -38,6 +38,7 @@ import {
 } from './session-data.js'
 import { deleteProducedFile, deleteSession } from './delete-core.js'
 import { agentToolsState, setAgentTool } from './agent-tools.js'
+import { unarchiveByVariant } from '../../session-trash.js'
 
 const name = 'dsh-session-manager'
 /** No hard service dependency: every service is captured through `ctx.inject`. */
@@ -167,25 +168,25 @@ async function archiveSession(ctx, id) {
 }
 
 /**
- * Remove one session from the registry-global archive set. Every spelling is
- * tried because the registry stores whichever spelling the Host recorded.
+ * Remove one session from the registry-global archive set. Reuses the trash
+ * module's validation (pick the spelling recorded in the archive set, verify
+ * the set actually changed) because the Host silently no-ops unknown spellings.
  * @param ctx - plugin context.
  * @param id - session id.
  * @returns `{ sessionId, archived: false }`.
- * @throws {OpsError} 501 when the registry cannot unarchive.
+ * @throws {OpsError} 501 when the registry cannot unarchive, 409 when the
+ *   archive flag did not clear.
  */
 async function unarchiveSession(ctx, id) {
   const registry = serviceOf(ctx, 'workspaceRegistry')
   if (registry === undefined || typeof registry.unarchiveSession !== 'function') {
     throw new OpsError('this Harness cannot unarchive sessions', 501, 'unsupported')
   }
-  for (const variant of variantsOf(id)) {
-    try {
-      await registry.unarchiveSession(variant)
-    } catch (error) {
-      if (error?.name === 'WorkspaceUnknownSessionError') continue
-      throw new OpsError(error instanceof Error ? error.message : String(error), 500, 'unarchive-failed')
-    }
+  try {
+    await unarchiveByVariant(registry, id)
+  } catch (error) {
+    const status = error && Number.isSafeInteger(error.status) ? error.status : 500
+    throw new OpsError(error instanceof Error ? error.message : String(error), status, 'unarchive-failed')
   }
   return { sessionId: id, archived: false }
 }

@@ -46,8 +46,11 @@
       ensurePanelStyle()
       useLocaleRevision()
       const prefs = useUiPrefs()
-      const { entries } = useTrashEntries()
-      if (prefs.trashLocation !== 'floating') return null
+      // 0.80.3（P2-8）：只有当前偏好位置的入口订阅回收站数据；未落定前不按默认值
+      // 提前拉取。hook 仍无条件调用（仅传 enabled），保持 hooks 顺序稳定。
+      const active = uiPrefsLoaded() && prefs.trashLocation === 'floating'
+      const { entries } = useTrashEntries(active)
+      if (!active) return null
       const count = entries.length
       if (count <= 0) return null
       return React.createElement(
@@ -74,8 +77,9 @@
       ensurePanelStyle()
       useLocaleRevision()
       const prefs = useUiPrefs()
-      const { entries } = useTrashEntries()
-      if (prefs.trashLocation !== 'sidebar') return null
+      const active = uiPrefsLoaded() && prefs.trashLocation === 'sidebar'
+      const { entries } = useTrashEntries(active)
+      if (!active) return null
       const count = entries.length
       if (count <= 0) return null
       const wide = !(props && props.wide === false)

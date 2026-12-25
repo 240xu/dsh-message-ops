@@ -9,7 +9,7 @@
  *
  * 本文件锁住：
  *   1. computeShadowAttribution 的纯函数分类（含 edit 与 host 重叠、edit 优先）；
- *   2. legacy 前缀身份、edit 反向 pair 展开、非 edit 反向只认整数项、MAX_SPAN 404；
+ *   2. legacy 前缀身份、反向 pair 展开（edit/own/host 统一口径）、MAX_SPAN 404；
  *   3. /messages full + compact 每行 ownShadowed 与三类计数（口径按全部消息行，含 system）；
  *   4. /search 结果带 ownShadowed；
  *   5. deriveFromEvents 返回 ownShadowed Set；
@@ -204,7 +204,7 @@ test('computeShadowAttribution：own/edit/host 三分，host 与 edit 重叠时�
   assert.deepEqual(sorted(computeEditShadowed(baseEvents())), [7, 8])
 })
 
-test('边界：legacy 前缀归属、edit 反向 pair 展开、MAX_SPAN 404', () => {
+test('边界：legacy 前缀归属、反向 pair 展开、MAX_SPAN 404', () => {
   const mk = (seq, startSeq, endSeq, data, sourceEventSeqs) => ({
     type: 'system/message',
     seq,
@@ -240,17 +240,18 @@ test('边界：legacy 前缀归属、edit 反向 pair 展开、MAX_SPAN 404', ()
   assert.deepEqual(sorted(attr.editShadowed), [5, 6])
   assert.deepEqual(sorted(attr.ownShadowed), [])
   assert.deepEqual(sorted(attr.hostShadowed), [])
-  // 既有 computeEditShadowed 也展开 pair；既有 computeShadowed 反向只认整数项（pair 不展开）
+  // 反向 pair 口径统一（P2-4）：computeEditShadowed / computeShadowed / attribution 都展开 pair
   assert.deepEqual(sorted(computeEditShadowed([reverseEdit])), [5, 6])
-  assert.deepEqual(sorted(computeShadowed([reverseEdit])), [])
+  assert.deepEqual(sorted(computeShadowed([reverseEdit])), [5, 6])
 
-  // 非 edit 反向区间：只消费 sourceEventSeqs 里的整数项，且只收 < e.seq 的条目
+  // 非 edit 反向区间（P2-4）：与 edit/restore 候选同口径，展开 pair 且只收 < e.seq 的条目
   const reverseOwn = mk(31, 9, 2, { opsMarker: 'message-ops/v1', text: '[消息回滚] 反向' }, [[5, 6], 7, 31, 32])
   attr = computeShadowAttribution([reverseOwn])
-  assert.deepEqual(sorted(attr.shadowed), [7])
-  assert.deepEqual(sorted(attr.ownShadowed), [7])
+  assert.deepEqual(sorted(attr.shadowed), [5, 6, 7])
+  assert.deepEqual(sorted(attr.ownShadowed), [5, 6, 7])
   assert.deepEqual(sorted(attr.editShadowed), [])
   assert.deepEqual(sorted(attr.hostShadowed), [])
+  assert.deepEqual(sorted(computeShadowed([reverseOwn])), [5, 6, 7])
 
   // 正向区间超过 MAX_SPAN：OpsError 404，与 computeShadowed 同文案
   const huge = mk(2_000_010, 1, 1_000_002, { text: '[消息编辑] 超长' })

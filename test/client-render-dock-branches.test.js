@@ -110,7 +110,12 @@ test('恢复成功：toast 文案与 kind、dock 内 note、按轮计数递减',
     h.click(restoreButtons(h)[0])
     await h.settle()
 
-    assert.deepEqual(be.state.posts, [{ sessionId: SID, seq: 20, upToSeq: 15 }], '按轮恢复必须带 upToSeq')
+    assert.deepEqual(
+      be.state.posts.map(p => ({ sessionId: p.sessionId, seq: p.seq, upToSeq: p.upToSeq })),
+      [{ sessionId: SID, seq: 20, upToSeq: 15 }],
+      '按轮恢复必须带 upToSeq',
+    )
+    assert.ok(be.state.posts.every(p => typeof p.opId === 'string' && p.opId.length > 0), '恢复请求必须带 opId')
     assert.equal(toasts.length, 1, '成功只报一次 toast')
     assert.equal(toasts[0].msg, '恢复完成：重放 2 条，跳过不可重放 1 条', 'toast 用服务端 restoredCount/skipped 填模板')
     assert.equal(toasts[0].kind, 'ok', '成功用 ok 色')
@@ -196,13 +201,14 @@ test('批量恢复：两次不同轮次 → 两次请求体各自带自己的 up
     h.click(restoreButtons(h)[0])
     await h.settle()
     assert.deepEqual(
-      be.state.posts,
+      be.state.posts.map(p => ({ sessionId: p.sessionId, seq: p.seq, upToSeq: p.upToSeq })),
       [
         { sessionId: SID, seq: 20, upToSeq: 15 },
         { sessionId: SID, seq: 20, upToSeq: 19 },
       ],
       '两轮各自带自己的 upToSeq，不得复用/覆盖',
     )
+    assert.ok(be.state.posts.every(p => typeof p.opId === 'string' && p.opId.length > 0), '每次恢复动作必须带 opId')
     assert.equal(toasts.filter(t => /恢复完成/.test(t.msg)).length, 2)
     assert.equal(h.tree(), null, '待恢复轮清零 → marker restoreComplete → 整个贴条消失')
   } finally {
@@ -339,7 +345,7 @@ test('折叠/展开契约：aria-expanded/aria-controls 与列表 id 配对，�
     await h.settle()
     const head = () => h.findAll(n => n.type === 'button' && n.props.className === 'mopsRdHead')[0]
     assert.equal(head().props['aria-expanded'], false)
-    assert.equal(head().props['aria-controls'], LIST_ID, '头部 aria-controls 指向展开列表')
+    assert.equal(head().props['aria-controls'], undefined, '折叠态列表未挂载 → 不得输出悬空 aria-controls')
     assert.equal(h.findAll(n => n.props && n.props.id === LIST_ID).length, 0, '折叠态不渲染列表')
     assert.match(h.text(), /第一轮问题/, '折叠态预览取第一条待恢复轮（不是 marker 自己的 notice）')
     assert.equal(h.findAll(n => n.type === 'button' && n.props.className === 'mopsRdRestore').length, 0, '折叠态不得有恢复按钮')
@@ -350,6 +356,7 @@ test('折叠/展开契约：aria-expanded/aria-controls 与列表 id 配对，�
     assert.ok(list, '展开后列表存在')
     assert.equal(list.props.className, 'mopsRdList')
     assert.equal(head().props['aria-expanded'], true)
+    assert.equal(head().props['aria-controls'], LIST_ID, '展开后 aria-controls 指向列表 id')
     const rowTexts = h.findAll(n => n.props && n.props.className === 'mopsRdRowText').map(n => h.textOf(n))
     assert.deepEqual(rowTexts, ['#15 · 第一轮问题 (+1)'], '行标签 = 本轮 upTo + 预览（含剩余计数后缀）')
   } finally {

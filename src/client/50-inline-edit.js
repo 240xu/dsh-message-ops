@@ -10,6 +10,11 @@
      * 用途：官方发送成功时把**这一份**同值草稿清掉。没有它就只能靠「草稿文本等于
      * 刚发出的文本」来猜，会误删用户本来就在 composer 里手打的同名字串。
      */
+    // 0.80.3（P2-8）：只记录「我们写过」的草稿以便官方发送成功后清理；值带写入
+    // 时间与上限，避免跨会话的长文本在模块闭包里长期驻留（TTL / 条数上限 / 会话
+    // 删除 / 草稿被清空或改写时清理）。
+    const STAGED_DRAFT_TTL_MS = 10 * 60 * 1000
+    const STAGED_DRAFT_MAX = 16
     const __stagedDrafts = new Map()
 
     /**
@@ -467,15 +472,74 @@
       renderEditRetryUi()
     }
 
+    /** 清理某会话的草稿追踪（例如会话被删除时）；不删除用户草稿本体。 */
+    function dropStagedDraftsForSession(rawSid) {
+      const want = bareSessionId(rawSid)
+      if (!want) return false
+      let changed = false
+      for (const key of Array.from(__stagedDrafts.keys())) {
+        if (bareSessionId(key) !== want) continue
+        __stagedDrafts.delete(key)
+        changed = true
+      }
+      return changed
+    }
+
+    /**
+     * 清理过期 / 已失效 / 超过上限的草稿追踪条目。
+     *
+     * 「已失效」= 宿主草稿键里的内容已被用户清空或改写成别的文本：此时我们不再
+     * 拥有那份文本，继续持有旧长文本没有意义（也不该在之后误清用户的新草稿）。
+     * 只动追踪表，绝不动 localStorage 里的草稿本体。
+     */
+    function pruneStagedDrafts(now) {
+      const at = Number.isFinite(now) ? now : Date.now()
+      for (const [key, entry] of Array.from(__stagedDrafts.entries())) {
+        if (!entry || at - entry.at > STAGED_DRAFT_TTL_MS) {
+          __stagedDrafts.delete(key)
+          continue
+        }
+        let stored = null
+        try {
+          stored = readSessionDraft(key)
+        } catch (e) {
+          stored = null
+        }
+        if (stored == null || stored === '' || stored !== entry.text) __stagedDrafts.delete(key)
+      }
+      while (__stagedDrafts.size > STAGED_DRAFT_MAX) {
+        const oldest = __stagedDrafts.keys().next().value
+        if (oldest === undefined) break
+        __stagedDrafts.delete(oldest)
+      }
+    }
+
+    /** 追踪表的只读快照（测试观测口；不含长文本）。 */
+    function peekStagedDrafts() {
+      return { count: __stagedDrafts.size, keys: Array.from(__stagedDrafts.keys()) }
+    }
+
+    /** 插件卸载时释放所有会话文本引用。 */
+    function disposeStagedDrafts() {
+      __stagedDrafts.clear()
+    }
+
     /** 编辑已生效但发送被拒：文本放回该会话草稿（并更新活着的编辑器）。 */
     function stageDraft(rawSid, text) {
+      pruneStagedDrafts()
       let persisted = false
       try {
         persisted = writeSessionDraft(rawSid, text) === true
       } catch (e) {
         console.warn('[message-ops] writeSessionDraft failed:', e)
       }
-      if (persisted) __stagedDrafts.set(String(rawSid || ''), String(text || ''))
+      if (persisted) {
+        const key = String(rawSid || '')
+        const value = String(text || '')
+        __stagedDrafts.delete(key)
+        __stagedDrafts.set(key, { text: value, at: Date.now() })
+        pruneStagedDrafts()
+      }
       let editorSet = false
       const live = inputActionsFor(rawSid)
       if (live && typeof live.setDraft === 'function') {
@@ -508,7 +572,10 @@
     function clearStagedDraft(rawSid, text) {
       const key = String(rawSid || '')
       const want = String(text || '')
-      if (!key || !want || __stagedDrafts.get(key) !== want) return false
+      if (!key || !want) return false
+      pruneStagedDrafts()
+      const entry = __stagedDrafts.get(key)
+      if (!entry || entry.text !== want) return false
       __stagedDrafts.delete(key)
       let stored = null
       try {

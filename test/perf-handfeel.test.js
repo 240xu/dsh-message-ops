@@ -211,7 +211,7 @@ test('1a 形状：三连 [150,700,1600] 彻底消失，且不再有「按 delay 
 })
 
 test('1b 形状：__refreshSurface 尾随防抖 = 300ms，且仍是「真网络 + 重算隐藏」', () => {
-  const rs = blockAt(src, '__refreshSurface = sid =>')
+  const rs = blockAt(src, 'var refreshSurface = sid =>')
   assert.ok(rs, '找不到 __refreshSurface')
   assert.match(rs, /refreshDeadline = now \+ 300/, '尾随窗口必须降到 300ms')
   assert.doesNotMatch(rs, /now \+ 1500/, '1500ms 落点必须消失')
@@ -446,7 +446,7 @@ test('3a 形状：scroll 绑局部 onScroll，且用 requestAnimationFrame 合�
   assert.match(src, /window\.addEventListener\('scroll', onScroll, \{ passive: true \}\)/, 'scroll 必须绑 onScroll（保留 passive）')
   const body = blockAt(src, 'var onScroll = () =>')
   assert.ok(body, '找不到 onScroll')
-  assert.match(body, /if \(rafPending\) return/, '必须有 rafPending 合并门')
+  assert.match(body, /if \((?:disposed \|\| )?rafPending\) return/, '必须有 rafPending 合并门')
   assert.match(body, /window\.requestAnimationFrame\(run\)/, '必须走 rAF')
   assert.match(body, /setTimeout\(run, 16\)/, '无 rAF 宿主必须有宏任务兜底')
   assert.doesNotMatch(body, /scheduleScan/, 'scroll 不许退回 MutationObserver 的 200ms 防抖（手感更差）')
@@ -459,7 +459,7 @@ test('3b 真执行：同步连发 6 次滚动只扫 1 次，flush 之后可再�
   let scans = 0
   const frameQueue = []
   // eslint-disable-next-line no-new-func
-  const make = new Function('scan', 'window', 'setTimeout', src.slice(at, end) + '; return onScroll')
+  const make = new Function('scan', 'window', 'setTimeout', 'var disposed = false;\n' + src.slice(at, end) + '; return onScroll')
   const onScroll = make(
     () => {
       scans += 1
@@ -485,7 +485,7 @@ test('3c 真执行：无 requestAnimationFrame 的老宿主走宏任务兜底，
   let scans = 0
   const timers = []
   // eslint-disable-next-line no-new-func
-  const make = new Function('scan', 'window', 'setTimeout', src.slice(at, end) + '; return onScroll')
+  const make = new Function('scan', 'window', 'setTimeout', 'var disposed = false;\n' + src.slice(at, end) + '; return onScroll')
   const onScroll = make(
     () => {
       scans += 1

@@ -28,6 +28,7 @@ import {
   computeShadowed,
   looksLikeOwnMarker,
   looksLikeEditMarker,
+  MAX_EVENT_SOURCE_EXPANSION,
   MARKER_TEXT_PREFIXES,
   EDIT_MARKER_PREFIX,
   EDIT_OPS_MARKER,
@@ -581,6 +582,10 @@ export function noticeWindowPostamble(win) {
  * 早期版本用 `flat(Infinity)` 处理 —— 会把 `[3, 6]` 变成 `3, 6`，
  * 丢掉区间内的 4、5，写出的 marker 被引擎判 `sourceEventSeqs must include
  * every shadowed surface node; missing 4, 5` 而 500/409。
+ * P2-2（0.80.2）：重复的 pair / 整数只展开一次；单次调用展开量受
+ * `MAX_EVENT_SOURCE_EXPANSION` 限制（超出抛 OpsError(409)），防止畸形反向
+ * marker 用重复 pair 把展开循环放大成 CPU/内存 DoS。与 session-file 的
+ * `expandEditSourceSeqs` 同口径，恢复候选与隐藏集因此保持一致（P2-4）。
  *
  * @param {unknown} value 存储形态（整数与/或 `[start, end]` 闭区间）
  * @returns {number[]} 去重后保持首次出现顺序的整数序列
@@ -588,9 +593,25 @@ export function noticeWindowPostamble(win) {
 /** 与 session-file.computeShadowed 同值的区间上限（单条 marker 最多展开多少 seq）。 */
 export const MAX_SPAN = 1_000_000
 
+/** 展开预算超限（与 session-file.sourceExpansionBudgetError 同款文案/状态码）。 */
+function sourceExpansionBudgetError(detail) {
+  return new OpsError(
+    `surface replace source expansion budget exceeded (${detail}): refusing to materialize (corrupt or hostile replace marker?)`,
+    409,
+  )
+}
+
 export function expandSourceSeqs(value) {
   const out = []
   const seen = new Set()
+  const seenRanges = new Set()
+  let used = 0
+  const charge = (count, detail) => {
+    if (used + count > MAX_EVENT_SOURCE_EXPANSION) {
+      throw sourceExpansionBudgetError(`${detail} ${used + count} > ${MAX_EVENT_SOURCE_EXPANSION}`)
+    }
+    used += count
+  }
   const push = seq => {
     if (!Number.isSafeInteger(seq)) throw new OpsError('surface replace sources must be integer seqs', 500)
     if (seen.has(seq)) return
@@ -607,8 +628,15 @@ export function expandSourceSeqs(value) {
       if (end - start > MAX_SPAN) {
         throw corruptReplaceSpanError(`[${start}..${end}]`)
       }
+      const key = start + ':' + end
+      if (seenRanges.has(key)) continue
+      seenRanges.add(key)
+      charge(end - start + 1, `range [${start}..${end}]`)
       for (let seq = start; seq <= end; seq += 1) push(seq)
     } else {
+      if (!Number.isSafeInteger(entry)) throw new OpsError('surface replace sources must be integer seqs', 500)
+      if (seen.has(entry)) continue
+      charge(1, `seq ${entry}`)
       push(entry)
     }
   }

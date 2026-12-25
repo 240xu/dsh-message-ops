@@ -116,10 +116,12 @@ test('ensureActionsHost：hash 漂移时复用宿主动作行，不新建自建�
       return el
     },
   })
-  const impl = new Function('document', 'HOST_CLS', 'isHostActionsRow', ensureHostSrc + '\nreturn ensureActionsHost')(
+  const helpers = loadHelpers()
+  const impl = new Function('document', 'HOST_CLS', 'isHostActionsRow', 'isCredibleActionsRow', ensureHostSrc + '\nreturn ensureActionsHost')(
     document,
     HOST_CLS,
-    loadHelpers().isHostActionsRow,
+    helpers.isHostActionsRow,
+    helpers.isCredibleActionsRow,
   )
   // ① 漂移行存在 → 复用，且不创建任何元素
   const driftedRow = { nodeType: 1, getAttribute: () => 'msgRow_7c1 mW1xQ2_actions', children: [] }

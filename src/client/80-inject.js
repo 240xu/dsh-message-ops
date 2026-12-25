@@ -22,7 +22,7 @@
       // 写后不刷新），旧闭包却继续用旧模块的 `__currentSessionId` 打标 —— 切会话后
       // 整页按钮变「定位不到 seq」。
       const prevInstall = window.__MOPS_USER_REVERT_INSTALLED
-      if (prevInstall && prevInstall.token === MODULE_TOKEN) return
+      if (prevInstall && prevInstall.token === MODULE_TOKEN) return prevInstall
       if (prevInstall && typeof prevInstall.dispose === 'function') {
         try {
           prevInstall.dispose()
@@ -32,9 +32,10 @@
       }
       var disposed = false
       var disposers = []
-      window.__MOPS_USER_REVERT_INSTALLED = {
+      var install = {
         token: MODULE_TOKEN,
         dispose: () => {
+          if (disposed) return
           disposed = true
           for (const fn of disposers.splice(0)) {
             try {
@@ -43,8 +44,14 @@
               /* 单个清理失败不影响其余 */
             }
           }
+          try {
+            if (window.__MOPS_USER_REVERT_INSTALLED === install) delete window.__MOPS_USER_REVERT_INSTALLED
+          } catch {
+            /* 清理标记失败不影响已释放的资源 */
+          }
         },
       }
+      window.__MOPS_USER_REVERT_INSTALLED = install
       var rowsCache = { sid: null, rows: null, at: 0, running: false }
       // 0.73.0：索引快照的代数。只有**新响应**落地才递增，纯缓存复用沿用旧值；
       // `ensureAssign` 的签名包含它，保证「新索引到了」一定重跑一次配对。
@@ -53,7 +60,8 @@
       var stageKeyOf = st => (st ? String(st.kind || '') + '|' + String(st.seq) + '|' + (st.upToSeq == null ? '' : String(st.upToSeq)) : '')
       // 0.73.0：缺锚点强制刷新的节流（同一会话 500ms 内只绕一次读合并）。
       var missingForce = { sid: null, at: 0 }
-      __peekRowsCache = () => rowsCache
+      var peekRowsCache = () => rowsCache
+      __peekRowsCache = peekRowsCache
 
       /**
        * 用一份**完整行表**重建注入器缓存（`rowsCache`）并返回 node-key 索引。
@@ -650,6 +658,14 @@
         })
       // 0.7.0：点击时先**同步完成**配对（打标是异步 fetch 的结果，
       // 早先点在未打标的按钮上会静默失败 = 用户反馈的"点了没用"）。
+      /** 从块上读取合法的 seq；缺失 / 空串 / 非安全整数返回 null（不得把缺失当成 0）。 */
+      var seqOfBlock = block => {
+        if (!block || typeof block.getAttribute !== 'function') return null
+        const raw = block.getAttribute('data-mops-seq')
+        if (raw == null || String(raw).trim() === '') return null
+        const seq = Number(raw)
+        return Number.isSafeInteger(seq) ? seq : null
+      }
       var runUserRevert = (btn, block) => {
         const rawSid = __currentSessionId
         if (!rawSid) return
@@ -684,8 +700,8 @@
             }
             // 0.9.1：seq 来自 node-key 精确查表，**不再**做文本前缀匹配验证
             // （旧的前缀包含匹配实测 4 条错 2 条 —— "继续" 命中 "继续，…"）。
-            const seq = Number(block.getAttribute('data-mops-seq'))
-            const row = rows && rows.find(r => r.seq === seq)
+            const seq = seqOfBlock(block)
+            const row = seq === null ? null : rows && rows.find(r => r.seq === seq)
             if (!row) {
               ensureAssign(rawSid, { force: true })
               notifyDone(__t('errorPrefix') + __t('slot.revertUnmatched'), 'error')
@@ -763,7 +779,7 @@
         //     形状正则来自 `HOST_CLS.actionsShape`（单点定义，避免再散落一份 hash 知识）。
         if (!host && typeof block.querySelectorAll === 'function') {
           for (const el of block.querySelectorAll('[class*="_actions"]')) {
-            if (isHostActionsRow(el)) {
+            if (isCredibleActionsRow(el, block)) {
               host = el
               break
             }
@@ -1115,8 +1131,8 @@
           .then(cache => cache || fetchRows(sid, { force: true }))
           .then(cache => {
             const rows = cache && cache.rows
-            const seq = Number(block.getAttribute('data-mops-seq'))
-            const row = rows && rows.find(r => r.seq === seq)
+            const seq = seqOfBlock(block)
+            const row = seq === null ? null : rows && rows.find(r => r.seq === seq)
             if (!row) {
               notifyDone(__t('errorPrefix') + __t('slot.editUnmatched'), 'error')
               return
@@ -1224,7 +1240,7 @@
       // 否则旧闭包会把旧会话的 idx 刷到新 DOM 上。放在本片段内声明，
       // 使按片段抽取执行的测试（perf-handfeel 1c/1d）也能拿到它。
       var refreshEpoch = 0
-      __refreshSurface = sid => {
+      var refreshSurface = sid => {
         const id = sid || __currentSessionId
         if (!id) return
         if (rowsCache) rowsCache.at = 0 // 强制重取权威数据
@@ -1283,6 +1299,7 @@
           Math.max(0, refreshDeadline - now),
         )
       }
+      __refreshSurface = refreshSurface
       var scan = () => {
         try {
           if (disposed) return
@@ -1359,18 +1376,25 @@
       // 不改成 MO 的 scheduleScan()（200ms 尾随）：那是为「宿主重建块」服务的防抖，
       // 拿它接滚动会让藏行/打标慢半拍，手感更差。
       var rafPending = false
+      var rafHandle = null
       var onScroll = () => {
-        if (rafPending) return
+        if (disposed || rafPending) return
         rafPending = true
         var run = () => {
+          rafHandle = null
           rafPending = false
+          if (disposed) return
           scan()
         }
         // 老宿主/测试环境没有 rAF 时退回宏任务，语义仍是「合并到下一拍」
         try {
-          if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(run)
-          else setTimeout(run, 16)
+          if (typeof window.requestAnimationFrame === 'function') {
+            rafHandle = { kind: 'raf', id: window.requestAnimationFrame(run) }
+          } else {
+            rafHandle = { kind: 'timeout', id: setTimeout(run, 16) }
+          }
         } catch {
+          rafHandle = null
           rafPending = false
           scan()
         }
@@ -1451,11 +1475,24 @@
       } catch {
         /* noop */
       }
-      var onChanged = () => {
+      var onChanged = event => {
         try {
           document.querySelectorAll('[data-mops-seq]').forEach(b => b.removeAttribute('data-mops-seq'))
         } catch {
           /* noop */
+        }
+        try {
+          var detail = event && event.detail
+          if (
+            detail &&
+            detail.kind === 'session-delete' &&
+            detail.sessionId &&
+            typeof dropStagedDraftsForSession === 'function'
+          ) {
+            dropStagedDraftsForSession(detail.sessionId)
+          }
+        } catch {
+          /* 草稿追踪清理失败不影响视图刷新 */
         }
       }
       window.addEventListener(CHANGED_EVENT, onChanged)
@@ -1479,6 +1516,13 @@
       var offXtab = subscribeXtabChanges(change => {
         var want = change && change.sessionId
         if (want && __currentSessionId && bareSessionId(want) !== bareSessionId(__currentSessionId)) return
+        try {
+          if (change && change.kind === 'session-delete' && change.sessionId && typeof dropStagedDraftsForSession === 'function') {
+            dropStagedDraftsForSession(change.sessionId)
+          }
+        } catch {
+          /* noop */
+        }
         onChanged()
         // 0.59.0：记下「这次变更的触发时刻」——__refreshSurface 只复用**这之后**
         // 拉到的全量视图行表（贴条的广播刷新会先落缓存），避免拿旧快照刷 DOM。
@@ -1491,12 +1535,28 @@
       // 卸载时清掉在途定时器：rAF 合并的滚动、300ms 兜底刷新、200ms 扫描防抖。
       // 不清的话旧闭包会在卸载后再跑一次 scan，拿旧 sid 给新会话的 DOM 打标。
       disposers.push(() => {
+        if (rafHandle) {
+          try {
+            if (rafHandle.kind === 'raf') {
+              if (typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(rafHandle.id)
+            } else {
+              clearTimeout(rafHandle.id)
+            }
+          } catch {
+            /* 取消失败时 run 内的 disposed 守卫仍会阻止 scan */
+          }
+          rafHandle = null
+        }
         rafPending = false
         refreshEpoch += 1
         if (refreshTimer) clearTimeout(refreshTimer)
         refreshTimer = null
         if (scan && scan._t) clearTimeout(scan._t)
         if (scan) scan._t = null
+      })
+      disposers.push(() => {
+        if (__refreshSurface === refreshSurface) __refreshSurface = null
+        if (__peekRowsCache === peekRowsCache) __peekRowsCache = null
       })
       // 样式：与官方 action 按钮同款（28px、ghost），可见性继承宿主动作行
       try {
@@ -1543,4 +1603,5 @@
       } catch {
         /* style 注入失败不影响功能 */
       }
+      return install
     }

@@ -273,6 +273,18 @@ test('snippet：命中词对齐且 ≤160 字；160 字以外的命中也能给�
   assert.ok(head.results[0].snippet.length <= 160)
 })
 
+test('结果保留消息 time（面板搜索时钟列，P2-4）', async () => {
+  const hit = await search('Hello World')
+  assert.equal(hit.results[0].seq, 2)
+  assert.equal(hit.results[0].time, BASE + 2, 'user 结果必须带事件 time')
+  const assistant = await search('NEEDLE-LATE')
+  assert.equal(assistant.results[0].seq, 3)
+  assert.equal(assistant.results[0].time, BASE + 3, 'assistant 结果必须带事件 time')
+  const tool = await search('bash', { role: 'tool' })
+  assert.equal(tool.results[0].seq, 4)
+  assert.equal(tool.results[0].time, BASE + 4, 'tool/call 结果必须带事件 time')
+})
+
 test('snippet 偏移必须映射回原文：小写化改变长度（İ）后仍能标出命中', async () => {
   // 'İ'.toLowerCase() 是 'i' + U+0307（两个码元）：旧实现直接拿 lower.indexOf 的下标去
   // slice 原文，60 个 İ 之后偏移多出 60 → 片段窗口越过命中词，只剩「…」。

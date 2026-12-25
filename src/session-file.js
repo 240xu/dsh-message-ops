@@ -668,6 +668,103 @@ export function markCommitted(messages) {
 const MAX_SPAN = 1_000_000
 
 /**
+ * P2-2（0.80.2）：`sourceEventSeqs` / 正向区间展开的预算上限。
+ *
+ * - 单事件：与 MAX_SPAN 对齐（闭区间最多 MAX_SPAN+1 项），正常最大合法 marker 照常展开；
+ * - 全事件：一次遮蔽推导（computeShadowed / computeEditShadowed / computeShadowAttribution）
+ *   里所有 marker 累计最多 4×MAX_SPAN。超出即视为损坏/伪造 marker 的展开 DoS，fail loud。
+ */
+export const MAX_EVENT_SOURCE_EXPANSION = MAX_SPAN + 1
+export const MAX_TOTAL_SOURCE_EXPANSION = 4 * MAX_SPAN
+
+/** 损坏/伪造 marker 的展开预算超限（409，与 corruptReplaceSpanError 同族，但不冒称区间跨度）。 */
+function sourceExpansionBudgetError(detail) {
+  return new OpsError(
+    `surface replace source expansion budget exceeded (${detail}): refusing to materialize (corrupt or hostile replace marker?)`,
+    409,
+  )
+}
+
+/** 正向区间超长（404，与 computeShadowed 历史文案/状态码一致）。 */
+function replaceSpanTooLargeError(startSeq, endSeq) {
+  return new OpsError(
+    `surface replace span too large: [${startSeq}..${endSeq}] exceeds MAX_SPAN=${MAX_SPAN} — refusing to materialize (corrupt or hostile replace marker?)`,
+    404,
+  )
+}
+
+/** 一次全事件扫描的累计展开预算（每个推导函数各自新建）。 */
+function createExpansionBudget() {
+  return { used: 0 }
+}
+
+function chargeExpansionBudget(budget, count, detail) {
+  if (budget.used + count > MAX_TOTAL_SOURCE_EXPANSION) {
+    throw sourceExpansionBudgetError(`total ${budget.used + count} > ${MAX_TOTAL_SOURCE_EXPANSION} (${detail})`)
+  }
+  budget.used += count
+}
+
+/**
+ * 展开 replace marker 的 `sourceEventSeqs` 凭据（兼容整数与 `[start, end]` 闭区间 pair）。
+ *
+ * P2-2：重复 pair / 整数只展开一次（保持首次出现顺序）；单事件与全事件都受展开预算限制，
+ * 超出抛 OpsError(409)（畸形反向 marker 不再能靠重复 pair/超长区间卡死事件循环）。
+ * 畸形条目忽略；单个 pair 跨度超过 MAX_SPAN 时按 computeShadowed 同款护栏抛 OpsError(404)。
+ * P2-4：编辑与非编辑反向区间共用本函数，隐藏口径与 restore 候选（expandSourceSeqs）一致。
+ * @param {unknown} value sourceEventSeqs 存储形态
+ * @param {{used:number}|null} [budget] 全事件扫描预算
+ * @returns {number[]} 去重后的非负整数 seq
+ */
+export function expandEditSourceSeqs(value, budget = null) {
+  const out = []
+  const seen = new Set()
+  const seenRanges = new Set()
+  let eventUsed = 0
+  const charge = (count, detail) => {
+    eventUsed += count
+    if (eventUsed > MAX_EVENT_SOURCE_EXPANSION) {
+      throw sourceExpansionBudgetError(`event ${eventUsed} > ${MAX_EVENT_SOURCE_EXPANSION} (${detail})`)
+    }
+    if (budget) chargeExpansionBudget(budget, count, detail)
+  }
+  for (const entry of Array.isArray(value) ? value : []) {
+    if (Array.isArray(entry)) {
+      if (entry.length !== 2) continue
+      const [start, end] = entry
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start) continue
+      if (end - start > MAX_SPAN) throw replaceSpanTooLargeError(start, end)
+      const key = start + ':' + end
+      if (seenRanges.has(key)) continue
+      seenRanges.add(key)
+      charge(end - start + 1, `range [${start}..${end}]`)
+      for (let seq = start; seq <= end; seq++) {
+        if (seen.has(seq)) continue
+        seen.add(seq)
+        out.push(seq)
+      }
+    } else if (Number.isSafeInteger(entry) && entry >= 0) {
+      if (seen.has(entry)) continue
+      charge(1, `seq ${entry}`)
+      seen.add(entry)
+      out.push(entry)
+    }
+  }
+  return out
+}
+
+/** 正向区间展开：超长按历史 404 护栏，计入全事件预算后再逐项入集合。 */
+function addForwardShadowRange(startSeq, endSeq, budget, add) {
+  if (endSeq - startSeq > MAX_SPAN) throw replaceSpanTooLargeError(startSeq, endSeq)
+  const width = endSeq - startSeq + 1
+  if (width > MAX_EVENT_SOURCE_EXPANSION) {
+    throw sourceExpansionBudgetError(`event ${width} > ${MAX_EVENT_SOURCE_EXPANSION} ([${startSeq}..${endSeq}])`)
+  }
+  chargeExpansionBudget(budget, width, `range [${startSeq}..${endSeq}]`)
+  for (let s = startSeq; s <= endSeq; s++) add(s)
+}
+
+/**
  * M1 护栏：超 span 上限直接抛（fail loud；与 session-search 同款常量与阈值，
  * 对方仓库不碰、本仓库自行持有常量）。路由层 catch 把 OpsError.status 映射为
  * 404——历史 0.10.x marker 的区间都是个位数，一百万量级只可能来自损坏行或
@@ -675,6 +772,7 @@ const MAX_SPAN = 1_000_000
  */
 export function computeShadowed(events) {
   const shadowed = new Set()
+  const budget = createExpansionBudget()
   for (const e of events) {
     const range = readReplaceOp(e)
     if (!range) continue
@@ -685,49 +783,14 @@ export function computeShadowed(events) {
     // 磁盘口径下唯一等价的推导源是顶层 sourceEventSeqs（折叠凭据 = 被消费的
     // 原事件序列）；无凭据时无法等价推导，保持旧约定忽略。
     if (range.startSeq > range.endSeq) {
-      const src = e.sourceEventSeqs
-      if (!Array.isArray(src)) continue
-      for (const s of src) {
-        if (Number.isInteger(s) && s >= 0 && s < e.seq) shadowed.add(s)
+      for (const s of expandEditSourceSeqs(e.sourceEventSeqs, budget)) {
+        if (s < e.seq) shadowed.add(s)
       }
       continue
     }
-    if (range.endSeq - range.startSeq > MAX_SPAN) {
-      throw new OpsError(
-        `surface replace span too large: [${range.startSeq}..${range.endSeq}] exceeds MAX_SPAN=${MAX_SPAN} — refusing to materialize (corrupt or hostile replace marker?)`,
-        404,
-      )
-    }
-    for (let s = range.startSeq; s <= range.endSeq; s++) shadowed.add(s)
+    addForwardShadowRange(range.startSeq, range.endSeq, budget, s => shadowed.add(s))
   }
   return shadowed
-}
-
-/**
- * 展开编辑标记的 `sourceEventSeqs` 凭据（兼容整数与 `[start, end]` 闭区间 pair）。
- * 畸形条目忽略；跨度超过 MAX_SPAN 时按 computeShadowed 同款护栏抛 OpsError(404)。
- * @param {unknown} value sourceEventSeqs 存储形态
- * @returns {number[]} 展开后的非负整数 seq
- */
-function expandEditSourceSeqs(value) {
-  const out = []
-  for (const entry of Array.isArray(value) ? value : []) {
-    if (Array.isArray(entry)) {
-      if (entry.length !== 2) continue
-      const [start, end] = entry
-      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start) continue
-      if (end - start > MAX_SPAN) {
-        throw new OpsError(
-          `surface replace span too large: [${start}..${end}] exceeds MAX_SPAN=${MAX_SPAN} — refusing to materialize (corrupt or hostile replace marker?)`,
-          404,
-        )
-      }
-      for (let seq = start; seq <= end; seq++) out.push(seq)
-    } else if (Number.isSafeInteger(entry) && entry >= 0) {
-      out.push(entry)
-    }
-  }
-  return out
 }
 
 /**
@@ -736,30 +799,25 @@ function expandEditSourceSeqs(value) {
  * 只统计 edit 身份（looksLikeEditMarker）的 replace 事件：
  * 与 `computeShadowed` 同口径：正向区间按数值展开（含区间内的 tool/call 等非 surface 行，
  * 否则面板会把被编辑连带藏掉的行误算成「已回滚」）；反向区间取 `sourceEventSeqs` 凭据
- * （支持 pair 形式），只收 `< e.seq` 的条目；无凭据视为未遮蔽（不猜 min..max、不抛错）。
+ * （pair 展开、去重并计入展开预算），只收 `< e.seq` 的条目；无凭据视为未遮蔽（不猜 min..max、不抛错）。
  *
  * @param {Array<object>} events 事件流
  * @returns {Set<number>} 被 edit marker 遮蔽的 seq 集合
  */
 export function computeEditShadowed(events) {
   const editShadowed = new Set()
+  const budget = createExpansionBudget()
   for (const e of events) {
     if (!e || e.type !== 'system/message' || !looksLikeEditMarker(e)) continue
     const range = readReplaceOp(e)
     if (!range) continue
     if (range.startSeq > range.endSeq) {
-      for (const s of expandEditSourceSeqs(e.sourceEventSeqs)) {
+      for (const s of expandEditSourceSeqs(e.sourceEventSeqs, budget)) {
         if (s < e.seq) editShadowed.add(s)
       }
       continue
     }
-    if (range.endSeq - range.startSeq > MAX_SPAN) {
-      throw new OpsError(
-        `surface replace span too large: [${range.startSeq}..${range.endSeq}] exceeds MAX_SPAN=${MAX_SPAN} — refusing to materialize (corrupt or hostile replace marker?)`,
-        404,
-      )
-    }
-    for (let s = range.startSeq; s <= range.endSeq; s++) editShadowed.add(s)
+    addForwardShadowRange(range.startSeq, range.endSeq, budget, s => editShadowed.add(s))
   }
   return editShadowed
 }
@@ -767,16 +825,16 @@ export function computeEditShadowed(events) {
 /**
  * 从磁盘事件流推导按来源三分的遮蔽归属（0.80.1）。
  *
- * - `shadowed`：任一 replace 遮蔽（隐藏语义与 computeShadowed 一致；edit 反向 pair
- *   也按 `expandEditSourceSeqs` 展开进入 shadowed 与 editShadowed）；
+ * - `shadowed`：任一 replace 遮蔽（隐藏语义与 computeShadowed 一致；反向 pair 对
+ *   edit/own/host 一视同仁地按 `expandEditSourceSeqs` 展开）；
  * - `editShadowed`：独立编辑标记遮蔽（`looksLikeEditMarker`，优先于 own）；
  * - `ownShadowed`：本插件回撤/删除标记遮蔽（非 edit 且 `looksLikeOwnMarker`）；
  * - `hostShadowed`：其余宿主 rewrite / compaction 遮蔽（与 edit/own 可重叠；行级分类由
  *   调用方按 edit 优先推导）。
  *
  * 正向区间与 `computeShadowed` 同护栏（超过 MAX_SPAN 抛 OpsError(404)）；反向区间：
- * edit 用 `expandEditSourceSeqs` 展开 pair 并只收 `< e.seq`；非 edit 沿用
- * `computeShadowed` 历史口径，只消费 `sourceEventSeqs` 里的整数项且 `< e.seq`。
+ * edit/own/host 统一走 `expandEditSourceSeqs` 展开 pair 并只收 `< e.seq`，与 restore
+ * 候选（ops-core `expandSourceSeqs`）同口径（P2-4）。
  *
  * @param {Array<object>} events 事件流
  * @returns {{shadowed:Set<number>, ownShadowed:Set<number>, editShadowed:Set<number>, hostShadowed:Set<number>}} 三分归属
@@ -786,6 +844,7 @@ export function computeShadowAttribution(events) {
   const ownShadowed = new Set()
   const editShadowed = new Set()
   const hostShadowed = new Set()
+  const budget = createExpansionBudget()
   for (const e of events) {
     const range = readReplaceOp(e)
     if (!range) continue
@@ -793,35 +852,18 @@ export function computeShadowAttribution(events) {
     const isOwn = !isEdit && looksLikeOwnMarker(e)
     const bucket = isEdit ? editShadowed : isOwn ? ownShadowed : hostShadowed
     if (range.startSeq > range.endSeq) {
-      if (isEdit) {
-        for (const s of expandEditSourceSeqs(e.sourceEventSeqs)) {
-          if (s < e.seq) {
-            shadowed.add(s)
-            bucket.add(s)
-          }
-        }
-        continue
-      }
-      const src = e.sourceEventSeqs
-      if (!Array.isArray(src)) continue
-      for (const s of src) {
-        if (Number.isInteger(s) && s >= 0 && s < e.seq) {
+      for (const s of expandEditSourceSeqs(e.sourceEventSeqs, budget)) {
+        if (s < e.seq) {
           shadowed.add(s)
           bucket.add(s)
         }
       }
       continue
     }
-    if (range.endSeq - range.startSeq > MAX_SPAN) {
-      throw new OpsError(
-        `surface replace span too large: [${range.startSeq}..${range.endSeq}] exceeds MAX_SPAN=${MAX_SPAN} — refusing to materialize (corrupt or hostile replace marker?)`,
-        404,
-      )
-    }
-    for (let s = range.startSeq; s <= range.endSeq; s++) {
+    addForwardShadowRange(range.startSeq, range.endSeq, budget, s => {
       shadowed.add(s)
       bucket.add(s)
-    }
+    })
   }
   return { shadowed, ownShadowed, editShadowed, hostShadowed }
 }

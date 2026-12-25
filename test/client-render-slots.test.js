@@ -361,7 +361,12 @@ test('/redo：无活跃 marker 只报错；有 marker 用 marker seq 调 /restor
     const before = changes.length
     assert.equal(source.matchEnter(null, '/redo'), 'handled')
     await h.settle()
-    assert.deepEqual(posts, [{ sessionId: BARE, seq: 20 }], 'seq=20 是 marker seq；不带 upToSeq（整段恢复）')
+    assert.deepEqual(
+      posts.map(p => ({ sessionId: p.sessionId, seq: p.seq })),
+      [{ sessionId: BARE, seq: 20 }],
+      'seq=20 是 marker seq；不带 upToSeq（整段恢复）',
+    )
+    assert.ok(posts.every(p => typeof p.opId === 'string' && p.opId.length > 0), '/redo 的 /restore 必须带 opId')
     assert.equal(toasts.at(-1).msg, '已恢复上一条被回滚的消息')
     assert.equal(toasts.at(-1).kind, 'ok')
     assert.ok(changes.length > before, '写盘成功后必须 emitChanged（作废缓存 + dock 重拉）')

@@ -17,7 +17,7 @@ test('贴条头部是 button（键盘可达）+ chevron 只是装饰', () => {
   const head = src.slice(at - 120, at + 320)
   assert.match(head, /type: 'button'/, '头部必须真的是 button（div+onClick 键盘不可达）')
   assert.match(head, /'aria-expanded': open/, '头部必须带 aria-expanded')
-  assert.match(head, /'aria-controls': LIST_ID/, '头部必须带 aria-controls')
+  assert.match(head, /'aria-controls': open \? LIST_ID : undefined/, '头部展开时才输出 aria-controls（折叠态不指向悬空 id）')
   // 头部内不得再嵌 button（嵌套交互元素会被读屏念两遍）
   assert.doesNotMatch(src, /'aria-label': open \? t\('dock\.collapse'\)/, 'chevron 不该再是独立 button')
 })

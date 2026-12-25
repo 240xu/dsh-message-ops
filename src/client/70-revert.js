@@ -196,6 +196,27 @@
       const [confirmDiscard, setConfirmDiscard] = useState(false)
       const [note, setNote] = useState('')
       const [styleInjected, setStyleInjected] = useState(false)
+      // 0.80.3（P2-2）：丢弃确认条的键盘/焦点管理。React 在提交阶段先写 ref 再跑
+      // effect，因此 effect 里可以直接聚焦确认条按钮；取消/确认/关闭时按意图归还焦点。
+      const headRef = useRef(null)
+      const discardLinkRef = useRef(null)
+      const discardDangerRef = useRef(null)
+      const discardCancelRef = useRef(null)
+      const confirmBoxRef = useRef(null)
+      const discardFocusIntentRef = useRef(null)
+
+      useEffect(() => {
+        if (confirmDiscard) {
+          const target = discardCancelRef.current || discardDangerRef.current
+          if (target && typeof target.focus === 'function') target.focus()
+          return
+        }
+        const intent = discardFocusIntentRef.current
+        discardFocusIntentRef.current = null
+        if (!intent) return
+        const target = intent === 'link' ? discardLinkRef.current : headRef.current
+        if (target && typeof target.focus === 'function') target.focus()
+      }, [confirmDiscard])
 
       // 0.33.3：把会话切换广播出去。面板是独立 slot（拿不到 sessionId），没有这个
       // 信号就会一直展示旧会话的列表并对其执行写操作。必须放在 ref 声明之后的
@@ -274,6 +295,8 @@
         setRestoring(null)
         setNote('')
         setOpen(false)
+        setConfirmDiscard(false)
+        discardFocusIntentRef.current = null
         const onChange = () => load()
         window.addEventListener(CHANGED_EVENT, onChange)
         // 0.59.0：其它标签页/窗口写盘成功也会广播 `changed`（见 00-core 的
@@ -449,6 +472,7 @@
         if (restoring != null || running) return
         const targets = [...new Set((markers || []).map(m => m.seq))]
         if (!targets.length) return
+        discardFocusIntentRef.current = 'head'
         setConfirmDiscard(false)
         setRestoring('discard')
         setNote('')
@@ -456,12 +480,13 @@
         Promise.resolve()
           .then(async () => {
             for (const seq of targets) {
-              const res = await fetchWithTimeout('/api/message-ops/restore', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ sessionId, seq, discard: true }),
-              })
-              const r = await readOpsJson(res)
+              // 0.80.3（P2-8）：走统一写出口（15s 自适应超时 + 503 一次退避重试），
+              // 每个 marker 一个独立 opId（同一 opId 不同参数会被服务端幂等表拒绝）。
+              const r = await postWithLockRetry(
+                '/api/message-ops/restore',
+                { sessionId, seq, discard: true },
+                { opId: newOpId() },
+              )
               if (!r.ok) throw opsError(r.status, r.data)
             }
             return targets.length
@@ -497,19 +522,18 @@
         if (RESTORE_IN_FLIGHT.has(key)) return
         RESTORE_IN_FLIGHT.add(key)
         setRestoring(key)
+        const opId = newOpId()
         Promise.resolve()
           .then(() =>
-            // 0.32.2：裸 fetch 无超时 → 后端挂起时 restoring 永不复位，整条
-            // dock 的按钮永久禁用（只能刷新）。与面板同一 15s 口径。
-            fetchWithTimeout('/api/message-ops/restore', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              // 0.8.0：upToSeq 存在 → 按轮步进恢复（只重放到该 seq）
-              body: JSON.stringify(row.upTo != null ? { sessionId, seq: row.seq, upToSeq: row.upTo } : { sessionId, seq: row.seq }),
-            }),
+            // 0.80.3（P2-8）：统一走 postWithLockRetry（自适应超时 + 503 一次退避），
+            // 带 opId 让服务端幂等表识别「同一次恢复动作」的重试。
+            postWithLockRetry(
+              '/api/message-ops/restore',
+              row.upTo != null ? { sessionId, seq: row.seq, upToSeq: row.upTo } : { sessionId, seq: row.seq },
+              { opId },
+            ),
           )
-          .then(async res => {
-            const r = await readOpsJson(res)
+          .then(async r => {
             if (!r.ok) throw opsError(r.status, r.data)
             const data = r.data
             const doneText = t('done.restore', {
@@ -564,6 +588,45 @@
             RESTORE_IN_FLIGHT.delete(key)
             setRestoring(null)
           })
+      }
+
+      const cancelDiscard = () => {
+        discardFocusIntentRef.current = 'link'
+        setConfirmDiscard(false)
+      }
+
+      const onConfirmKeyDown = e => {
+        if (!confirmDiscard || !e) return
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          cancelDiscard()
+          return
+        }
+        if (e.key !== 'Tab') return
+        const buttons = [discardDangerRef.current, discardCancelRef.current].filter(Boolean)
+        if (!buttons.length) return
+        const active = typeof document !== 'undefined' ? document.activeElement : null
+        const first = buttons[0]
+        const last = buttons[buttons.length - 1]
+        const focus = el => {
+          if (el && typeof el.focus === 'function') el.focus()
+        }
+        if (!buttons.includes(active)) {
+          e.preventDefault()
+          e.stopPropagation()
+          focus(e.shiftKey ? last : first)
+          return
+        }
+        if (e.shiftKey && active === first) {
+          e.preventDefault()
+          e.stopPropagation()
+          focus(last)
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault()
+          e.stopPropagation()
+          focus(first)
+        }
       }
 
       // 0.5.2（P2）：标题报「被遮蔽消息数」而非标记数——一个 revert 可遮蔽数百条。
@@ -672,11 +735,19 @@
           {
             type: 'button',
             className: 'mopsRdHead',
+            ref: headRef,
             // 头部自己就是展开/收起控件：键盘可达、有 aria-expanded/aria-controls；
             // chevron 只是装饰（aria-hidden），避免嵌套交互元素。
             'aria-expanded': open,
-            'aria-controls': LIST_ID,
-            onClick: () => setOpen(v => !v),
+            // 列表只在展开时挂载：折叠态不得输出指向不存在节点的 aria-controls。
+            'aria-controls': open ? LIST_ID : undefined,
+            onClick: () => {
+              if (open) {
+                discardFocusIntentRef.current = null
+                setConfirmDiscard(false)
+              }
+              setOpen(v => !v)
+            },
           },
           React.createElement(
             'span',
@@ -714,16 +785,28 @@
               confirmDiscard
                 ? React.createElement(
                     'div',
-                    { className: 'mopsRdConfirm', role: 'alertdialog', 'aria-label': t('dock.discardYes') },
+                    {
+                      className: 'mopsRdConfirm',
+                      role: 'alertdialog',
+                      'aria-label': t('dock.discardYes'),
+                      ref: confirmBoxRef,
+                      onKeyDown: onConfirmKeyDown,
+                    },
                     React.createElement('span', { className: 'mopsRdConfirmText' }, t('dock.discardConfirm', { n: String(shadowCount) })),
                     React.createElement(
                       'button',
-                      { type: 'button', className: 'mopsRdDanger', disabled: restoring != null || running, onClick: discardAll },
+                      {
+                        type: 'button',
+                        className: 'mopsRdDanger',
+                        ref: discardDangerRef,
+                        disabled: restoring != null || running,
+                        onClick: discardAll,
+                      },
                       restoring === 'discard' ? t('dock.discarding') : t('dock.discardYes'),
                     ),
                     React.createElement(
                       'button',
-                      { type: 'button', className: 'mopsRdCancel', onClick: () => setConfirmDiscard(false) },
+                      { type: 'button', className: 'mopsRdCancel', ref: discardCancelRef, onClick: cancelDiscard },
                       t('dock.discardCancel'),
                     ),
                   )
@@ -732,9 +815,14 @@
                     {
                       type: 'button',
                       className: 'mopsRdDiscardLink',
+                      ref: discardLinkRef,
                       disabled: restoring != null || running,
                       title: t('dock.discardHint'),
-                      onClick: () => setConfirmDiscard(true),
+                      onClick: () => {
+                        if (restoring != null || running) return
+                        discardFocusIntentRef.current = null
+                        setConfirmDiscard(true)
+                      },
                     },
                     t('dock.discardLink'),
                   ),

@@ -436,6 +436,32 @@
     }
     /** 发送端 channel：模块级单例（写操作可能在面板/贴条都没挂载时发生）。 */
     var __xtabSender = null
+    /** 插件卸载后置 true：旧闭包迟到的写操作不再重新打开已关闭的通道。 */
+    var __xtabSenderClosed = false
+    /** 插件重新 apply 时允许重新建立发送端（同模块复用/重新启用）。 */
+    var reopenXtabSender = () => {
+      __xtabSenderClosed = false
+    }
+    /**
+     * 关闭并置空发送端 BroadcastChannel（插件卸载 / HMR 清理）。
+     * 不关闭接收订阅：它们各自由组件 effect / 注入器 disposer 负责。
+     */
+    var closeXtabSender = () => {
+      __xtabSenderClosed = true
+      const channel = __xtabSender
+      __xtabSender = null
+      if (!channel) return
+      try {
+        channel.onmessage = null
+      } catch {
+        /* noop */
+      }
+      try {
+        channel.close()
+      } catch {
+        /* 已关闭 */
+      }
+    }
     /**
      * 向同源其它标签页广播一次「数据变了」。
      *
@@ -443,6 +469,7 @@
      *   （都只用于「要不要刷新」，不含用户内容）
      */
     var postXtabChanged = detail => {
+      if (__xtabSenderClosed) return
       const Ctor = xtabCtor()
       if (!Ctor) return
       const d = detail || {}
@@ -609,7 +636,7 @@
         if (c) c.at = 0
       }
       try {
-        window.dispatchEvent(new CustomEvent(CHANGED_EVENT))
+        window.dispatchEvent(new CustomEvent(CHANGED_EVENT, { detail: detail || null }))
       } catch {
         /* noop */
       }

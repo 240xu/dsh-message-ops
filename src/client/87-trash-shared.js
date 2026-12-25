@@ -9,8 +9,16 @@
 
     /** 三个显示位置（与服务端 `src/prefs.js` 的枚举同源；`settings` 仅作旧值兼容）。 */
     var TRASH_LOCATIONS = ['settings', 'sidebar', 'floating']
+    /** 5 分钟兜底刷新（每次重拉后续约，不是一次性 setTimeout）。 */
+    var TRASH_REFRESH_MS = 300000
+    /** 共享条目快照的新鲜窗口：偏好切换/重挂时复用，避免重复请求 `/session/trash`。 */
+    var TRASH_STORE_FRESH_MS = 5000
     /** 偏好缓存：设置分区已移除，默认用浮层胶囊（0.54.0 的形态），保证无会话时也能进回收站。 */
     var __uiPrefs = { v: 1, trashLocation: 'floating' }
+    /** 是否已至少完成一次 `/prefs` 读取（失败也置 true，回退默认 floating）。 */
+    var __uiPrefsLoaded = false
+    /** 在途的 `/prefs` 请求：同时挂载的多个入口共享同一发，避免双份请求。 */
+    var __uiPrefsInflight = null
 
     /** 旧偏好 `settings`（入口在设置页）随分区移除，按浮层胶囊兜底。 */
     function normalizeTrashLocation(value) {
@@ -23,19 +31,35 @@
       return __uiPrefs
     }
 
-    /** 读偏好（GET /prefs）；失败保留缓存，不抛给 UI。 */
+    /** 偏好是否已经完成首次读取（组件据此决定要不要按默认值提前拉取回收站）。 */
+    function uiPrefsLoaded() {
+      return __uiPrefsLoaded
+    }
+
+    /** 读偏好（GET /prefs）；失败保留缓存，不抛给 UI；并发调用共享同一发请求。 */
     async function loadUiPrefs() {
-      try {
-        const r = await readOpsJson(await fetchWithTimeout('/api/message-ops/prefs', undefined, __readTimeoutMs))
-        if (!r.ok) return __uiPrefs
-        const next = r.data && r.data.prefs
-        const location = next ? normalizeTrashLocation(next.trashLocation) : null
-        if (location !== null) {
-          __uiPrefs = { v: 1, trashLocation: location }
+      if (__uiPrefsInflight) return __uiPrefsInflight
+      const request = (async () => {
+        try {
+          const r = await readOpsJson(await fetchWithTimeout('/api/message-ops/prefs', undefined, __readTimeoutMs))
+          if (!r.ok) return __uiPrefs
+          const next = r.data && r.data.prefs
+          const location = next ? normalizeTrashLocation(next.trashLocation) : null
+          if (location !== null) {
+            __uiPrefs = { v: 1, trashLocation: location }
+          }
+          return __uiPrefs
+        } catch {
+          return __uiPrefs
+        } finally {
+          __uiPrefsLoaded = true
         }
-        return __uiPrefs
-      } catch {
-        return __uiPrefs
+      })()
+      __uiPrefsInflight = request
+      try {
+        return await request
+      } finally {
+        if (__uiPrefsInflight === request) __uiPrefsInflight = null
       }
     }
 
@@ -48,6 +72,7 @@
       if (location !== null) {
         __uiPrefs = { v: 1, trashLocation: location }
       }
+      __uiPrefsLoaded = true
       emitChanged({ kind: 'prefs' })
       return __uiPrefs
     }
@@ -99,41 +124,148 @@
     }
 
     /** 回收站计数与条目：面板/设置分区/胶囊共用同一套读取与失效订阅。 */
-    function useTrashEntries() {
-      const [entries, setEntries] = useState([])
-      const [state, setState] = useState('idle')
-      const [error, setError] = useState(null)
-      const seq = useRef(0)
-      const load = useCallback(async () => {
-        const requestId = ++seq.current
+    // ── 0.80.3（P2-8）：共享条目存储 ────────────────────────────────────────
+    // 旧实现每个挂载的 hook 各自拉一次 `/session/trash`、各自挂 5 分钟一次性定时器；
+    // 回收站胶囊与侧栏入口同时挂载 → 双份请求。同时入口组件即使当前位置不匹配，
+    // 也在顶部无条件调用 hook → 两个位置都白拉一次。这里改为：
+    //   · 条目存在模块级共享存储（快照 + 单飞请求 + 5s 新鲜窗口）；
+    //   · 只有 enabled=true 的入口（当前偏好所在位置）才订阅事件 / 排兜底定时器；
+    //   · 兜底刷新每次重拉后续约下一个 5 分钟；
+    //   · 订阅者归零时解绑事件 / 关闭跨页通道 / 清掉定时器。
+    var __trashStore = {
+      entries: [],
+      state: 'idle',
+      error: null,
+      loadedAt: 0,
+      inflight: null,
+      subscribers: new Set(),
+      timer: null,
+      listeners: null,
+    }
+
+    function trashSnapshot() {
+      return { entries: __trashStore.entries, state: __trashStore.state, error: __trashStore.error }
+    }
+
+    function notifyTrashSubscribers() {
+      const snapshot = trashSnapshot()
+      for (const notify of Array.from(__trashStore.subscribers)) {
+        try {
+          notify(snapshot)
+        } catch {
+          /* 单个订阅者渲染失败不影响其它入口 */
+        }
+      }
+    }
+
+    /** 拉取回收站条目：并发共享单飞；force 绕过新鲜窗口（广播/兜底/手动 reload）。 */
+    function loadTrashEntriesShared(options) {
+      const force = !!(options && options.force)
+      if (__trashStore.inflight) return __trashStore.inflight
+      if (
+        !force &&
+        __trashStore.loadedAt > 0 &&
+        Date.now() - __trashStore.loadedAt < TRASH_STORE_FRESH_MS
+      ) {
+        return Promise.resolve(__trashStore.entries)
+      }
+      const request = (async () => {
         try {
           const next = await fetchTrashEntries()
-          if (requestId !== seq.current) return
-          setEntries(next)
-          setState('ready')
-          setError(null)
+          __trashStore.entries = next
+          __trashStore.state = 'ready'
+          __trashStore.error = null
+          __trashStore.loadedAt = Date.now()
+          notifyTrashSubscribers()
+          return next
         } catch (reason) {
-          if (requestId !== seq.current) return
-          setState('error')
-          setError(errText(reason, __t('errorPrefix')))
+          __trashStore.state = 'error'
+          __trashStore.error = errText(reason, __t('errorPrefix'))
+          notifyTrashSubscribers()
+          return __trashStore.entries
         }
-      }, [])
-      useEffect(() => {
-        void load()
-        const onChanged = () => void load()
+      })()
+      __trashStore.inflight = request
+      request.finally(() => {
+        if (__trashStore.inflight === request) __trashStore.inflight = null
+      })
+      return request
+    }
+
+    /** 排程下一次 5 分钟兜底刷新；每次到点重拉完成后续约。 */
+    function armTrashFallback() {
+      if (__trashStore.timer != null || __trashStore.subscribers.size === 0) return
+      __trashStore.timer = setTimeout(() => {
+        __trashStore.timer = null
+        if (__trashStore.subscribers.size === 0) return
+        void loadTrashEntriesShared({ force: true }).then(() => {
+          if (__trashStore.subscribers.size > 0) armTrashFallback()
+        })
+      }, TRASH_REFRESH_MS)
+    }
+
+    /** 共享存储的订阅/退订：第一个订阅者绑定窗口事件，最后一个解绑并清理定时器。 */
+    function retainTrashStore(notify) {
+      __trashStore.subscribers.add(notify)
+      if (__trashStore.subscribers.size === 1) {
+        const onChanged = event => {
+          const detail = event && event.detail
+          if (detail && detail.kind === 'prefs') return
+          void loadTrashEntriesShared({ force: true })
+        }
         window.addEventListener(CHANGED_EVENT, onChanged)
         window.addEventListener(SESSION_EVENT, onChanged)
-        const offXtab = subscribeXtabChanges(onChanged)
-        // 回收站条目会自行过期；5 分钟兜底重拉（与胶囊一致）。
-        const timer = setTimeout(() => void load(), 300000)
-        return () => {
-          window.removeEventListener(CHANGED_EVENT, onChanged)
-          window.removeEventListener(SESSION_EVENT, onChanged)
-          if (offXtab) offXtab()
-          clearTimeout(timer)
+        const offXtab = subscribeXtabChanges(change => {
+          if (change && change.kind === 'prefs') return
+          void loadTrashEntriesShared({ force: true })
+        })
+        __trashStore.listeners = { onChanged, offXtab }
+        armTrashFallback()
+      }
+      let released = false
+      return () => {
+        if (released) return
+        released = true
+        __trashStore.subscribers.delete(notify)
+        if (__trashStore.subscribers.size > 0) return
+        const listeners = __trashStore.listeners
+        __trashStore.listeners = null
+        if (listeners) {
+          window.removeEventListener(CHANGED_EVENT, listeners.onChanged)
+          window.removeEventListener(SESSION_EVENT, listeners.onChanged)
+          if (listeners.offXtab) listeners.offXtab()
         }
-      }, [load])
-      return { entries, state, error, reload: load }
+        if (__trashStore.timer != null) {
+          clearTimeout(__trashStore.timer)
+          __trashStore.timer = null
+        }
+      }
+    }
+
+    /**
+     * 回收站条目 hook。
+     * @param {boolean} [enabled] 只有当前位置的入口传 true：false 时既不订阅也不请求
+     *   （hook 仍无条件调用，满足 React hooks 顺序约束）。
+     */
+    function useTrashEntries(enabled) {
+      const active = enabled !== false
+      const [snapshot, setSnapshot] = useState(() => trashSnapshot())
+      const load = useCallback(() => loadTrashEntriesShared({ force: true }), [])
+      useEffect(() => {
+        if (!active) return undefined
+        let alive = true
+        const sync = next => {
+          if (alive) setSnapshot(next)
+        }
+        sync(trashSnapshot())
+        void loadTrashEntriesShared()
+        const release = retainTrashStore(sync)
+        return () => {
+          alive = false
+          release()
+        }
+      }, [active])
+      return { entries: snapshot.entries, state: snapshot.state, error: snapshot.error, reload: load }
     }
 
     /**

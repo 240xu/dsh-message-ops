@@ -436,7 +436,12 @@ test('贴条：副本不进待恢复列表，行序与 pendingTurns 一致、无
     const btns = h.findAll(n => n.type === 'button' && String(n.props.className || '') === 'mopsRdRestore')
     h.click(btns[0])
     await h.settle()
-    assert.deepEqual(be.restoreBodies[0], { sessionId: SID, seq: 20, upToSeq: 15 })
+    assert.deepEqual(
+      (({ sessionId, seq, upToSeq }) => ({ sessionId, seq, upToSeq }))(be.restoreBodies[0]),
+      { sessionId: SID, seq: 20, upToSeq: 15 },
+    )
+    assert.equal(typeof be.restoreBodies[0].opId, 'string', '恢复请求必须带 opId')
+    assert.ok(be.restoreBodies[0].opId.length > 0)
   } finally {
     h.dispose()
   }

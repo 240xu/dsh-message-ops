@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.2
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.3
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,15 +50,15 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.2**：工作组缺陷挖掘修复——编辑发送被拒改为独立重试浮条（不再回填输入框）；
-> 面板/缓存/并发竞态、服务端 P0/P1（增量缓存并发、写后自检、opId 作用域、工具 text 遮蔽泄漏、
-> live 头节点误回滚、增量归属摘要）与 0.4 生命周期/回收站/工作区兼容修复；GitHub CI 在
-> Node 22/24 双矩阵恢复绿色。详见
-> [验证报告](docs/verification/2026-12-25-0.80.2-bugfix-round.md)。
+> **最新版本 0.80.3**：继续清理审计报告剩余 P2——服务端展开总预算/尾窗降级搜索标记/
+> own 反向 pair 口径统一/搜索 time；客户端 RevertDock 键盘焦点、staged 跨会话残留、搜索竞态、
+> 卸载/HMR 生命周期与合并弹窗 a11y；存储/管理端 live 无目录 purge、unarchive 校验、symlink
+> 产出文件、畸形回收站条目、批量汇总计数与 origin 分类。详见
+> [验证报告](docs/verification/2026-12-25-0.80.3-remaining-p2.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.2 验证报告](docs/verification/2026-12-25-0.80.2-bugfix-round.md)。
-> 版本摘要按版本倒序 → [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.3 验证报告](docs/verification/2026-12-25-0.80.3-remaining-p2.md)。
+> 版本摘要按版本倒序 → [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -204,7 +204,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.2
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.3
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -278,7 +278,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.2
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.3
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2344,6 +2344,27 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.3 变更摘要
+
+- **服务端**：`expandEditSourceSeqs`/`expandSourceSeqs` 去重并加单事件/全事件展开预算（超限 409）；
+  尾窗 `deriveTailFallback` 标记 `degraded`，`/search` 返回 `partial:true, partialReason:'derive-degraded'`；
+  own 反向 `sourceEventSeqs` 统一展开 `[start,end]` pair（hidden/restore 候选一致）；`/search` 结果补 `time`。
+- **客户端面板/贴条/搜索**：RevertDock 丢弃确认条初始焦点/Tab 陷阱/Esc/焦点归还，`aria-controls` 仅展开时输出；
+  `staged` 带 sessionId 且切会话/回收站/stage 状态失败时清残留；搜索按 query 戳防旧结果/竞态并在刷新后重跑；
+  剪贴板失败不谎报成功；restore/discard/`/redo` 统一走 `postWithLockRetry` + 稳定 opId；清理重复 title 与
+  待触发 timer。
+- **客户端生命周期/合并客户端**：注入器卸载/HMR 安全 dispose（不误杀新实例）、关闭 xtab 通道；`__stagedDrafts`
+  TTL/上限/会话删除清理；`__inputActionsBySession` 引用计数；回收站共享 store 单飞/防双份请求/5 分钟兜底续约；
+  合并删除/设置弹窗焦点陷阱/inert/Esc/归还焦点、tabs roving tabindex 与 aria 关联、hooks 顺序修复、
+  超时/HTTP 错误本地化与 locale 时间；`data-mops-seq` 缺失不再误当 0，`ensureActionsHost` 使用
+  `isCredibleActionsRow`。
+- **存储/管理端**：live 无目录会话 purge 确认回退（严格标题校验保留）；管理端 `unarchive` 校验真实移除；
+  产出文件删除 `lstat` 只删 symlink 本身、`pruneEmptyDirs` 仅删本次新变空目录；回收站 manifest 形状校验 +
+  corrupt 条目元数据清理/恢复；批量删除汇总按请求项口径（新增 `rewinds`/`sides`/`degraded`/`descendantFailed`/
+  `deferred`）；`origin:'rewind'/'side'` 不再归为 fork；`metaAttempts` 归一化；symlink 会话目录统一 `lstat` 拒绝。
+- 验证：全量 `npm test` 1613 pass / 0 fail / 0 skip；三闸 PASS；`bench:gate` 14/14；宿主契约 67/67×3；
+  GitHub CI 双 Node 矩阵绿；详见 [验证报告](docs/verification/2026-12-25-0.80.3-remaining-p2.md)。
 
 ## 0.80.2 变更摘要
 

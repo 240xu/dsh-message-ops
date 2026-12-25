@@ -2041,6 +2041,9 @@ function assertLogSizeWithinLimit(size) {
  * snippet）：遮蔽集按空集处理（窗口外的 replace 本来就看不到），恢复进度字段
  * 留给客户端按默认值处理。尾部窗口本来就不能当全量语料，宁可给出可读的行，
  * 也不能让用户连最近消息都看不到。
+ *
+ * P2-5（0.80.2）：fallback 派生带 `degraded: true`。它没有文本索引（/search 只能搜
+ * 160 字 snippet）且遮蔽集按空集处理，/search 必须据此标 partial 而不能伪装成全量搜索。
  * @param {object} header 会话头
  * @param {Array} events 尾窗事件
  * @returns {object} 与 deriveFromEvents 同形的派生结果（shadowed 为空集）
@@ -2057,7 +2060,16 @@ function deriveTailFallback(header, events) {
   const turnEndSeq = {}
   for (const [turn, seq] of bounds.ends) turnEndSeq[turn] = seq
   for (const [turn, seq] of bounds.starts) if (!(turn in turnEndSeq)) turnEndSeq[turn] = seq
-  return { header, messages, shadowed: new Set(), ownShadowed: new Set(), editShadowed: new Set(), turnEndSeq, sessionTitle: null }
+  return {
+    header,
+    messages,
+    shadowed: new Set(),
+    ownShadowed: new Set(),
+    editShadowed: new Set(),
+    turnEndSeq,
+    sessionTitle: null,
+    degraded: true,
+  }
 }
 
 /** 极端兜底：逐事件手抠最小消息行（listMessages 本身不可用时的最后一条路）。 */
@@ -2084,7 +2096,7 @@ function rawTailRows(events) {
     } catch {
       /* 坏事件：宁可空摘要也不让整条降级路径抛 */
     }
-    rows.push({ seq: e.seq, type: e.type, role, snippet, marker: false })
+    rows.push({ seq: e.seq, type: e.type, role, snippet, time: e.time ?? null, marker: false })
   }
   return rows
 }
@@ -2445,6 +2457,7 @@ function searchCorpusOf(derived) {
       role: m.role,
       marker: m.marker === true,
       editMarker: m.editMarker === true,
+      time: m.time ?? null,
       shadowed: shadowed.has(m.seq),
       editShadowed: edit,
       ownShadowed: !edit && ownShadowed.has(m.seq),
@@ -2516,6 +2529,7 @@ async function opsSearch(targetCtx, sessionId, query, opts = {}) {
   // 与 /messages 不同：检索结果**只覆盖尾窗**，必须让调用方明确知道（否则会误判「没有」）。
   let derived
   let partialInfo = null
+  let tailMeta = null
   if (opts && opts.tailWindow === true) {
     const st = await statSessionLog(logPath)
     if (st.size > __maxLogBytes) {
@@ -2531,6 +2545,7 @@ async function opsSearch(targetCtx, sessionId, query, opts = {}) {
       } else {
         const built = await buildTailDerived(logPath, st, opts.tailWindowOptions)
         derived = built.derived
+        tailMeta = built.tail
         // 0.56.0：窗口恰好覆盖整份日志时**内容并没有缺**（真机实测 1.19MB 会话被标
         // partial 且 49 条消息全在窗口内，用户会以为被截断）。此时只保留
         // `derivedFrom:'disk-tail'`（仍是尾窗路径，写闸照旧），不标 partial。
@@ -2549,6 +2564,17 @@ async function opsSearch(targetCtx, sessionId, query, opts = {}) {
     // 与 /messages 共用同一条缓存：命中时为 0 读盘、语料重建 2.0ms。
     derived = (await derivedAndLive(targetCtx, sessionId, logPath)).derived
   }
+  // P2-5（0.80.2）：尾窗派生失败后的 fallback 只有 160 字 snippet、无遮蔽信息、
+  // 无全文索引 —— 必须明确标 partial/derive-degraded，不能让调用方把结果当全量检索。
+  if (derived && derived.degraded === true) {
+    partialInfo = {
+      partial: true,
+      partialReason: 'derive-degraded',
+      ...(tailMeta
+        ? { partialWindowBytes: tailMeta.windowBytes, partialFromSeq: tailMeta.fromSeq ?? null }
+        : {}),
+    }
+  }
   const corpus = searchCorpusOf(derived)
   const needle = q.toLowerCase()
   const results = []
@@ -2564,6 +2590,7 @@ async function opsSearch(targetCtx, sessionId, query, opts = {}) {
       role: row.role,
       marker: row.marker,
       editMarker: row.editMarker === true,
+      time: row.time ?? null,
       shadowed: row.shadowed,
       editShadowed: row.editShadowed === true,
       ownShadowed: row.ownShadowed === true,

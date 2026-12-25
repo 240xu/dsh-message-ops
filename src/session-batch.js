@@ -6,7 +6,7 @@
  *   1. 逐条执行，**部分成功**：某一条失败（运行中 / 已被别处删掉 / 磁盘满）不会
  *      回滚其它已完成的条目 —— 批量里做「全或无」会让一次 ENOSPC 白等所有会话；
  *   2. 可选级联：默认把每个根会话派生的 `origin='subagent'` 后代一起删（深先），
- *      fork 出来的独立会话**不连带**、只在结果里点名；
+ *      fork / rewind / side 等独立会话**不连带**、只在结果里按 origin 点名；
  *   3. 结果逐条回报，并给出汇总（成功 / 延后 / 跳过 / 失败），前端据此展示进度。
  *
  * 上限 200 条/次：再大就不是「清理」而是「迁移」，一次请求占住事件循环得不偿失。
@@ -54,6 +54,17 @@ export function normalizeBatchItems(raw) {
  * @param {object} ctx 插件 ctx
  * @param {{items: Array<{sessionId: string, expectedTitle: string}>, cascade?: boolean, opId?: string}} body 归一化后的请求体
  * @param {{signal?: AbortSignal}} [opts] 透传给写路径（断连取消排队）
+ * 汇总字段口径（每个请求项只归入一个终态，`deleted + failed + skipped + degraded = total`）：
+ *   · `total`           请求的根 items 数（去重后）；
+ *   · `deleted`         请求项中成功删除的数量（含经级联被删的请求项与 deferred 项），
+ *                       **不含**未请求的级联后代；后代删除数见 `cascaded`；
+ *   · `deferred`        请求项中进入延后删除（pending-move）的数量（`deleted` 的子集）；
+ *   · `failed`          请求项中失败的数量（同一请求项根+子代理链路失败只计一次）；
+ *   · `skipped`         请求项中未独立处理（已随其它请求项级联、或已不存在）的数量；
+ *   · `cascaded`        本次真正删除的 descendant 行数（含同时属于请求项的 descendant）；
+ *   · `forks` / `rewinds` / `sides` 未连带删除的独立会话数量，按 origin 分类；
+ *   · `degraded`        请求项中因 live 无法摘除而未改动文件的数量；
+ *   · `descendantFailed` 未被请求的 descendant 失败数（不重复计入 `failed`）。
  * @returns {Promise<{ok: true, results: object[], summary: object}>} 逐条结果与汇总
  */
 export async function deleteSessionsBatch(ctx, body, opts = {}) {
@@ -66,6 +77,8 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
   const results = []
   const deleted = new Set()
   const checked = new Set()
+  /** @type {Map<string, {state:'deleted'|'failed'|'skipped'|'degraded', deferred?:boolean}>} */
+  const outcomes = new Map()
 
   const record = (sessionId, patch) => {
     const row = { sessionId, ...patch }
@@ -104,15 +117,19 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
           ...(extra.cascadeOf ? { cascadeOf: extra.cascadeOf } : {}),
           ...(extra.role ? { role: extra.role } : {}),
         }
+        outcomes.set(sessionId, { state: 'failed' })
         record(sessionId, row)
         return row
       }
-      deleted.add(sessionId)
+      const degradedRoot = purge && Boolean(out.degraded) && !(extra && extra.cascadeOf)
+      if (!degradedRoot) deleted.add(sessionId)
+      const deferred = !purge && out.deferred === true
+      outcomes.set(sessionId, degradedRoot ? { state: 'degraded' } : { state: 'deleted', ...(deferred ? { deferred: true } : {}) })
       const row = {
         sessionId,
         ok: true,
         mode: purge ? 'purge' : 'trash',
-        ...(purge ? { detached: out.detached === true } : { trashId: out.trashId, deferred: out.deferred === true }),
+        ...(purge ? { detached: out.detached === true } : { trashId: out.trashId, deferred }),
         ...(purge && out.degraded ? { degraded: out.degraded } : {}),
         ...(extra && extra.cascadeOf ? { cascadeOf: extra.cascadeOf } : {}),
         ...(extra && extra.role ? { role: extra.role } : {}),
@@ -128,6 +145,7 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
         ...(extra && extra.cascadeOf ? { cascadeOf: extra.cascadeOf } : {}),
         ...(extra && extra.role ? { role: extra.role } : {}),
       }
+      outcomes.set(sessionId, { state: 'failed' })
       return record(sessionId, row)
     }
   }
@@ -145,6 +163,7 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
           row.restored = true
           delete row.trashId
         }
+        outcomes.set(item.sessionId, { state: 'skipped' })
       } catch {
         failures.push(item.sessionId)
       }
@@ -178,6 +197,7 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
         const message = error && error.message ? error.message : String(error)
         if (!checked.has(item.sessionId)) {
           checked.add(item.sessionId)
+          outcomes.set(item.sessionId, { state: 'failed' })
           record(item.sessionId, { sessionId: item.sessionId, ok: false, status, error: message, role: 'root' })
         }
         continue
@@ -197,6 +217,7 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
           row.warning = 'subagent-already-gone'
           delete row.status
           delete row.error
+          outcomes.set(childId, { state: 'skipped' })
         } else if (descendantFailure === null) {
           descendantFailure = row
         }
@@ -211,6 +232,7 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
       if (preflight && typeof preflight.rollback === 'function') await preflight.rollback()
       if (!checked.has(item.sessionId)) {
         checked.add(item.sessionId)
+        outcomes.set(item.sessionId, { state: 'failed' })
         const base = `not deleted because subagent session ${descendantFailure.sessionId} could not be deleted: ${descendantFailure.error}`
         record(item.sessionId, {
           sessionId: item.sessionId,
@@ -244,29 +266,68 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
       }
       continue
     }
-    if (lineage.forks.length > 0) {
-      results.push({ sessionId: item.sessionId, ok: true, kind: 'note', forks: lineage.forks.slice(), role: 'root' })
+    const forks = Array.isArray(lineage.forks) ? lineage.forks : []
+    const rewinds = Array.isArray(lineage.rewinds) ? lineage.rewinds : []
+    const sides = Array.isArray(lineage.sides) ? lineage.sides : []
+    if (forks.length > 0 || rewinds.length > 0 || sides.length > 0) {
+      results.push({
+        sessionId: item.sessionId,
+        ok: true,
+        kind: 'note',
+        forks: forks.slice(),
+        rewinds: rewinds.slice(),
+        sides: sides.slice(),
+        role: 'root',
+      })
     }
     if (lineage.truncated) {
       results.push({ sessionId: item.sessionId, ok: true, kind: 'warning', warning: 'lineage-depth-truncated', role: 'root' })
     }
   }
 
-  const summary = { total: items.length, deleted: 0, deferred: 0, failed: 0, skipped: 0, cascaded: 0, forks: 0 }
+  const summary = {
+    total: items.length,
+    deleted: 0,
+    deferred: 0,
+    failed: 0,
+    skipped: 0,
+    cascaded: 0,
+    forks: 0,
+    rewinds: 0,
+    sides: 0,
+    degraded: 0,
+    descendantFailed: 0,
+  }
   for (const row of results) {
     if (row.kind === 'note') {
       summary.forks += (row.forks || []).length
+      summary.rewinds += (row.rewinds || []).length
+      summary.sides += (row.sides || []).length
       continue
     }
     if (row.kind === 'warning') continue
-    if (!row.ok) {
-      summary.failed += 1
+    if (row.ok === true && row.role === 'descendant') summary.cascaded += 1
+  }
+  const requested = new Set(items.map(item => item.sessionId))
+  for (const sessionId of requested) {
+    const outcome = outcomes.get(sessionId)
+    if (!outcome) {
+      summary.skipped += 1
       continue
     }
-    if (row.role === 'descendant') summary.cascaded += 1
-    if (row.deferred) summary.deferred += 1
-    summary.deleted += 1
+    if (outcome.state === 'deleted') {
+      summary.deleted += 1
+      if (outcome.deferred === true) summary.deferred += 1
+    } else if (outcome.state === 'failed') {
+      summary.failed += 1
+    } else if (outcome.state === 'degraded') {
+      summary.degraded += 1
+    } else {
+      summary.skipped += 1
+    }
   }
-  summary.skipped = Math.max(0, items.length - deleted.size)
+  for (const [sessionId, outcome] of outcomes) {
+    if (!requested.has(sessionId) && outcome.state === 'failed') summary.descendantFailed += 1
+  }
   return { ok: true, results, summary }
 }

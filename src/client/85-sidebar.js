@@ -270,12 +270,11 @@
             return null
           }
           const mk = markers[markers.length - 1] // 最新一条未恢复标记
-          return fetchWithTimeout('/api/message-ops/restore', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ sessionId: sid, seq: mk.seq }),
-          }).then(async res => {
-            const r = await readOpsJson(res)
+          return postWithLockRetry(
+            '/api/message-ops/restore',
+            { sessionId: sid, seq: mk.seq },
+            { opId: newOpId() },
+          ).then(r => {
             if (!r.ok) throw opsError(r.status, r.data)
             // afterWrite 契约：rawSid 必须带 session- 前缀（传裸 uuid 会抛
             // `sessions.retain: unknown session` 并被外层 catch 静默吞掉）

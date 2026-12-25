@@ -1,5 +1,7 @@
     // ══ 90-apply · 插件装配（apply / 槽注册 / __test） ══
     function apply(ctx) {
+      // 同模块重新 apply（重新启用/测试重复调用）时允许重新建立跨页发送端。
+      reopenXtabSender()
       __sessionsSvc = ctx.get('sessions')
       __uiWorkspace = typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : null
       if (!__uiWorkspace) {
@@ -102,7 +104,39 @@
           TrashSidebarShortcut,
         ),
       )
-      installUserRevertInjector()
+      const injectorInstall = installUserRevertInjector()
+      // 0.80.3（P2-8）：插件卸载（无新模块接管）时释放注入器的 DOM 监听 /
+      // MutationObserver / 定时器 / 跨页通道 / 草稿追踪。HMR 接管时新模块已把
+      // window 标记换成自己的 install：旧清理只认自己这一份，绝不误杀新实例。
+      if (ctx && typeof ctx.effect === 'function') {
+        try {
+          ctx.effect(
+            () => () => {
+              try {
+                const current = window.__MOPS_USER_REVERT_INSTALLED
+                if (injectorInstall && current === injectorInstall && typeof injectorInstall.dispose === 'function') {
+                  injectorInstall.dispose()
+                }
+              } catch {
+                /* 注入器清理失败不阻止释放其余资源 */
+              }
+              try {
+                closeXtabSender()
+              } catch {
+                /* noop */
+              }
+              try {
+                disposeStagedDrafts()
+              } catch {
+                /* noop */
+              }
+            },
+            'dsh-message-ops: client lifecycle',
+          )
+        } catch {
+          /* 极简宿主没有 effect 时仍可运行（只是没有卸载清理） */
+        }
+      }
       // 代码级合并：会话管理 / 侧栏删除的客户端插件在同一模块/同一 ctx 内装配。
       __mergedManagerClient.apply(ctx)
       __mergedDeleteClient.apply(ctx)
@@ -115,6 +149,15 @@
         activityTransition,
         forkBoundaryBefore,
         writeSessionDraft,
+        // 0.80.3（P2-8）：草稿追踪表生命周期（TTL / 上限 / 会话删除 / 清空 / 卸载）
+        stageDraft,
+        clearStagedDraft,
+        dropStagedDraftsForSession,
+        pruneStagedDrafts,
+        peekStagedDrafts,
+        disposeStagedDrafts,
+        STAGED_DRAFT_TTL_MS,
+        STAGED_DRAFT_MAX,
         // 0.26.0/0.80.0：独立编辑线的编排层 + 官方发送面（可注入 deps 真执行断言时序）
         sendEditAndResend,
         promptEditedText,

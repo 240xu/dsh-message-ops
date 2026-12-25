@@ -11,7 +11,7 @@
  *
  * @module dsh-session-manager/session-data
  */
-import { readdir, stat, realpath, rm, rmdir } from 'node:fs/promises'
+import { lstat, readdir, stat, realpath, rm, rmdir } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { resolveDshHome } from '../../dsh-home.js'
 
@@ -110,7 +110,9 @@ export async function findSessionDirs(id) {
     for (const variant of variants) {
       const candidate = join(root, entry.name, variant)
       try {
-        if ((await stat(candidate)).isDirectory() && !found.includes(candidate)) found.push(candidate)
+        // 与 session-file.findSessionDirs 同口径（sec L4）：拒绝符号链接会话目录。
+        const st = await lstat(candidate)
+        if (st.isDirectory() && !st.isSymbolicLink() && !found.includes(candidate)) found.push(candidate)
       } catch {
         // Missing variant in this project directory: keep scanning.
       }
@@ -681,17 +683,47 @@ export function isInsideWorkspace(roots, path) {
 }
 
 /**
- * Remove empty parent directories above one deleted file, stopping at the
- * workspace roots or the first non-empty directory.
- * @param target - the deleted file path.
+ * Record whether every parent directory above a file is empty right before it
+ * is deleted. Only directories that were non-empty before the deletion are
+ * candidates for pruning; anything already empty (or unreadable) is preserved.
+ * @param target - the file path about to be deleted.
  * @param roots - real workspace roots.
- * @returns nothing.
+ * @returns a map from directory path to whether it was empty before deletion.
  */
-export async function pruneEmptyDirs(target, roots) {
+export async function snapshotParentDirs(target, roots) {
+  const state = new Map()
   let current = dirname(target)
   const stop = new Set(roots)
   for (;;) {
     if (current === '' || stop.has(current)) break
+    try {
+      state.set(current, (await readdir(current)).length === 0)
+    } catch {
+      // Unknown state: conservatively mark as already empty so it is never pruned.
+      state.set(current, true)
+      break
+    }
+    current = dirname(current)
+  }
+  return state
+}
+
+/**
+ * Remove empty parent directories above one deleted file, stopping at the
+ * workspace roots or the first non-empty directory. When `beforeEmpty` is
+ * supplied, only directories that were non-empty before the deletion (i.e.
+ * became empty because of it) are removed; pre-existing empty directories stay.
+ * @param target - the deleted file path.
+ * @param roots - real workspace roots.
+ * @param beforeEmpty - optional snapshot from {@link snapshotParentDirs}.
+ * @returns nothing.
+ */
+export async function pruneEmptyDirs(target, roots, beforeEmpty = null) {
+  let current = dirname(target)
+  const stop = new Set(roots)
+  for (;;) {
+    if (current === '' || stop.has(current)) break
+    if (beforeEmpty instanceof Map && beforeEmpty.get(current) !== false) break
     let entries
     try {
       entries = await readdir(current)

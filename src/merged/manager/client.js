@@ -136,6 +136,8 @@ window.__ModuleLoader__.load({
       timeMonths: '{n} 个月前',
       timeYears: '{n} 年前',
       close: '关闭',
+      errorTimeout: '请求超时',
+      errorHttp: '请求失败（HTTP {status}）',
     }
     const en = {
       nav: 'Session manager',
@@ -236,6 +238,8 @@ window.__ModuleLoader__.load({
       timeMonths: '{n}mo ago',
       timeYears: '{n}y ago',
       close: 'Close',
+      errorTimeout: 'Request timed out',
+      errorHttp: 'Request failed (HTTP {status})',
     }
 
     /**
@@ -246,7 +250,7 @@ window.__ModuleLoader__.load({
      * @returns `'zh'` or `'en'`.
      */
     function activeLang() {
-      if (typeof document !== 'undefined' && document.documentElement !== null) {
+      if (typeof document !== 'undefined' && document.documentElement != null) {
         const primary = String(document.documentElement.lang || '').toLowerCase().split('-')[0]
         if (primary === 'zh' || primary === 'en') return primary
       }
@@ -272,7 +276,7 @@ window.__ModuleLoader__.load({
     function translate(key, vars) {
       const dict = activeLang() === 'zh' ? zh : en
       let text = dict[key]
-      if (text === undefined && localeService !== null && typeof localeService.translate === 'function') {
+      if (text === undefined && localeService != null && typeof localeService.translate === 'function') {
         const served = localeService.translate(NS, key)
         if (typeof served === 'string' && served !== key) text = served
       }
@@ -287,7 +291,7 @@ window.__ModuleLoader__.load({
     function useLocaleRevision() {
       const [, setRevision] = useState(0)
       useEffect(() => {
-        if (localeService === null || typeof localeService.subscribe !== 'function') return undefined
+        if (localeService == null || typeof localeService.subscribe !== 'function') return undefined
         return localeService.subscribe(() => setRevision((value) => value + 1))
       }, [])
     }
@@ -327,7 +331,8 @@ window.__ModuleLoader__.load({
 
     /** Absolute timestamp for the row tooltip. */
     function absoluteTime(ts) {
-      return Number.isFinite(ts) ? new Date(ts).toLocaleString() : ''
+      const tag = activeLang() === 'zh' ? 'zh-CN' : 'en-US'
+      return Number.isFinite(ts) ? new Date(ts).toLocaleString(tag) : ''
     }
 
     /**
@@ -372,17 +377,19 @@ window.__ModuleLoader__.load({
         try {
           body = await response.json()
         } catch {
-          throw new Error(`HTTP ${response.status}`)
+          throw new Error(translate('errorHttp', { status: response.status }))
         }
         if (body === null || typeof body !== 'object' || body.ok !== true) {
-          const failure = new Error((body && body.error && body.error.message) || `HTTP ${response.status}`)
+          const failure = new Error(
+            (body && body.error && body.error.message) || translate('errorHttp', { status: response.status }),
+          )
           failure.code = body && body.error && body.error.code
           failure.status = response.status
           throw failure
         }
         return body.value
       } catch (error) {
-        if (error && error.name === 'AbortError') throw new Error('request timed out')
+        if (error && error.name === 'AbortError') throw new Error(translate('errorTimeout'))
         throw error
       } finally {
         clearTimeout(timer)
@@ -490,6 +497,7 @@ window.__ModuleLoader__.load({
 .ssm-title{font-size:14px;font-weight:500;line-height:20px;color:var(--dsw-alias-label-primary,#0f1115)}
 .ssm-sub{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b);margin-top:2px}
 .ssm-tabs{display:flex;gap:2px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6e6e6)}
+.ssm-tabpanel{display:contents}
 .ssm-tab{border:0;background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font:inherit;font-size:13px;line-height:18px;padding:6px 10px;border-bottom:2px solid transparent;border-radius:8px 8px 0 0;cursor:pointer}
 @media (hover:hover){.ssm-tab:hover{color:var(--dsw-alias-label-primary,#0f1115);background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12))}}
 .ssm-tab.on{color:var(--dsw-accent-strong,#4d6bfe);border-bottom-color:var(--dsw-accent-strong,#4d6bfe);background:transparent}
@@ -633,6 +641,47 @@ window.__ModuleLoader__.load({
     }
 
     // --- dialog ------------------------------------------------------------------
+    function focusablesIn(root) {
+      if (!root || typeof root.querySelectorAll !== 'function') return []
+      const selector =
+        'button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'
+      return Array.prototype.slice.call(root.querySelectorAll(selector)).filter(el => {
+        if (el.getAttribute('aria-hidden') === 'true') return false
+        return el.offsetWidth > 0 || el.offsetHeight > 0 || (typeof el.getClientRects === 'function' && el.getClientRects().length > 0)
+      })
+    }
+
+    function isolateFromBackground(overlay) {
+      if (!overlay || !overlay.parentElement || typeof document === 'undefined' || !document.body) return null
+      const chain = new Set()
+      let el = overlay
+      while (el && el !== document.body) {
+        chain.add(el)
+        el = el.parentElement
+      }
+      if (el !== document.body) return null
+      const hidden = []
+      for (const node of chain) {
+        const parent = node.parentElement
+        if (!parent || !parent.children) continue
+        for (const sib of Array.from(parent.children)) {
+          if (sib === node || chain.has(sib)) continue
+          if (sib.tagName === 'SCRIPT' || sib.tagName === 'STYLE' || sib.tagName === 'LINK') continue
+          hidden.push({ node: sib, inert: sib.getAttribute('inert'), aria: sib.getAttribute('aria-hidden') })
+          sib.setAttribute('inert', '')
+          sib.setAttribute('aria-hidden', 'true')
+        }
+      }
+      return () => {
+        for (const item of hidden) {
+          if (item.inert === null) item.node.removeAttribute('inert')
+          else item.node.setAttribute('inert', item.inert)
+          if (item.aria === null) item.node.removeAttribute('aria-hidden')
+          else item.node.setAttribute('aria-hidden', item.aria)
+        }
+      }
+    }
+
     /**
      * Portal dialog shared by the section's confirmations.
      * @param props - open/title/body/footer/onClose.
@@ -640,20 +689,68 @@ window.__ModuleLoader__.load({
      */
     function Dialog({ open, title, children, footer, onClose }) {
       const panelRef = useRef(null)
+      const overlayRef = useRef(null)
+      const triggerRef = useRef(null)
+      const onCloseRef = useRef(onClose)
+      onCloseRef.current = onClose
       useEffect(() => {
         if (!open) return undefined
+        triggerRef.current = document.activeElement
+        const panel = panelRef.current
+        try {
+          if (panel && typeof panel.focus === 'function') panel.focus()
+        } catch {
+          /* 初始聚焦失败不阻断对话框 */
+        }
+        const restoreBackground = overlayRef.current ? isolateFromBackground(overlayRef.current) : null
         const onKey = (event) => {
           if (event.key === 'Escape') {
             event.stopPropagation()
-            onClose()
+            onCloseRef.current()
+            return
+          }
+          if (event.key !== 'Tab') return
+          const scope = panelRef.current
+          if (!scope) return
+          const nodes = focusablesIn(scope)
+          if (nodes.length === 0) {
+            event.preventDefault()
+            if (typeof scope.focus === 'function') scope.focus()
+            return
+          }
+          const first = nodes[0]
+          const last = nodes[nodes.length - 1]
+          const active = document.activeElement
+          if (active === scope || !(typeof scope.contains === 'function' ? scope.contains(active) : false)) {
+            event.preventDefault()
+            ;(event.shiftKey ? last : first).focus()
+          } else if (event.shiftKey && active === first) {
+            event.preventDefault()
+            last.focus()
+          } else if (!event.shiftKey && active === last) {
+            event.preventDefault()
+            first.focus()
           }
         }
         document.addEventListener('keydown', onKey, true)
-        return () => document.removeEventListener('keydown', onKey, true)
-      }, [open, onClose])
+        return () => {
+          document.removeEventListener('keydown', onKey, true)
+          if (restoreBackground) restoreBackground()
+          const trigger = triggerRef.current
+          triggerRef.current = null
+          if (trigger && trigger.isConnected !== false && typeof trigger.focus === 'function') {
+            try {
+              trigger.focus()
+            } catch {
+              /* 触发元素已移除 */
+            }
+          }
+        }
+      }, [open])
       if (!open) return null
       const overlay = React.createElement('div', {
         className: 'ssm-overlay',
+        ref: overlayRef,
         onMouseDown: (event) => {
           if (event.target === event.currentTarget) onClose()
         },
@@ -662,6 +759,7 @@ window.__ModuleLoader__.load({
         role: 'dialog',
         'aria-modal': 'true',
         'aria-label': title,
+        tabIndex: -1,
         ref: panelRef,
       }, React.createElement('div', { className: 'ssm-dialogTitle' }, title),
       React.createElement('div', { className: 'ssm-dialogBody' }, children),
@@ -889,6 +987,7 @@ window.__ModuleLoader__.load({
       const [agentToolsReload, setAgentToolsReload] = useState(0)
       const [confirm, setConfirm] = useState(null)
       const [ack, setAck] = useState(false)
+      const tabRefs = useRef({})
 
       useEffect(() => {
         let cancelled = false
@@ -1150,6 +1249,27 @@ window.__ModuleLoader__.load({
 
       const runningSelected = confirm === null ? 0 : rows.filter((row) => confirm.ids.includes(row.id) && (summaryOf(row.id)?.running ?? row.running)).length
 
+      const selectTab = (key, focus) => {
+        setTab(key)
+        setSelected(new Set())
+        if (focus) {
+          const node = tabRefs.current[key]
+          if (node && typeof node.focus === 'function') node.focus()
+        }
+      }
+      const onTabKeyDown = (event, key) => {
+        const order = ['all', 'archived', 'tools']
+        const at = order.indexOf(key)
+        let next = at
+        if (event.key === 'ArrowRight') next = (at + 1) % order.length
+        else if (event.key === 'ArrowLeft') next = (at - 1 + order.length) % order.length
+        else if (event.key === 'Home') next = 0
+        else if (event.key === 'End') next = order.length - 1
+        else return
+        event.preventDefault()
+        selectTab(order[next], true)
+      }
+
       const confirmFooter = React.createElement(React.Fragment, null,
         React.createElement('button', { type: 'button', className: 'ssm-btn', onClick: () => { setConfirm(null); setAck(false) } }, translate('cancel')),
         React.createElement('button', {
@@ -1198,22 +1318,24 @@ window.__ModuleLoader__.load({
             React.createElement('div', { className: 'ssm-title' }, translate('title')),
             React.createElement('div', { className: 'ssm-sub' }, translate(tab === 'tools' ? 'subtitleTools' : 'subtitle'))))
         , React.createElement('div', { className: 'ssm-tabs', role: 'tablist' },
-          React.createElement('button', {
-            type: 'button', role: 'tab', 'aria-selected': tab === 'all', className: `ssm-tab${tab === 'all' ? ' on' : ''}`,
-            onClick: () => { setTab('all'); setSelected(new Set()) },
-          }, translate('tabAll')),
-          React.createElement('button', {
-            type: 'button', role: 'tab', 'aria-selected': tab === 'archived', className: `ssm-tab${tab === 'archived' ? ' on' : ''}`,
-            onClick: () => { setTab('archived'); setSelected(new Set()) },
-          }, translate('tabArchived')),
-          React.createElement('button', {
-            type: 'button', role: 'tab', 'aria-selected': tab === 'tools', className: `ssm-tab${tab === 'tools' ? ' on' : ''}`,
-            onClick: () => { setTab('tools'); setSelected(new Set()) },
-          }, translate('tabTools')))
+          [['all', 'tabAll'], ['archived', 'tabArchived'], ['tools', 'tabTools']].map(([key, label]) =>
+            React.createElement('button', {
+              key,
+              type: 'button',
+              role: 'tab',
+              id: 'ssm-tab-' + key,
+              'aria-selected': tab === key,
+              'aria-controls': 'ssm-tabpanel',
+              tabIndex: tab === key ? 0 : -1,
+              ref: node => { tabRefs.current[key] = node },
+              className: `ssm-tab${tab === key ? ' on' : ''}`,
+              onClick: () => selectTab(key, false),
+              onKeyDown: event => onTabKeyDown(event, key),
+            }, translate(label))))
         , tab === 'tools' ? null : React.createElement('div', { className: 'ssm-toolbar' },
           React.createElement('div', { className: 'ssm-view' },
-            React.createElement('button', { type: 'button', className: view === 'workspace' ? 'on' : '', onClick: () => setView('workspace') }, translate('viewWorkspace')),
-            React.createElement('button', { type: 'button', className: view === 'flat' ? 'on' : '', onClick: () => setView('flat') }, translate('viewFlat')))
+            React.createElement('button', { type: 'button', 'aria-pressed': view === 'workspace', className: view === 'workspace' ? 'on' : '', onClick: () => setView('workspace') }, translate('viewWorkspace')),
+            React.createElement('button', { type: 'button', 'aria-pressed': view === 'flat', className: view === 'flat' ? 'on' : '', onClick: () => setView('flat') }, translate('viewFlat')))
           , React.createElement('input', {
             className: 'ssm-search',
             placeholder: translate('searchPlaceholder'),
@@ -1237,7 +1359,13 @@ window.__ModuleLoader__.load({
             onClick: () => openConfirm('delete'),
           }, busy === 'deleting' ? translate('deleting') : translate('delete')))
 
-        , notice !== null ? React.createElement('div', { className: 'ssm-notice' }, notice) : null
+        , React.createElement('div', {
+          className: 'ssm-tabpanel',
+          role: 'tabpanel',
+          id: 'ssm-tabpanel',
+          'aria-labelledby': 'ssm-tab-' + tab,
+        },
+        notice !== null ? React.createElement('div', { className: 'ssm-notice' }, notice) : null
         , error !== null
           ? React.createElement('div', { className: 'ssm-toolbar' },
             React.createElement('span', { className: 'ssm-error' }, error),
@@ -1366,7 +1494,7 @@ window.__ModuleLoader__.load({
                       : null)
                 })
               )
-            ))
+            )))
         , React.createElement(Dialog, {
           open: confirm !== null,
           title: confirm === null

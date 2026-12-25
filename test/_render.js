@@ -18,8 +18,7 @@ import { installDom } from './_dom.js'
 
 function makeRuntime() {
   let current = null
-  let root = null
-  let tree = null
+  let roots = []
   let pendingEffects = []
 
   const sameDeps = (a, b) => {
@@ -132,17 +131,19 @@ function makeRuntime() {
   }
 
   function renderOnce() {
-    root.dirty = false
     pendingEffects = []
-    current = root
-    root.index = 0
-    let out
-    try {
-      out = root.component(root.props || {})
-    } finally {
-      current = null
+    for (const root of roots) {
+      root.dirty = false
+      current = root
+      root.index = 0
+      let out
+      try {
+        out = root.component(root.props || {})
+      } finally {
+        current = null
+      }
+      root.tree = expand(out)
     }
-    tree = expand(out)
     runEffects()
   }
 
@@ -150,21 +151,42 @@ function makeRuntime() {
     let guard = 0
     do {
       renderOnce()
-    } while (root.dirty && ++guard < 50)
+    } while (roots.some(root => root.dirty) && ++guard < 50)
   }
 
   return {
     React,
     mount(component, props) {
-      root = { component, props, hooks: [], index: 0, dirty: false }
+      roots = [{ component, props, hooks: [], index: 0, dirty: false, tree: null }]
       flush()
+    },
+    mountMany(entries) {
+      roots = entries.map(([component, props]) => ({ component, props, hooks: [], index: 0, dirty: false, tree: null }))
+      flush()
+    },
+    unmount() {
+      for (const root of roots) {
+        for (const cell of root.hooks) {
+          if (cell && typeof cell.cleanup === 'function') {
+            try {
+              cell.cleanup()
+            } catch {
+              /* cleanup 失败不阻止其它根卸载 */
+            }
+          }
+        }
+      }
+      roots = []
     },
     flush,
     get tree() {
-      return tree
+      return roots[0] ? roots[0].tree : null
+    },
+    get trees() {
+      return roots.map(root => root.tree)
     },
     get hooks() {
-      return root ? root.hooks : []
+      return roots[0] ? roots[0].hooks : []
     },
   }
 }
@@ -222,6 +244,8 @@ export function mountClient(source, opts = {}) {
   if (!api) throw new Error('插件工厂未执行')
 
   const slots = new Map()
+  const slotList = []
+  const effectDisposers = []
   const services = opts.services || {}
   const ctx = {
     get(name) {
@@ -242,15 +266,23 @@ export function mountClient(source, opts = {}) {
       return () => {}
     },
     effect(fn) {
-      return typeof fn === 'function' ? fn() : fn
+      const out = typeof fn === 'function' ? fn() : fn
+      if (typeof out === 'function') effectDisposers.push(out)
+      return out
     },
     slots: {
       inject(_name, fn) {
         fn()
       },
       register(meta, component) {
-        slots.set(meta.id || meta.name, { meta, component })
-        return () => slots.delete(meta.id || meta.name)
+        const entry = { meta, component }
+        slots.set(meta.id || meta.name, entry)
+        slotList.push(entry)
+        return () => {
+          const at = slotList.indexOf(entry)
+          if (at >= 0) slotList.splice(at, 1)
+          if (slots.get(meta.id || meta.name) === entry) slots.delete(meta.id || meta.name)
+        }
       },
     },
   }
@@ -267,10 +299,31 @@ export function mountClient(source, opts = {}) {
       const hit = slots.get(id)
       return hit && hit.component
     },
+    componentBySlot(name, id) {
+      const hit = slotList.find(entry => entry.meta.name === name && (id === undefined || entry.meta.id === id))
+      return hit && hit.component
+    },
     mount(component, props) {
       runtime.mount(component, props)
       state.rt = runtime
       return h
+    },
+    mountMany(components) {
+      runtime.mountMany(components)
+      state.rt = runtime
+      return h
+    },
+    unmount() {
+      runtime.unmount()
+    },
+    unload() {
+      for (const fn of effectDisposers.splice(0).reverse()) {
+        try {
+          fn()
+        } catch {
+          /* 单个插件析构失败不影响其余 */
+        }
+      }
     },
     flush() {
       runtime.flush()
@@ -285,14 +338,19 @@ export function mountClient(source, opts = {}) {
     tree() {
       return runtime.tree
     },
+    trees() {
+      return runtime.trees
+    },
     hooks() {
       return runtime.hooks.map(cell => cell && cell.value)
     },
     findAll(predicate) {
       const out = []
-      walk(runtime.tree, node => {
-        if (predicate(node)) out.push(node)
-      })
+      for (const tree of runtime.trees) {
+        walk(tree, node => {
+          if (predicate(node)) out.push(node)
+        })
+      }
       return out
     },
     textOf(node) {
@@ -313,7 +371,7 @@ export function mountClient(source, opts = {}) {
       return collect(node, false)
     },
     text() {
-      return h.textOf(runtime.tree)
+      return runtime.trees.map(tree => h.textOf(tree)).join('')
     },
     click(node) {
       if (!node || !node.props || typeof node.props.onClick !== 'function') throw new Error('node has no onClick')
