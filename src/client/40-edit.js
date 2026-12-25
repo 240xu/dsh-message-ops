@@ -118,7 +118,7 @@
         // ② 防 409 护栏：本地缓存里被替换的行立刻标成已遮蔽。服务端给了精确
         //    `shadowedSeqs` 就只标那些行；老服务端没有该字段时仍按 `>= seq` 兜底。
         try {
-          markShadowed(seq, data && data.shadowedSeqs)
+          markShadowed(seq, data && data.shadowedSeqs, 'edit')
         } catch (e) {
           console.warn('[message-ops] markRowsShadowedFrom failed:', e)
         }
@@ -150,8 +150,10 @@
       }
 
       // 老宿主（官方发送面缺席）→ **唯一**降级：写草稿 + 回读校验 + 提示按回车。
-      // 这一条真落盘才算成功；回读到的值不同就如实报 persisted=false。
-      if (sent && sent.unavailable === true) {
+      // 这一条只属于首次编辑写入成功后的宿主能力降级；重试发送（applied=true）
+      // 不允许回落写草稿（否则会把改后文本塞回 composer，违背独立编辑线约定），
+      // 按发送失败留在重试界面。
+      if (sent && sent.unavailable === true && !applied) {
         const doWrite = deps.writeSessionDraft || writeSessionDraft
         const doRead = deps.readSessionDraft || readSessionDraft
         let persisted = false
@@ -172,7 +174,8 @@
         return { ok: true, stage: 'done', submitted: false, mode: 'manual', manual: true, persisted: persisted }
       }
 
-      // 官方面在、但拒收/抛错：**编辑已经成功**，绝不能返回 ok:false 让 UI 报「编辑失败」。
+      // 官方面在、但拒收/抛错（或重试时发送面不可用）：**编辑已经成功**，绝不能返回
+      // ok:false 让 UI 报「编辑失败」。
       // 单列 stage:'send'，组件据此给「编辑已生效但发送被拒」的文案。
       const reason = sent && sent.reason ? String(sent.reason) : 'prompt rejected'
       return { ok: false, stage: 'send', submitted: false, mode: 'official', reason: reason }

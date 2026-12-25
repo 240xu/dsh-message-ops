@@ -18,7 +18,7 @@ import assert from 'node:assert/strict'
 import { mountClient } from './_render.js'
 import { userBlock } from './_dom.js'
 import { readSource, blockAt } from './_source.js'
-import { quarantineTimers } from './_timers.js'
+import { quarantineTimers, waitFor } from './_timers.js'
 
 const src = readSource()
 const BARE = '95fa'
@@ -234,6 +234,7 @@ test('b · 成功流程：stage done/submitted，toast 新文案，主路径不�
     assert.ok(markCall, '成功后必须标遮蔽（防 409 护栏）')
     assert.equal(markCall[1], 12, '标遮蔽仍带目标 seq 作为兜底边界')
     assert.deepEqual(markCall[2], [12, 13], '服务端给了 shadowedSeqs 时优先传精确集')
+    assert.equal(markCall[3], 'edit', '编辑路径必须把遮蔽归属标成 edit（不是默认 revert）')
 
     // ② UI 真执行：成功 toast + 零草稿 + 零 setDraft + 编辑器关闭
     const editor = openEditor(ctx)
@@ -260,7 +261,7 @@ test('b · 成功流程：stage done/submitted，toast 新文案，主路径不�
 // ═══════════════════════════════════════════════════════════════════════════
 // c · prompt 被拒：重试只重发，不再打第二个 /edit
 // ═══════════════════════════════════════════════════════════════════════════
-test('c · prompt 被拒：stage send，重试只重发不再 POST 第二个 /edit，提示新文案', async () => {
+test('c · prompt 被拒：stage send，不写草稿/不回填 composer；独立重试 UI 只重发不再 POST 第二个 /edit', async () => {
   let attempt = 0
   const ctx = createHarness({
     prompt: () => {
@@ -288,14 +289,20 @@ test('c · prompt 被拒：stage send，重试只重发不再 POST 第二个 /ed
     assert.equal(out.submitted, false)
     assert.equal(out.reason, 'session-busy')
 
-    // ② 编辑器真执行：草稿写不进去让编辑器留着，重试只重发
+    // ② 编辑器真执行：stage:'send' 不写草稿/不碰 composer，改由独立重试 UI 承接
     attempt = 0
-    const editor = openEditor(ctx, { stashResult: false })
+    const editor = openEditor(ctx)
     submitText(editor, '改后的文本')
+    const barShown = await waitFor(() => !!ctx.h.document.querySelector('.mopsEditRetry'))
+    assert.ok(barShown, '发送被拒后必须出现独立重试 UI（不依赖被隐藏的消息行/composer）')
     await tick()
     assert.equal(ctx.fetchCalls.filter(c => c.url === '/api/message-ops/edit').length, 1, '首次只编辑一次')
     assert.equal(ctx.sessions.calls.prompts.length, 1, '首次发送一次（被拒）')
-    assert.ok(editor.wrap.isConnected, '草稿写不进去时不得关编辑器（文本最后副本）')
+    assert.equal(editor.wrap.isConnected, false, '编辑已生效/行被重建后关闭行内编辑器')
+    assert.deepEqual(editor.calls.stash, [], 'stage:send 不得调用 stageDraft')
+    assert.deepEqual(ctx.live, [], 'stage:send 不得 setDraft 驱动 composer')
+    const draftKeys = [...ctx.h.g.localStorage._m.keys()].filter(k => k.startsWith(DRAFT_KEY))
+    assert.deepEqual(draftKeys, [], 'stage:send 不得写该会话草稿键')
     assert.equal(ctx.toasts.length, 1)
     assert.equal(ctx.toasts[0].kind, 'warn')
     assert.match(
@@ -305,20 +312,23 @@ test('c · prompt 被拒：stage send，重试只重发不再 POST 第二个 /ed
     )
     assert.match(ctx.toasts[0].msg, /session-busy/)
     assert.doesNotMatch(ctx.toasts[0].msg, /回撤|回滚|撤销|revert/i)
-    assert.match(
-      editor.status.textContent,
-      either('已编辑，但改后的文本没能放进输入框', 'Edited, but the edited text could not be put in the composer'),
-    )
-    assert.doesNotMatch(editor.status.textContent, /回撤|回滚|撤销|revert/i)
+    const bar = ctx.h.document.querySelector('.mopsEditRetry')
+    assert.match(bar.querySelector('.mopsEditRetryReason').textContent, /session-busy/)
+    assert.match(bar.querySelector('[data-mops-edit-retry="retry"]').textContent, either('重试发送', 'Retry sending'))
+    assert.match(bar.querySelector('[data-mops-edit-retry="abandon"]').textContent, either('放弃发送', 'Discard sending'))
 
-    // 重试：同一编辑已生效，只能重发 prompt
-    submitText(editor, '改后的文本')
+    // 重试：同一编辑已生效，只能重发 prompt（零 /edit、零草稿）
+    bar.querySelector('[data-mops-edit-retry="retry"]').dispatch('click')
+    const gone = await waitFor(() => !ctx.h.document.querySelector('.mopsEditRetry'))
     await tick()
+    assert.ok(gone, '重试成功后关闭重试 UI')
     assert.equal(ctx.fetchCalls.filter(c => c.url === '/api/message-ops/edit').length, 1, '重试不得再 POST /edit')
     assert.equal(ctx.fetchCalls.length, 1, '重试阶段零网络请求')
     assert.equal(ctx.sessions.calls.prompts.length, 2, '重试只重发一次 prompt')
     assert.equal(ctx.sessions.calls.prompts[1][1], 'queue')
-    assert.equal(editor.wrap.isConnected, false, '重试成功后关闭编辑器')
+    assert.deepEqual(ctx.sessions.calls.prompts[1][0], [{ type: 'text', text: '改后的文本' }])
+    assert.deepEqual(ctx.live, [], '重试成功也不得触碰 composer')
+    assert.deepEqual([...ctx.h.g.localStorage._m.keys()].filter(k => k.startsWith(DRAFT_KEY)), [])
     assert.equal(ctx.toasts.length, 2)
     assert.match(ctx.toasts[1].msg, either('已编辑，改后的消息已发送', 'Edited; the edited message has been sent'))
   } finally {

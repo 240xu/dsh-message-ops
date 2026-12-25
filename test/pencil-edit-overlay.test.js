@@ -207,6 +207,18 @@ const EDIT_KEYS = [
   'edit.targetGoneKept',
   'edit.running',
   'edit.replaceHint',
+  'edit.shortcut',
+  // 0.80.2：发送被拒后的独立重试界面（与实现同序）
+  'edit.retryTitle',
+  'edit.retryReason',
+  'edit.retrySend',
+  'edit.retrySending',
+  'edit.retryAbandon',
+  'edit.retryAbandonHint',
+  'edit.retryAbandoned',
+  'edit.retryNote',
+  // 0.80.2：保存中切换编辑器的提示（与实现同序）
+  'edit.savingBusy',
 ]
 
 function grabDict(name) {

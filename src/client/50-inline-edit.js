@@ -150,6 +150,323 @@
       }
     }
 
+    // ══ 0.80.2 · 发送被拒后的独立重试 UX ══
+    //
+    // 编辑写入（POST /edit）成功后，官方 prompt 仍可能被拒（stage:'send'）。
+    // 这条线属于「编辑」而不是「回撤/composer」：改后文本**不得**塞回输入框或写草稿，
+    // 也不能因为原消息行已被遮蔽/重建就丢掉用户重发的机会。因此重试 UI 是挂在
+    // document.body 上的独立浮条（不依附消息行、不在 composer 里），按会话保存最近
+    // 一条待重试编辑；重试只走官方 prompt（applied:true），放弃保留已生效编辑并刷新。
+    const EDIT_RETRY_ID = 'dsh-message-ops-edit-retry'
+    const EDIT_RETRY_STYLE_ID = 'dsh-message-ops-edit-retry-style'
+    /** 裸会话 id → 待重试记录（最近一条覆盖更早的）。 */
+    const __editRetries = new Map()
+    let __editRetryLastKey = null
+    let __editRetryEl = null
+    let __editRetryParts = null
+
+    function editRetryKey(rawSid) {
+      return bareSessionId(rawSid)
+    }
+
+    /** 当前会话应显示的重试记录；当前会话未知（测试/老宿主未挂载）时退回最近一条。 */
+    function activeEditRetry() {
+      const cur = __currentSessionId ? bareSessionId(__currentSessionId) : ''
+      if (cur) return __editRetries.get(cur) || null
+      if (__editRetryLastKey && __editRetries.has(__editRetryLastKey)) return __editRetries.get(__editRetryLastKey) || null
+      return null
+    }
+
+    /** 待重试状态的只读快照（测试观测口；不含函数引用）。 */
+    function peekEditRetry(rawSid) {
+      const key = rawSid ? editRetryKey(rawSid) : ''
+      const rec = key ? __editRetries.get(key) : __editRetryLastKey ? __editRetries.get(__editRetryLastKey) : null
+      if (!rec) return null
+      return {
+        key: rec.key,
+        sid: rec.sid,
+        rawSid: rec.rawSid,
+        seq: rec.seq,
+        text: rec.text,
+        reason: rec.reason,
+        busy: rec.busy === true,
+      }
+    }
+
+    function ensureEditRetryStyle() {
+      try {
+        if (typeof document === 'undefined' || !document.head) return
+        if (typeof document.getElementById === 'function' && document.getElementById(EDIT_RETRY_STYLE_ID)) return
+        const tag = document.createElement('style')
+        tag.id = EDIT_RETRY_STYLE_ID
+        tag.textContent = [
+          '.mopsEditRetry{position:fixed;left:50%;bottom:calc(88px + env(safe-area-inset-bottom, 0px));transform:translateX(-50%);z-index:2147482999;box-sizing:border-box;display:flex;flex-direction:column;gap:6px;width:min(560px,calc(100vw - 32px));padding:10px 12px;border-radius:var(--dsw-radius-md,12px);border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);box-shadow:0 4px 16px rgba(0,0,0,.18);text-align:left}',
+          '.mopsEditRetry *{box-sizing:border-box}',
+          '.mopsEditRetryTitle{font-size:13px;font-weight:600;line-height:1.5}',
+          '.mopsEditRetryReason{font-size:12px;line-height:1.5;color:var(--dsw-alias-state-error-primary,#c63b32);overflow-wrap:anywhere}',
+          '.mopsEditRetryNote{font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary,#61666b)}',
+          '.mopsEditRetryActions{display:flex;align-items:center;justify-content:flex-end;gap:8px}',
+          '.mopsEditRetryBtn{height:28px;padding:0 12px;border-radius:var(--dsw-radius-sm,8px);border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:13px;cursor:pointer}',
+          '.mopsEditRetryBtn:disabled{opacity:.55;cursor:default}',
+          '.mopsEditRetryPrimary{background:var(--dsw-alias-label-primary,#0f1115);color:var(--dsw-alias-bg-layer-1,#fff);border-color:transparent}',
+          '.mopsEditRetryGhost{background:transparent}',
+          '.mopsEditRetryBtn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,var(--dsw-alias-label-primary,#4d6bfe));outline-offset:1px}',
+        ].join('')
+        document.head.appendChild(tag)
+      } catch (e) {
+        /* 样式注入失败不阻断重试 */
+      }
+    }
+
+    function ensureEditRetryEl() {
+      ensureEditRetryStyle()
+      if (__editRetryEl && __editRetryEl.isConnected) return __editRetryEl
+      // HMR / 旧模块留下的同 id 节点：不接管旧监听器，摘掉重建。
+      try {
+        const stale = typeof document.getElementById === 'function' ? document.getElementById(EDIT_RETRY_ID) : null
+        if (stale && stale !== __editRetryEl) stale.remove()
+      } catch (e) {
+        /* 旧节点已不存在 */
+      }
+      const el = document.createElement('div')
+      el.id = EDIT_RETRY_ID
+      el.className = 'mopsEditRetry'
+      el.setAttribute('role', 'alert')
+      const title = document.createElement('div')
+      title.className = 'mopsEditRetryTitle'
+      const reason = document.createElement('div')
+      reason.className = 'mopsEditRetryReason'
+      const note = document.createElement('div')
+      note.className = 'mopsEditRetryNote'
+      const actions = document.createElement('div')
+      actions.className = 'mopsEditRetryActions'
+      const abandon = document.createElement('button')
+      abandon.type = 'button'
+      abandon.className = 'mopsEditRetryBtn mopsEditRetryGhost'
+      abandon.setAttribute('data-mops-edit-retry', 'abandon')
+      const retry = document.createElement('button')
+      retry.type = 'button'
+      retry.className = 'mopsEditRetryBtn mopsEditRetryPrimary'
+      retry.setAttribute('data-mops-edit-retry', 'retry')
+      actions.appendChild(abandon)
+      actions.appendChild(retry)
+      el.appendChild(title)
+      el.appendChild(reason)
+      el.appendChild(note)
+      el.appendChild(actions)
+      abandon.addEventListener('click', e => {
+        if (e && typeof e.preventDefault === 'function') e.preventDefault()
+        const rec = activeEditRetry()
+        if (!rec || rec.busy) return
+        abandonEditRetry(rec)
+      })
+      retry.addEventListener('click', e => {
+        if (e && typeof e.preventDefault === 'function') e.preventDefault()
+        const rec = activeEditRetry()
+        if (!rec || rec.busy) return
+        runEditRetry(rec)
+      })
+      document.body.appendChild(el)
+      __editRetryEl = el
+      __editRetryParts = { title, reason, note, actions, abandon, retry }
+      return el
+    }
+
+    /** 按当前会话重绘重试 UI；没有记录/当前会话不匹配时摘掉节点。 */
+    function renderEditRetryUi() {
+      try {
+        if (typeof document === 'undefined' || !document.body) return
+        const rec = activeEditRetry()
+        if (!rec) {
+          if (__editRetryEl) {
+            try {
+              __editRetryEl.remove()
+            } catch (e) {
+              /* 已移除 */
+            }
+          }
+          __editRetryEl = null
+          __editRetryParts = null
+          return
+        }
+        ensureEditRetryEl()
+        const parts = __editRetryParts
+        if (!parts) return
+        const busy = rec.busy === true
+        parts.title.textContent = __t('edit.retryTitle')
+        parts.reason.textContent = __t('edit.retryReason', { reason: rec.reason || '' })
+        parts.note.textContent = __t('edit.retryNote')
+        parts.abandon.textContent = __t('edit.retryAbandon')
+        parts.abandon.title = __t('edit.retryAbandonHint')
+        parts.abandon.disabled = false
+        parts.abandon.setAttribute('aria-disabled', busy ? 'true' : 'false')
+        parts.retry.textContent = busy ? __t('edit.retrySending') : __t('edit.retrySend')
+        parts.retry.disabled = false
+        parts.retry.setAttribute('aria-disabled', busy ? 'true' : 'false')
+      } catch (e) {
+        console.warn('[message-ops] edit retry UI render failed:', e)
+      }
+    }
+
+    /** 会话切换/扫描时同步重试 UI（`__currentSessionId` 变化后不把旧会话 UI 留在屏上）。 */
+    function syncEditRetryUi() {
+      renderEditRetryUi()
+    }
+
+    function setEditRetry(record) {
+      const key = editRetryKey(record && record.rawSid)
+      if (!key) return
+      record.key = key
+      __editRetries.set(key, record)
+      __editRetryLastKey = key
+      renderEditRetryUi()
+    }
+
+    /** 清掉某会话的待重试记录（不动 DOM 以外的其它会话状态）。 */
+    function dropEditRetry(rawSid) {
+      const key = editRetryKey(rawSid)
+      if (!key) return false
+      const had = __editRetries.delete(key)
+      if (__editRetryLastKey === key) {
+        const keys = [...__editRetries.keys()]
+        __editRetryLastKey = keys.length ? keys[keys.length - 1] : null
+      }
+      if (had) renderEditRetryUi()
+      return had
+    }
+
+    function disposeEditRetryUi() {
+      __editRetries.clear()
+      __editRetryLastKey = null
+      if (__editRetryEl) {
+        try {
+          __editRetryEl.remove()
+        } catch (e) {
+          /* 已移除 */
+        }
+      }
+      __editRetryEl = null
+      __editRetryParts = null
+      try {
+        const stale = typeof document !== 'undefined' && typeof document.getElementById === 'function' ? document.getElementById(EDIT_RETRY_ID) : null
+        if (stale) stale.remove()
+      } catch (e) {
+        /* 已移除 */
+      }
+    }
+
+    function notifyEditRetry(record, msg, level) {
+      const fn = (record && record.notify) || notifyDone
+      try {
+        fn(msg, level)
+      } catch (e) {
+        console.warn('[message-ops] edit retry notify failed:', e)
+      }
+    }
+
+    /**
+     * 已生效编辑后的视图刷新：广播 CHANGED + 仍在同一会话时重建视图 + 重算隐藏。
+     * 与 afterWrite 同一收尾口径（但不写回 composer、不发送任何消息）。
+     */
+    function refreshEditedSession(rawSid, where) {
+      const bare = bareSessionId(rawSid)
+      try {
+        emitChanged({ sessionId: bare, kind: 'edit' })
+      } catch (e) {
+        /* 广播失败不阻断刷新 */
+      }
+      const stillHere = !__currentSessionId || bareSessionId(__currentSessionId) === bare
+      if (stillHere) {
+        try {
+          safeOpenSession(rawSid, where || 'edit-retry')
+        } catch (e) {
+          /* safeOpenSession 自身已 warn */
+        }
+      }
+      try {
+        if (__refreshSurface) __refreshSurface(bare)
+      } catch (e) {
+        /* 重算隐藏失败不阻断 */
+      }
+    }
+
+    function focusEditRetryButton() {
+      try {
+        if (typeof document === 'undefined' || !__editRetryParts || !__editRetryParts.retry) return
+        const active = document.activeElement
+        const free =
+          !active ||
+          active === document.body ||
+          active === document.documentElement ||
+          active.isConnected === false
+        if (!free) return
+        if (typeof __editRetryParts.retry.focus === 'function') __editRetryParts.retry.focus({ preventScroll: true })
+      } catch (e) {
+        /* 焦点移动失败不影响重试 */
+      }
+    }
+
+    /** 重试只调用官方 prompt（applied:true）；成功清理并刷新，失败保留 UI 更新原因。 */
+    function runEditRetry(record) {
+      if (!record || record.busy) return
+      record.busy = true
+      renderEditRetryUi()
+      const send = record.send || sendEditAndResend
+      const payload = {
+        sessionId: record.sid,
+        rawSessionId: record.rawSid,
+        seq: record.seq,
+        text: record.text,
+        applied: true,
+        deps: record.callDeps || {},
+      }
+      Promise.resolve()
+        .then(() => send(payload))
+        .catch(e => ({ ok: false, stage: 'send', reason: e && e.message ? e.message : String(e) }))
+        .then(result => {
+          if (__editRetries.get(record.key) !== record) return
+          record.busy = false
+          if (result && result.ok === true && result.mode !== 'manual' && result.submitted !== false) {
+            __editRetries.delete(record.key)
+            if (__editRetryLastKey === record.key) {
+              const keys = [...__editRetries.keys()]
+              __editRetryLastKey = keys.length ? keys[keys.length - 1] : null
+            }
+            clearStagedDraft(record.rawSid, record.text)
+            notifyEditRetry(record, __t('edit.doneSubmitted'))
+            refreshEditedSession(record.rawSid, 'edit-retry-success')
+            try {
+              focusComposerAfterWrite(record.rawSid)
+            } catch (e) {
+              /* 焦点归还失败不影响发送结果 */
+            }
+            renderEditRetryUi()
+            return
+          }
+          const reason = result && result.reason ? String(result.reason) : 'prompt rejected'
+          record.reason = reason
+          notifyEditRetry(record, __t('edit.sendFailed') + reason, 'warn')
+          renderEditRetryUi()
+        })
+    }
+
+    /** 放弃发送：保留编辑已生效状态（旧消息遮蔽不变），不发新消息、不碰 composer。 */
+    function abandonEditRetry(record) {
+      if (!record) return
+      const key = record.key || editRetryKey(record.rawSid)
+      if (key && __editRetries.get(key) === record) {
+        __editRetries.delete(key)
+        if (__editRetryLastKey === key) {
+          const keys = [...__editRetries.keys()]
+          __editRetryLastKey = keys.length ? keys[keys.length - 1] : null
+        }
+      }
+      record.busy = false
+      notifyEditRetry(record, __t('edit.retryAbandoned'))
+      refreshEditedSession(record.rawSid, 'edit-retry-abandon')
+      renderEditRetryUi()
+    }
+
     /** 编辑已生效但发送被拒：文本放回该会话草稿（并更新活着的编辑器）。 */
     function stageDraft(rawSid, text) {
       let persisted = false
@@ -177,8 +494,8 @@
     /**
      * 官方发送成功后清掉**我们**之前放进 composer 的同值草稿。
      *
-     * 为什么需要：`stageDraft` 会在「编辑已生效但发送被拒」和「切会话」时把文本写进
-     * 宿主草稿键。如果用户随后重新打开这条消息、改回同样的文本并发送成功，那份草稿
+     * 为什么需要：`stageDraft` 会在「切会话 / 编辑目标失效」时把未提交文本写进宿主
+     * 草稿键。如果用户随后重新打开这条消息、改回同样的文本并发送成功，那份草稿
      * 会连同已发出的新消息一起留在会话里 —— 用户下次按回车就会重复发一条。
      *
      * 只清「登记过 + 存储里仍是原样」的那一份：用户改过草稿（或从没经我们写过）时
@@ -277,6 +594,19 @@
       const sid = bareSessionId(rawSid)
       const seq = row.seq
       if (!Number.isSafeInteger(seq)) return
+      const notify = (deps && deps.notify) || notifyDone
+      // 0.80.2（P1-3）：有在途保存时不得关闭/切换编辑器（A 的发送还在途，
+      // 关掉它再叠开 B 会让 A 结算时误关 B 或把结果丢掉）。
+      if (inlineEdit && typeof inlineEdit.isSaving === 'function' && inlineEdit.isSaving() === true) {
+        if (!(inlineEdit.seq === seq && inlineEdit.block === block)) {
+          try {
+            notify(__t('edit.savingBusy'), 'warn')
+          } catch (e) {
+            console.warn('[message-ops] inline edit busy notice failed:', e)
+          }
+        }
+        return
+      }
       // 同一条再点铅笔 = 收起（幂等；不会叠出两个编辑区）
       if (inlineEdit && inlineEdit.seq === seq && inlineEdit.block === block) {
         closeInlineEdit()
@@ -349,13 +679,12 @@
       mountInlineEdit(block, wrap, rowHint)
 
       let saving = false
-      // 编辑写入是否已经成功过一次（「编辑已生效但发送被拒」且草稿也写不进去时，
-      // 编辑器会留着让用户重试；重试只能重发，不能再 POST /edit —— 同 seq 必然 409）。
-      let editDone = false
       const ime = createInlineComposition(ta)
       const send = (deps && deps.send) || sendEditAndResend
-      const notify = (deps && deps.notify) || notifyDone
       const stash = (deps && deps.stageDraft) || stageDraft
+      // 首次编辑与独立重试共用同一个带超时的 fetch 注入面；重试（applied:true）不会
+      // 再打 /edit，所以超时对象只是保持 sendEditAndResend 的注入形状。
+      const retryDeps = { fetch: (url, init) => fetchWithTimeout(url, init, 15000) }
       const runningNow = () =>
         deps && typeof deps.running === 'function'
           ? deps.running() === true
@@ -386,6 +715,9 @@
         status.hidden = true
       }
 
+      // 0.80.2（P1-3）：当前编辑器实例引用（inlineEdit 是模块级指针，可能被
+      // 外部关闭/新开另一个编辑器替换）。结算只允许操作自己。
+      let self = null
       const submit = async () => {
         if (saving) return
         const text = ta.value
@@ -409,11 +741,15 @@
           rawSessionId: rawSid,
           seq: seq,
           text: text,
-          applied: editDone,
-          deps: { fetch: (url, init) => fetchWithTimeout(url, init, 15000) },
+          applied: false,
+          deps: retryDeps,
         })
         saving = false
+        const isCurrent = () => inlineEdit === self
+        const editorLive = () => isCurrent() && !!(self && self.el && self.el.isConnected !== false)
         if (result.ok) {
+          // 同一会话有新编辑成功：旧的待重试编辑已失效，清掉它的独立重试 UI/状态。
+          dropEditRetry(rawSid)
           // 0.55.1：降级路径回读失败时不许说「已放进输入框」（persisted=false 是
           // sendEditAndResend 已如实报出的失败，UI 不能把它再包装成成功）。
           if (result.persisted === false) notify(__t('edit.manualUnsaved'), 'error')
@@ -423,38 +759,53 @@
             if (result.submitted === true) clearStagedDraft(rawSid, text)
             notify(result.submitted ? __t('edit.doneSubmitted') : __t('edit.manual'))
           }
-          closeInlineEdit('sent')
-          // 视图重建会把 composer 卸载重挂：单发 focusComposer() 打在旧节点上无效
-          // （真执行：composer 晚 120ms 出现时焦点停在 body）。走带会话闸与重试的收尾。
-          focusComposerAfterWrite(rawSid)
+          // 0.80.2（P1-3）：只在当前编辑器仍是自己时才关闭/还焦点。若用户已
+          // 切到另一条消息的编辑器，绝不能把 B 关掉（通知照发，保证反馈可见）。
+          if (isCurrent()) {
+            closeInlineEdit('sent')
+            // 视图重建会把 composer 卸载重挂：单发 focusComposer() 打在旧节点上无效
+            // （真执行：composer 晚 120ms 出现时焦点停在 body）。走带会话闸与重试的收尾。
+            focusComposerAfterWrite(rawSid)
+          }
           return
         }
         if (result.stage === 'send') {
-          // 编辑已生效、视图已重建 —— 编辑区所在的节点很可能已经没了。
-          // 不赌「浮层活过重建」：文本直接放回输入框，用户按回车即可重发。
-          editDone = true
-          const staged = stash(rawSid, text) !== false
-          notify(__t('edit.sendFailed') + (result.reason || ''), 'warn')
-          if (!staged) {
-            // 0.55.1：草稿写不进去时**不许**关掉编辑器 —— 它是这份文本的最后一个副本。
-            // 状态行如实说没能放进输入框；下一次提交只重发、不再写编辑（editDone）。
-            fail(__t('edit.manualUnsaved'))
-            paint()
-            return
-          }
-          closeInlineEdit('sent')
-          focusComposerAfterWrite(rawSid)
+          // 编辑已写入、官方 prompt 被拒：编辑是独立线，失败也不把文本塞回
+          // composer/草稿。行内编辑区所在行已被编辑替换/重建，改由挂在 body 上的
+          // 独立重试条承接（重试只走官方 prompt，放弃保留已编辑状态）。
+          const reason = result.reason ? String(result.reason) : 'prompt rejected'
+          setEditRetry({
+            rawSid: rawSid,
+            sid: sid,
+            seq: seq,
+            text: text,
+            reason: reason,
+            busy: false,
+            send: send,
+            notify: notify,
+            callDeps: retryDeps,
+          })
+          notify(__t('edit.sendFailed') + reason, 'warn')
+          if (isCurrent()) closeInlineEdit('sent')
+          focusEditRetryButton()
           return
         }
         // 编辑写入失败（或参数非法）：编辑区与文本都必须保留。
         // 0.33.3（ui-live P2-3）：15s 超时的 AbortError message 是英文原文，
         // 走本地化超时文案（与面板同一口径），不把 "The operation was aborted." 摊给用户。
         const reasonText = /abort/i.test(String(result.reason || '')) ? __t('panel.timeout') : result.reason || ''
-        fail((result.stage === 'edit' ? __t('edit.failed') : '') + reasonText)
-        paint()
-        // 编辑器已不在用户正在看的会话里（保存途中切走了）：失败也必须播出来，
-        // 否则这次操作在界面上完全静默（编辑区是隐藏的）。
-        if (__currentSessionId && rawSid !== __currentSessionId) notify(__t('errorPrefix') + reasonText, 'error')
+        const failMsg = (result.stage === 'edit' ? __t('edit.failed') : '') + reasonText
+        if (editorLive()) {
+          fail(failMsg)
+          paint()
+          // 编辑器已不在用户正在看的会话里（保存途中切走了）：失败也必须播出来，
+          // 否则这次操作在界面上完全静默（编辑区是隐藏的）。
+          if (__currentSessionId && rawSid !== __currentSessionId) notify(__t('errorPrefix') + reasonText, 'error')
+        } else {
+          // 0.80.2（P1-3）：编辑器已不是自己/已断开时，状态行不可见 —— 失败必须
+          // 用通知播出来（不静默），且不碰当前可能已打开的 B 编辑器。
+          notify(failMsg, 'error')
+        }
       }
 
       cancelBtn.addEventListener('click', e => {
@@ -509,6 +860,7 @@
         isSaving: () => saving === true,
         disposeComposition: () => ime.dispose(),
       }
+      self = inlineEdit
       ta.addEventListener('focus', () => {
         if (inlineEdit && inlineEdit.ta === ta) inlineEdit.focused = true
       })
@@ -585,9 +937,13 @@
         return
       }
       if (inlineEdit.el.isConnected) return
-      const target = Array.from(document.querySelectorAll('[data-chat-flow-kind="user"]')).find(
-        b => b.getAttribute('data-mops-seq') === String(inlineEdit.seq),
-      )
+      // user 与 steering（next-step 插话）都可能是编辑目标；逐选择器查询，兼容不
+      // 支持逗号并集的极简 DOM。
+      const targets = [
+        ...Array.from(document.querySelectorAll('[data-chat-flow-kind="user"]')),
+        ...Array.from(document.querySelectorAll('[data-chat-flow-kind="steering"]')),
+      ]
+      const target = targets.find(b => b.getAttribute('data-mops-seq') === String(inlineEdit.seq))
       if (!target) return
       mountInlineEdit(target, inlineEdit.el)
       inlineEdit.block = target

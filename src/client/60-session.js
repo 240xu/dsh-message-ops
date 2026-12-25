@@ -299,23 +299,54 @@
         if (hit) {
           // 服务端在**全量**响应里也会带 `staged:true`（但没有 `shadowed`）——不能
           // 因为「已经有 staged 标记」就跳过，否则面板的 `!shadowed` 过滤会把它照常显示。
-          // 这里统一归一化成「staged + shadowed + 不可见」，并记住叠加前的真实遮蔽态。
-          if (row.staged === true && row.shadowed === true) return row
+          // 这里统一归一化成「staged + shadowed + 不可见 + own 归属」，并记住叠加前的
+          // 真实遮蔽态与归属字段（撤销/换目标时逐字段还原）。
+          if (
+            row.staged === true &&
+            row.shadowed === true &&
+            row.ownShadowed === true &&
+            row.editShadowed === false &&
+            row.visible === false
+          ) {
+            return row
+          }
           touched = true
+          const wasStaged = row.staged === true
           return {
             ...row,
             staged: true,
-            stagedWasShadowed: row.staged === true ? row.stagedWasShadowed === true : row.shadowed === true,
+            stagedWasShadowed: wasStaged ? row.stagedWasShadowed === true : row.shadowed === true,
+            stagedWasOwnShadowed: wasStaged && 'stagedWasOwnShadowed' in row ? row.stagedWasOwnShadowed : row.ownShadowed,
+            stagedWasEditShadowed: wasStaged && 'stagedWasEditShadowed' in row ? row.stagedWasEditShadowed : row.editShadowed,
+            stagedWasVisible: wasStaged && 'stagedWasVisible' in row ? row.stagedWasVisible : row.visible,
+            stagedWasStaged: wasStaged,
             shadowed: true,
             visible: false,
+            ownShadowed: true,
+            editShadowed: false,
           }
         }
         // stage 已撤销 / 换成了更早的目标：把**不再命中**的行还原。
         if (row.staged !== true) return row
         touched = true
-        const restored = { ...row, staged: false, visible: row.stagedWasShadowed !== true }
+        const restored = { ...row }
+        if (row.stagedWasStaged === true) restored.staged = true
+        else delete restored.staged
         restored.shadowed = row.stagedWasShadowed === true
+        restored.visible = 'stagedWasVisible' in row ? row.stagedWasVisible : restored.shadowed !== true
+        if ('stagedWasOwnShadowed' in row) {
+          if (typeof row.stagedWasOwnShadowed === 'boolean') restored.ownShadowed = row.stagedWasOwnShadowed
+          else delete restored.ownShadowed
+        }
+        if ('stagedWasEditShadowed' in row) {
+          if (typeof row.stagedWasEditShadowed === 'boolean') restored.editShadowed = row.stagedWasEditShadowed
+          else delete restored.editShadowed
+        }
         delete restored.stagedWasShadowed
+        delete restored.stagedWasOwnShadowed
+        delete restored.stagedWasEditShadowed
+        delete restored.stagedWasVisible
+        delete restored.stagedWasStaged
         return restored
       })
       return touched ? next : rows

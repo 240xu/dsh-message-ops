@@ -320,7 +320,10 @@
               syncSyntheticTurnStyle(msgs, sessionId)
               const act = activeMarkers(msgs)
               setMarkers(act)
-              // 0.5.2（P2）：标题口径 = 标记 range 内 visible=false 的去重 seq 数
+              // 0.80.2（P2-6）：标题口径 = 标记 range 内 own（回滚/删除）遮蔽的去重
+              // seq 数。旧实现按 visible=false 会把编辑替换（editShadowed）与宿主压缩
+              // （ownShadowed:false）也算进「已回撤」。旧 payload 缺字段时由
+              // shadowKindOf 按 revert 兼容回退。
               const seen = new Set()
               for (const mk of act) {
                 // 0.23.0（深挖 S-2）：服务端 buildDerived 用 readReplaceOp 把 range
@@ -330,7 +333,15 @@
                 const start = Number.isSafeInteger(rng.startSeq) ? rng.startSeq : Number.isSafeInteger(rng.start) ? rng.start : mk.seq
                 const end = Number.isSafeInteger(rng.endSeq) ? rng.endSeq : Number.isSafeInteger(rng.end) ? rng.end : start
                 for (const m of msgs) {
-                  if (m && m.visible === false && typeof m.seq === 'number' && m.seq >= start && m.seq <= end) seen.add(m.seq)
+                  if (
+                    m &&
+                    typeof m.seq === 'number' &&
+                    m.seq >= start &&
+                    m.seq <= end &&
+                    shadowKindOf(m) === 'revert'
+                  ) {
+                    seen.add(m.seq)
+                  }
                 }
               }
               setShadowCount(seen.size)

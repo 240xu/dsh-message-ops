@@ -714,6 +714,26 @@
      */
     var peekPanelMessages = (rawSid, view = 'compact') => __panelMessages.get(panelMessagesKey(view, rawSid)) || null
     /**
+     * 更新某会话所有面板读缓存条目的 stage 摘要（不丢行表/游标）。
+     *
+     * 本地 stage / cancel 成功后必须同步缓存：注入器 `fetchRows` 与 `__refreshSurface`
+     * 的缓存命中分支靠它重新叠加 staged 行；否则旧缓存（stage:null）会把 staged 行
+     * 放出来并注入可用按钮。
+     * @param {string} rawSid 会话 id（两种拼写都接受）
+     * @param {object|null} stage stage 摘要；null 表示清空
+     */
+    const setPanelMessagesStage = (rawSid, stage) => {
+      const bare = barePanelSid(rawSid)
+      if (!bare) return
+      const suffix = '|' + bare
+      const next = stage && typeof stage === 'object' ? { ...stage } : null
+      for (const [key, entry] of __panelMessages) {
+        if (!key.endsWith(suffix) || !entry) continue
+        entry.stage = next
+        entry.at = Date.now()
+      }
+    }
+    /**
      * 把一次响应合并成完整行表。
      *
      * `full:true`（或首拉）→ 整表替换；增量 → 按 seq 合并：先应用 `removedSeqs`
@@ -790,6 +810,10 @@
           partialReason: typeof data.partialReason === 'string' ? data.partialReason : null,
           running: data.running === true,
           partialFromSeq: Number.isSafeInteger(data.partialFromSeq) ? data.partialFromSeq : null,
+          // 0.80.2：缓存条目必须保存 stage 摘要（服务端 stage 由客户端本地叠加行表）。
+          // 旧代码缓存命中分支读不存在的 `cached.data.stage` → 总有 stage:null。
+          stage: data.stage && typeof data.stage === 'object' ? data.stage : null,
+          stageSupported: data.stageSupported === true,
         })
         capMap(__panelMessages, PANEL_MESSAGES_CACHE_MAX)
       } else __panelMessages.delete(key)

@@ -79,6 +79,11 @@ test('C2：markRowsShadowedFrom 是共享函数（不是某条路径私有）', 
   const fn = block('markRowsShadowedFrom')
   assert.match(fn, /shadowed = true/, '必须把 >= 边界的行标成已遮蔽')
   assert.match(fn, /cache\.at = 0/, '必须让缓存失效以触发重算')
+  assert.match(fn, /kind === 'edit'/, '必须按 kind 区分编辑替换与回滚/删除归属')
+  assert.match(fn, /editShadowed = true/, '编辑命中行必须标 editShadowed')
+  assert.match(fn, /ownShadowed = false/, '编辑命中行不得标成 ownShadowed')
+  assert.match(fn, /ownShadowed = true/, '回退/删除命中行必须标 ownShadowed')
+  assert.match(fn, /editShadowed = false/, '回退/删除命中行不得标成 editShadowed')
 })
 
 test('C2：两条回滚路径都调用同一护栏', () => {
@@ -86,6 +91,8 @@ test('C2：两条回滚路径都调用同一护栏', () => {
   const undo = block('runUndo')
   assert.match(btn, /markRowsShadowedFrom\(/, '按钮路径必须调用护栏（原先漏了 → 重复点击 409）')
   assert.match(undo, /markRowsShadowedFrom\(/, '/undo 路径必须调用同一个护栏')
+  assert.match(btn, /markRowsShadowedFrom\(row\.seq, [^)]*'revert'\)/, '按钮路径必须显式传 revert 归属')
+  assert.match(undo, /markRowsShadowedFrom\([^)]*'revert'\)/, '/undo 路径必须显式传 revert 归属')
 })
 
 test('C2：护栏必须在 refill 之前调用（否则回填后又立刻重算会闪）', () => {

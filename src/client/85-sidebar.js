@@ -122,18 +122,30 @@
      * 原先只有 `/undo` 路径（`runUndo`）做了这件事，按钮路径漏了 ——
      * 同一语义两套实现、其中一套少了护栏。这里抽成共享函数，两条路径都调。
      *
-     * @param boundarySeq - 本次回滚的目标 seq；>= 它的都已不可再回滚
+     * @param boundarySeq - 本次回滚/编辑的目标 seq；>= 它的都已不可再回滚
      * @param exactSeqs - 服务端回传的**精确**遮蔽集（0.65.0）。给了就只标这些行：
      *   `>= boundary` 只是客户端猜测，服务端规划会跳过 marker / 非 surface 节点，
      *   猜测集与真实集不一致时会把没被回滚的行也显示成「已回滚」。
+     * @param kind - 遮蔽归属：`'edit'` = 本插件编辑替换；缺省/`'revert'`/未知值
+     *   一律回退为回滚/删除语义（旧调用兼容）。命中行同步写入
+     *   `editShadowed` / `ownShadowed`，面板的 `shadowKindOf` 才能与权威 payload 一致。
      */
-    var markRowsShadowedFrom = (boundarySeq, exactSeqs) => {
+    var markRowsShadowedFrom = (boundarySeq, exactSeqs, kind) => {
       const cache = __peekRowsCache ? __peekRowsCache() : null
       if (!cache || !Array.isArray(cache.rows)) return
       const exact = Array.isArray(exactSeqs) ? new Set(exactSeqs) : null
+      const isEdit = kind === 'edit'
       for (const r of cache.rows) {
         if (!r || typeof r.seq !== 'number') continue
-        if (exact ? exact.has(r.seq) : r.seq >= boundarySeq) r.shadowed = true
+        if (!(exact ? exact.has(r.seq) : r.seq >= boundarySeq)) continue
+        r.shadowed = true
+        if (isEdit) {
+          r.editShadowed = true
+          r.ownShadowed = false
+        } else {
+          r.ownShadowed = true
+          r.editShadowed = false
+        }
       }
       cache.at = 0
     }
@@ -208,7 +220,7 @@
           if (!r.ok) throw opsError(r.status, r.data)
           // 0.11.3：立刻把本行标成已遮蔽，否则 afterWrite 的异步刷新窗里
           // 再点一次 /undo 仍会选中同一个 seq → 409。
-          markRowsShadowedFrom(target.seq, r.data && r.data.shadowedSeqs)
+          markRowsShadowedFrom(target.seq, r.data && r.data.shadowedSeqs, 'revert')
           // 与 opencode 的 `/undo` 一致：回滚那一刻就把原文放回输入框（而不是等提交）。
           // 撤销（stage/cancel）后文本留在编辑器里 —— opencode 的 `/redo` 同样不清空。
           const filled = refillComposer(rawSid, target.seq)

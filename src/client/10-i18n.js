@@ -38,6 +38,17 @@
       'edit.replaceHint':
         '发送会用改后的文本替换此条及之后的全部可见消息，并作为新消息发出。注意：这不是删除——AI 看不到被替换的内容，但原文仍保留在本地会话文件（直接翻看会话文件仍能读到），界面不提供恢复。',
       'edit.shortcut': 'Enter 发送 · Shift+Enter 换行 · Esc 取消',
+      // 0.80.2：发送被拒（编辑已生效）时的独立重试界面；不把文本放回 composer。
+      'edit.retryTitle': '编辑已生效，但新消息尚未发送',
+      'edit.retryReason': '发送被拒：{reason}',
+      'edit.retrySend': '重试发送',
+      'edit.retrySending': '发送中…',
+      'edit.retryAbandon': '放弃发送',
+      'edit.retryAbandonHint': '放弃发送：保留已生效的编辑，不发送新消息',
+      'edit.retryAbandoned': '已放弃发送新消息；编辑保持生效',
+      'edit.retryNote':
+        '已生效的编辑会保留：被替换内容的原文仍在本地会话文件里（界面不提供恢复）；放弃发送只保留已编辑状态，不会发送新消息。',
+      'edit.savingBusy': '当前编辑仍在发送中，请等它完成后再编辑其他消息',
       'done.restore': '恢复完成：重放 {n} 条，跳过不可重放 {s} 条',
       'done.revert': '已回滚，原文可从恢复区放回',
       'done.revertNoRefill': '已回滚，但原文未能放回输入框（会话可能尚未挂载）；可重试或从消息操作面板手动复制',
@@ -235,6 +246,18 @@
       'edit.replaceHint':
         'Sending replaces this message and every visible message after it with the edited text, then sends the edited text as a new message. Note: this is not deletion — the AI will not see the replaced content, but the original text stays in the local session file (still readable by opening that file directly); the UI does not offer restore.',
       'edit.shortcut': 'Enter to send · Shift+Enter for a new line · Esc to cancel',
+      // 0.80.2: independent retry UI when the edit was applied but the official
+      // prompt was rejected; the edited text never goes back into the composer.
+      'edit.retryTitle': 'The edit was applied, but the new message was not sent',
+      'edit.retryReason': 'Sending was rejected: {reason}',
+      'edit.retrySend': 'Retry sending',
+      'edit.retrySending': 'Sending…',
+      'edit.retryAbandon': 'Discard sending',
+      'edit.retryAbandonHint': 'Discard sending: keep the applied edit and do not send the new message',
+      'edit.retryAbandoned': 'Discarded sending the new message; the edit stays applied',
+      'edit.retryNote':
+        'The applied edit is kept: the original text of replaced content stays in the local session file (the UI does not offer restore). Discarding sending keeps the edited state and does not send a new message.',
+      'edit.savingBusy': 'The current edit is still sending; wait for it to finish before editing another message',
       'done.restore': 'Restored: replayed {n}, skipped non-replayable {s}',
       'done.revert': 'Reverted — restore the original from the restore area',
       'done.revertNoRefill':

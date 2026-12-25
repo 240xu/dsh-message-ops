@@ -1022,11 +1022,11 @@
               setChildId(null)
               if (!sr.ok) throw opsError(sr.status, sr.data)
               const count = messages.filter(m => m && m.role !== 'system' && !m.shadowed && (mode === 'delete' ? m.seq === picked.seq : m.seq >= picked.seq)).length
-              setMessages(prev =>
-                prev.map(m =>
-                  (mode === 'delete' ? m.seq === picked.seq : m.seq >= picked.seq) ? { ...m, shadowed: true, visible: false, staged: true } : m,
-                ),
-              )
+              // 0.80.2：走共享叠加函数，命中行带 own 归属并保留叠加前字段供撤销还原。
+              setMessages(prev => applyStageToRows(prev, { kind: mode, seq: picked.seq }))
+              // 读缓存同步 stage 摘要：注入器 fetchRows/__refreshSurface 的缓存命中
+              // 分支必须立即看到这次 stage，否则 staged 行会被放出来/注入可用按钮。
+              setPanelMessagesStage(actionSid, { kind: mode, seq: picked.seq, upToSeq: null })
               setStaged({
                 kind: mode,
                 seq: picked.seq,
@@ -1068,9 +1068,10 @@
             const exact = Array.isArray(r.data && r.data.shadowedSeqs) ? r.data.shadowedSeqs : null
             if (mode === 'revert') {
               setMessages(prev =>
-                prev.map(m =>
-                  (exact ? exact.includes(m.seq) : m.seq >= picked.seq) ? { ...m, shadowed: true, visible: false } : m,
-                ),
+                prev.map(m => {
+                  const hit = exact ? exact.includes(m.seq) : m.seq >= picked.seq
+                  return hit ? { ...m, shadowed: true, visible: false, ownShadowed: true, editShadowed: false } : m
+                }),
               )
               if (picked.role === 'user') {
                 try {
@@ -1082,9 +1083,10 @@
             } else {
               // 单条遮蔽同样以服务端集合为准（正常就是 [picked.seq]）。
               setMessages(prev =>
-                prev.map(m =>
-                  (exact ? exact.includes(m.seq) : m.seq === picked.seq) ? { ...m, shadowed: true, visible: false } : m,
-                ),
+                prev.map(m => {
+                  const hit = exact ? exact.includes(m.seq) : m.seq === picked.seq
+                  return hit ? { ...m, shadowed: true, visible: false, ownShadowed: true, editShadowed: false } : m
+                }),
               )
             }
             const msg = t(mode === 'revert' ? 'panel.revertDone' : 'panel.deleteDone')
@@ -1151,9 +1153,22 @@
             return
           }
           const exact = Array.isArray(r.data && r.data.shadowedSeqs) ? r.data.shadowedSeqs : null
-          setMessages(prev =>
-            prev.map(m => (exact ? (exact.includes(m.seq) ? { ...m, shadowed: true, visible: false, staged: false } : m) : { ...m, staged: false })),
-          )
+          const commitKind = staged.kind
+          const commitSeq = staged.seq
+          setMessages(prev => {
+            const base = applyStageToRows(prev, null)
+            const hit = m => {
+              if (!m || !Number.isSafeInteger(m.seq)) return false
+              if (exact) return exact.includes(m.seq)
+              if (commitKind === 'delete') return m.seq === commitSeq
+              if (commitKind === 'revert') return m.seq >= commitSeq
+              return false
+            }
+            return base.map(m =>
+              hit(m) ? { ...m, shadowed: true, visible: false, ownShadowed: true, editShadowed: false } : m,
+            )
+          })
+          setPanelMessagesStage(actionSid, null)
 
           setStaged(null)
           const msg = t('panel.stageCommitted')
@@ -1178,6 +1193,9 @@
           if (sessionRef.current !== actionSid) return
           if (!r.ok) throw opsError(r.status, r.data)
           setStaged(null)
+          setPanelMessagesStage(actionSid, null)
+          // 本地先按 stage 撤销还原行（不依赖重拉是否成功；重拉仍负责对齐权威状态）。
+          setMessages(prev => applyStageToRows(prev, null))
           // 0.66.4（F13）：`cancelled:false` = 已经没有 stage 了（可能已提交/已被撤销），
           // 不能对用户说「日志未改动」。
           setDone(r.data && r.data.cancelled === false ? t('panel.stageGone') : t('panel.stageCanceled'))
@@ -1387,11 +1405,20 @@
         // 0.66.5（F14）：restore 是「追加内容」，不改任何既有行的可见性 —— 不能
         // 沿用 revert/delete 的命中规则，否则横幅会说「已回撤 N 条」而界面一条没动。
         if (staged.kind === 'restore') return 0
+        const recorded = Number(staged.count)
+        if (Number.isSafeInteger(recorded) && recorded > 0) return recorded
         let n = 0
         for (const m of messages) {
           if (!m || m.role === 'system' || !Number.isSafeInteger(m.seq)) continue
           const hit = staged.kind === 'delete' ? m.seq === staged.seq : m.seq >= staged.seq
-          if (hit && !m.shadowed) n += 1
+          if (!hit) continue
+          // 0.80.2：applyStageToRows 叠加后命中行已是 shadowed=true，不能再按
+          // `!m.shadowed` 计数（会恒为 0，横幅退化成无条数的裸文案）。
+          if (m.staged === true) {
+            if (m.stagedWasShadowed !== true) n += 1
+          } else if (!m.shadowed) {
+            n += 1
+          }
         }
         return n
       }, [staged, messages])

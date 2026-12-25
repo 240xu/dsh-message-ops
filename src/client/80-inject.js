@@ -49,6 +49,8 @@
       // 0.73.0：索引快照的代数。只有**新响应**落地才递增，纯缓存复用沿用旧值；
       // `ensureAssign` 的签名包含它，保证「新索引到了」一定重跑一次配对。
       var surfaceIdxRev = 0
+      // 0.80.2：stage 摘要指纹（缓存命中路径据此发现 stage/cancel 变化并重新叠加）。
+      var stageKeyOf = st => (st ? String(st.kind || '') + '|' + String(st.seq) + '|' + (st.upToSeq == null ? '' : String(st.upToSeq)) : '')
       // 0.73.0：缺锚点强制刷新的节流（同一会话 500ms 内只绕一次读合并）。
       var missingForce = { sid: null, at: 0 }
       __peekRowsCache = () => rowsCache
@@ -81,6 +83,22 @@
         // （`revertRowsOf` 的 `{seq, sourceKind, fullText…}` 投影），不是全部消息行 ——
         // 全量视图行表只用于重建 node-key 索引；两个口径分清楚，别拿 allRows 直接顶替。
         const rows = revertRowsOf({ messages: allRows })
+        // 0.80.2：行缓存还要保留遮蔽归属（edit / own），否则编辑/回滚写成功后的
+        // 本地缓存行会丢掉 `editShadowed` / `ownShadowed`，被面板按旧 payload 规则
+        // 误归为「已回滚」或「宿主压缩」。旧 payload 没有这两个字段时保持缺省（不写
+        // false），`shadowKindOf` 才能继续按 revert 兼容回退。
+        {
+          const attrBySeq = new Map()
+          for (const m of allRows) {
+            if (m && Number.isSafeInteger(m.seq)) attrBySeq.set(m.seq, m)
+          }
+          for (const r of rows) {
+            const m = attrBySeq.get(r.seq)
+            if (!m) continue
+            if (typeof m.editShadowed === 'boolean') r.editShadowed = m.editShadowed
+            if (typeof m.ownShadowed === 'boolean') r.ownShadowed = m.ownShadowed
+          }
+        }
         // 合成 turn 的宿主过程行（「Completed in 1s」）藏行规则与取数同源。
         syncSyntheticTurnStyle(allRows, sideSid)
         // 0.52.0/0.55.0：只有「只读尾窗」才是真 partial（写会被 413 拒绝）。
@@ -91,6 +109,7 @@
           idx: idx,
           at: Date.now(),
           rev: rev,
+          stageKey: stageKeyOf(entry && entry.stage),
           running: !!(entry && entry.running === true),
           partial: partial,
           partialFromSeq: entry && Number.isSafeInteger(entry.partialFromSeq) ? entry.partialFromSeq : null,
@@ -116,29 +135,38 @@
         // rowsCache.sid 在两个键之间来回横跳，每次都是缓存未命中（白白多发 GET）。
         const sid = bareSessionId(sidIn)
         const sameSession = rowsCache.sid === sid && Array.isArray(rowsCache.rows)
+        const cached = peekPanelMessages(sid, 'full')
         // 0.52.0/0.55.0：只读尾窗（partial）没有可写目标，取数路径保持原样，
         // 也不拿「缺 seq」去触发刷新（尾窗本来就不覆盖全部消息）。
         if (sameSession && rowsCache.partial) return Promise.resolve(rowsCache)
+        // 0.80.2：panel 读缓存的 stage 变了（本地 stage/cancel 等）→ 不能复用旧
+        // rowsCache（它还是叠加前的可见性/按钮状态），必须重新 adopt。
+        const stageChanged = !!(cached && stageKeyOf(cached.stage) !== (rowsCache.stageKey || ''))
         // 0.73.0：8s 缓存只在**当前渲染块都能在索引里找到**时才复用。普通发送不会
         // 推进 __surfaceChangeAt，旧实现因此把「发送前的行表」当成终局复用到用户
         // 手动回撤/写盘/刷新之前 —— 新消息永远 unmatched（按钮暗、点了报定位不到）。
         // 点击路径（force）必须穿透 8s 缓存：running 状态是写前判断的一部分，
         // 旧快照里的 running=true 会把「回合已结束、可以回撤」误报成运行中。
-        if (!(opts && opts.force) && sameSession && Date.now() - rowsCache.at < 8000 && !anchorsMissingFromIndex(rowsCache.idx)) {
+        if (
+          !(opts && opts.force) &&
+          sameSession &&
+          !stageChanged &&
+          Date.now() - rowsCache.at < 8000 &&
+          !anchorsMissingFromIndex(rowsCache.idx)
+        ) {
           return Promise.resolve(rowsCache)
         }
         // 0.59.0：取数走 00-core 的**全量视图**增量缓存（贴条/注入器刷新同源）。
         // 命中游标时只回 `seq > since` 的增量行（前缀变化才 full:true），
         // 不再每次扫描都整表重拉；`cursor:null`（只读尾窗）自动退回全量。
         // 行表判据单点仍由 adoptSurfaceRows → buildIndex/revertRowsOf 同口径处理。
-        const cached = peekPanelMessages(sid, 'full')
         let forcedNow = false
         if (cached && cached.at >= __surfaceChangeAt) {
-          // 0.66.4（F6）：缓存条目只存 rows/data，没有 stage —— 这里补读一次
-          // stage 状态再并入，否则「缓存命中」路径下 staged 行仍是可点击的目标。
+          // 0.80.2：缓存条目现在自带 stage 摘要（loadPanelMessages 保存 / stage 变化
+          // 由 setPanelMessagesStage 更新），缓存命中路径按它重新叠加 staged 行。
           adoptSurfaceRows(sid, {
             ...cached,
-            stage: (cached.data && cached.data.stage) || null,
+            stage: (cached && cached.stage) || null,
             rev: sameSession ? rowsCache.rev : 0,
           })
           if (!(opts && opts.force) && (rowsCache.partial || !anchorsMissingFromIndex(rowsCache.idx))) {
@@ -466,6 +494,12 @@
       // 只有 busy（写请求在途）才禁用，避免重复提交。
       var syncEnabled = (block, btn) => {
         if (!btn) return
+        // 0.80.2：已被遮蔽/隐藏（含 staged 行）的块上按钮不可用；缓存命中时
+        // applySurfaceVisibility 打完 hidden 后由 ensureAssign 同步到这里。
+        if (block && typeof block.hasAttribute === 'function' && block.hasAttribute('hidden')) {
+          btn.disabled = true
+          return
+        }
         // 0.18.0/0.20.0：两种按钮各有自己的提示文案（编辑按钮不能写 revert 的 hint）
         // 0.21.0：回滚按钮统一用「带隐私提示」的 title —— syncEnabled 会在
         // 注入后重设 title，若这里仍用 slot.revert 会覆盖掉 ensureBtn 里的隐私提示。
@@ -533,7 +567,11 @@
       /** 块内全部插件按钮一起同步（回滚 / 编辑 / 分叉同一动作行）。 */
       var syncBlockButtons = block => {
         if (!block || !block.querySelectorAll) return
-        for (const b of block.querySelectorAll('.mopsUserRevert, .mopsUserEdit')) syncEnabled(block, b)
+        // 逐个选择器查询（不用逗号并集）：测试用极简 DOM 不支持逗号选择器，
+        // 且真实 DOM 结果等价。
+        for (const sel of ['.mopsUserRevert', '.mopsUserEdit']) {
+          for (const b of block.querySelectorAll(sel)) syncEnabled(block, b)
+        }
       }
       var assignSeqs = (sid, cache, anchors) => {
         const idx = cache && cache.idx
@@ -603,6 +641,11 @@
             assignSig = sigOf(sid, dataSig, rows.length, anchors)
           }
           applySurfaceVisibility(rows, idx)
+          // hidden 变了以后按钮状态也要同步（staged/遮蔽行不得留可用按钮）。
+          for (const b of anchors) syncBlockButtons(b)
+          // 0.80.2（P2-4）：宿主重建块后首次 scan 时 data-mops-seq 刚由本函数打上，
+          // 立即再试一次重挂编辑器（不能等下一次 scan）。
+          if (typeof rehydrateInlineEdit === 'function') rehydrateInlineEdit()
           return cache
         })
       // 0.7.0：点击时先**同步完成**配对（打标是异步 fetch 的结果，
@@ -661,7 +704,7 @@
               // 用户看到「已回滚」却拿到空输入框（0.14.0 踩过的同一类静默失败）。
               // 0.17.0（冲突 C2）：按钮路径原先漏了「立刻标遮蔽」，
               // 导致刷新窗口内重复点击会拿已遮蔽的 seq 去 POST → 409。
-              markRowsShadowedFrom(row.seq, r.data && r.data.shadowedSeqs)
+              markRowsShadowedFrom(row.seq, r.data && r.data.shadowedSeqs, 'revert')
               // 收尾单点在 afterWrite（emitChanged / safeOpenSession / 重算隐藏）。
               // 0.23.0：回填失败要让用户知道（旧实现报「已回滚」却给出空输入框）。
               const filled = refillComposer(rawSid, row.seq)
@@ -1054,16 +1097,22 @@
       var runUserEdit = (btn, block) => {
         const sid = __currentSessionId
         if (!sid) return
+        // 0.80.2（P1-3）：保存中的编辑器不得被切换/收起（它还有在途发送）。
+        if (inlineEdit && typeof inlineEdit.isSaving === 'function' && inlineEdit.isSaving() === true) return
         // 同一条再点铅笔 = 立即收起（0.28.1：同步判断，不等 /messages 往返；
         // 等待期也不再把按钮 disabled —— disabled 会丢键盘焦点）。
         if (inlineEdit && inlineEdit.block === block) {
           closeInlineEdit()
           return
         }
+        // 0.80.2（P2-1）：同步置 busy，scan 的 syncEnabled 不会在加载窗口重新启用按钮。
+        if (btn && typeof btn.setAttribute === 'function') btn.setAttribute('data-mops-busy', '1')
         btn.disabled = true
         Promise.resolve()
           .then(() => ensureAssign(sid, { force: true }))
-          .then(() => fetchRows(sid, { force: true }))
+          // ensureAssign 内部已经走 fetchRows(force)；只有彻底取不到时才补一次兜底，
+          // 避免一次点击发出第二次 /messages（since 游标已被第一次更新 → 重复请求）。
+          .then(cache => cache || fetchRows(sid, { force: true }))
           .then(cache => {
             const rows = cache && cache.rows
             const seq = Number(block.getAttribute('data-mops-seq'))
@@ -1138,6 +1187,7 @@
         }
       }
       var ensureUserActions = block => {
+        if (block && typeof block.hasAttribute === 'function' && block.hasAttribute('hidden')) return
         // 0.20.0：铅笔回归，但语义变了 —— 独立编辑框 + 点「保存并发送」才写独立 edit marker，
         // 不再是 0.18.0 那种「只回填 composer」的伪编辑。
         // 0.23.0：行内 fork 按钮已删 —— dsh 官方在 AI 回合尾部已有
@@ -1198,7 +1248,7 @@
               //     （只读尾窗）或前缀变化时才是一次全量。
               const cached = peekPanelMessages(id, 'full')
               if (cached && cached.at >= __surfaceChangeAt) {
-                const idx = adoptSurfaceRows(id, { ...cached, stage: (cached.data && cached.data.stage) || null })
+                const idx = adoptSurfaceRows(id, { ...cached, stage: (cached && cached.stage) || null })
                 applySurfaceVisibility(document, idx)
                 // 广播刷新只更新行表与藏行；按钮打标、就地编辑区的结算都要等 scan。
                 // 不在这里补一拍，被回滚的目标会留下一个藏在 `hidden` 块里的编辑器：
@@ -1258,6 +1308,8 @@
           rehydrateInlineEdit()
           // 运行态随宿主刷新（编辑器开着时会话开始/停止运行）
           paintInlineEdit()
+          // 0.80.2：重试 UI 按当前会话同步（切会话后不把旧会话的重试条留在屏上）
+          syncEditRetryUi()
           // 0.9.1：**始终**刷新（原先只在按钮未打标时刷）——
           // 打标后 transcript 再变化（openSession 重建 / 分页 / restore 重放）
           // 就再也不会重算隐藏，导致「界面停在旧状态，必须重载页面才对」。
@@ -1408,6 +1460,18 @@
       }
       window.addEventListener(CHANGED_EVENT, onChanged)
       disposers.push(() => window.removeEventListener(CHANGED_EVENT, onChanged))
+      // 0.80.2：会话切换事件 → 重试 UI 立即同步（不依赖下一次 scan 的时机）。
+      var onSessionChangedForRetry = () => {
+        try {
+          syncEditRetryUi()
+        } catch {
+          /* noop */
+        }
+      }
+      window.addEventListener(SESSION_EVENT, onSessionChangedForRetry)
+      disposers.push(() => window.removeEventListener(SESSION_EVENT, onSessionChangedForRetry))
+      // HMR/卸载清理独立重试 UI 与待重试状态（不泄漏 DOM/状态）。
+      disposers.push(() => disposeEditRetryUi())
       // 0.59.0：其它标签页/窗口写盘成功 → 摘掉本页已打的 seq 标并重算遮蔽
       //（`__refreshSurface` 自带 300ms 尾随 + 读合并，与 dock 的同一发请求共享 memo，
       // 不额外打网络）。广播带了会话维度且不是当前会话时不动 —— 否则会把旧会话的

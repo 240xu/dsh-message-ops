@@ -176,15 +176,21 @@ test('C2 编辑写入失败：编辑器与文本都保留，并显示失败原�
   assert.match(statusOf(wrap).textContent, /boom/)
 })
 
-test('C3 编辑已生效但发送被拒：文本放进草稿，不留「看不见的重试态」', async () => {
+test('C3 编辑已生效但发送被拒：不写草稿/不回填 composer；出现独立重试 UI', async () => {
   const h = openEditor({ sendResult: { ok: false, stage: 'send', reason: 'session-busy' } })
   textareaOf(h.wrap()).value = '改后的文本'
   textareaOf(h.wrap()).dispatch('keydown', { key: 'Enter' })
   await tick()
-  assert.deepEqual(h.calls.stash, [['session-95fa', '改后的文本']], '文本必须回填到该会话草稿')
+  assert.deepEqual(h.calls.stash, [], '不得把改后文本回填到该会话草稿/composer')
   assert.equal(h.calls.notify.length, 1)
   assert.equal(h.calls.notify[0][1], 'warn')
   assert.equal(h.wrap(), null, '编辑器关闭（所在行已被编辑替换重建）')
+  const bar = h.g.document.getElementById('dsh-message-ops-edit-retry')
+  assert.ok(bar, '必须出现独立于消息行/composer 的重试 UI')
+  assert.match(bar.querySelector('.mopsEditRetryReason').textContent, /session-busy/)
+  assert.match(bar.querySelector('[data-mops-edit-retry="retry"]').textContent, /重试发送|Retry sending/)
+  assert.match(bar.querySelector('[data-mops-edit-retry="abandon"]').textContent, /放弃发送|Discard sending/)
+  assert.equal(h.g.localStorage.getItem('dsh.conversation.session-95fa'), null, '不得写会话草稿键')
 })
 
 // ── D · 运行态 / 重挂 ────────────────────────────────────────────────────

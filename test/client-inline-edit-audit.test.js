@@ -209,20 +209,29 @@ test('A3 连点/连按：保存中用 Enter + 点击再提交都只发一次编�
   }
 })
 
-test('A4 编辑已生效但发送被拒：文本恰好放回该会话草稿一次，编辑器关闭并 warn', async () => {
+test('A4 编辑已生效但发送被拒：不写草稿/不碰 composer；独立重试 UI 出现并 warn', async () => {
   const h = createEditor({ sendResult: { ok: false, stage: 'send', reason: 'session-busy' } })
   try {
+    rememberLiveActions(h)
     const ta = h.ta()
     ta.value = '改后的文本'
     ta.dispatch('keydown', { key: 'Enter' })
     await tick()
-    assert.deepEqual(h.calls.stash, [['session-95fa', '改后的文本']], '文本必须且只放一次')
-    assert.equal(h.wrap(), null, '回撤已生效，编辑器所在行会被重建 → 关闭')
+    assert.deepEqual(h.calls.stash, [], 'stage:send 不得调用 stageDraft（不把文本放进 composer/草稿）')
+    assert.deepEqual(h.calls.live, [], 'stage:send 不得 setDraft 驱动活着的 composer')
+    assert.equal(h.g.localStorage.getItem(DRAFT_KEY + h.rawSid), null, 'stage:send 不得写会话草稿键')
+    assert.equal(h.wrap(), null, '编辑已生效，行内编辑器随替换关闭')
     assert.equal(h.calls.notify.length, 1)
     assert.equal(h.calls.notify[0][1], 'warn')
     assert.match(h.calls.notify[0][0], either('编辑已生效', 'The edit was applied'))
     assert.doesNotMatch(h.calls.notify[0][0], /回撤|回滚|撤销|revert/i)
     assert.match(h.calls.notify[0][0], /session-busy/)
+    const bar = h.g.document.getElementById('dsh-message-ops-edit-retry')
+    assert.ok(bar, '必须出现独立重试 UI（不依赖被隐藏的消息行/composer）')
+    assert.equal(bar.parentElement, h.g.document.body)
+    assert.match(bar.querySelector('.mopsEditRetryReason').textContent, /session-busy/)
+    assert.match(bar.querySelector('[data-mops-edit-retry="retry"]').textContent, either('重试发送', 'Retry sending'))
+    assert.match(bar.querySelector('[data-mops-edit-retry="abandon"]').textContent, either('放弃发送', 'Discard sending'))
   } finally {
     h.dispose()
   }
@@ -243,21 +252,31 @@ test('A5 编辑写入步超时：AbortError 走本地化超时文案，不把英
   }
 })
 
-test('A6 草稿写不进去时不假装成功：编辑器保留、错误文案、重试只重发不再写编辑', async () => {
-  const h = createEditor({ sendResult: { ok: false, stage: 'send', reason: 'session-busy' }, stashResult: false })
+test('A6 stage:send 不因旧 stash 失败而保留隐藏编辑器：独立重试 UI 承接，重试只重发不再写编辑', async () => {
+  const h = createEditor({
+    stashResult: false,
+    sendResult: payload => (payload.applied === true ? { ok: true, submitted: true } : { ok: false, stage: 'send', reason: 'session-busy' }),
+  })
   try {
     const ta = h.ta()
     ta.value = '改后的文本'
     ta.dispatch('keydown', { key: 'Enter' })
     await tick()
-    assert.ok(h.wrap(), '草稿是文本的最后一个副本时不得关掉编辑器')
-    assert.match(h.status().textContent, either('没能放进输入框', 'could not be put in the composer'))
-    assert.equal(h.status().hidden, false)
+    assert.equal(h.wrap(), null, 'stage:send 必须关闭行内编辑器，改由独立重试 UI 承接')
+    assert.deepEqual(h.calls.stash, [], 'stage:send 不得调用 stageDraft')
+    assert.equal(h.g.localStorage.getItem(DRAFT_KEY + h.rawSid), null, '不得写草稿键')
+    const bar = h.g.document.getElementById('dsh-message-ops-edit-retry')
+    assert.ok(bar, '必须出现独立重试 UI')
+    assert.equal(h.status(), null, '不得把错误留在已关闭的编辑框状态行里')
+
     // 重试：编辑已生效，只能重发（同 seq 再编辑必然 409）
-    ta.dispatch('keydown', { key: 'Enter' })
+    bar.querySelector('[data-mops-edit-retry="retry"]').dispatch('click')
     await tick()
     assert.equal(h.calls.send.length, 2)
     assert.equal(h.calls.send[1].applied, true, '重试必须跳过编辑写入（applied=true）')
+    assert.equal(h.g.document.getElementById('dsh-message-ops-edit-retry'), null, '重试成功后关闭重试 UI')
+    assert.equal(h.calls.notify.at(-1)[1], undefined, '成功后通知为普通级别')
+    assert.match(h.calls.notify.at(-1)[0], either('已编辑，改后的消息已发送', 'Edited; the edited message has been sent'))
   } finally {
     h.dispose()
   }
@@ -421,12 +440,14 @@ test('B4 发送成功：官方 prompt 路径零草稿写入、零 setDraft', asy
 })
 
 test('B5 发送成功清理「我们自己放进 composer 的等值草稿」；用户改过的不动', async () => {
-  // ① 先制造一次「编辑已生效但发送被拒」→ 真实 stageDraft 把文本写进宿主草稿键
-  const first = createEditor({ sendResult: { ok: false, stage: 'send', reason: 'busy' }, useRealStash: true })
+  // ① 先制造一次「切会话/目标失效时保留未提交文本」→ 真实 stageDraft 把文本写进宿主草稿键
+  const rowState = () => ({ sid: 'session-95fa', rows: [{ seq: 12, shadowed: true }] })
+  const first = createEditor({ useRealStash: true, rowState })
   try {
     first.ta().value = '改后的文本'
-    first.ta().dispatch('keydown', { key: 'Enter' })
-    await tick()
+    first.ta().dispatch('input')
+    first.__test.rehydrateInlineEdit()
+    assert.equal(first.wrap(), null, '目标失效后关闭编辑器')
     assert.deepEqual(JSON.parse(first.g.localStorage.getItem(DRAFT_KEY + first.rawSid)), { draft: '改后的文本' })
     // ② 重新打开这条消息，改回同样的文本并发送成功 → 那份「待发副本」必须清掉
     first.__test.openInlineEdit(first.btn, first.block, first.rowData, first.rawSid, {
@@ -447,11 +468,11 @@ test('B5 发送成功清理「我们自己放进 composer 的等值草稿」；�
   }
 
   // ③ 用户把草稿改成别的内容 → 不得顺手清掉用户输入
-  const second = createEditor({ sendResult: { ok: false, stage: 'send', reason: 'busy' }, useRealStash: true })
+  const second = createEditor({ useRealStash: true, rowState })
   try {
     second.ta().value = '待发文本'
-    second.ta().dispatch('keydown', { key: 'Enter' })
-    await tick()
+    second.ta().dispatch('input')
+    second.__test.rehydrateInlineEdit()
     const key = DRAFT_KEY + second.rawSid
     second.g.localStorage.setItem(key, JSON.stringify({ draft: '用户新打的' }))
     second.__test.openInlineEdit(second.btn, second.block, second.rowData, second.rawSid, {
@@ -468,15 +489,20 @@ test('B5 发送成功清理「我们自己放进 composer 的等值草稿」；�
   }
 })
 
-test('B6 编辑已生效但发送被拒：真实 stageDraft 同时落盘 + 更新活着的 composer', async () => {
+test('B6 stage:send 不写草稿键也不更新活着的 composer（改走独立重试 UI）', async () => {
   const h = createEditor({ sendResult: { ok: false, stage: 'send', reason: 'busy' }, useRealStash: true })
   try {
     rememberLiveActions(h)
-    h.ta().value = '放回草稿的文本'
+    h.ta().value = '不该放回草稿的文本'
     h.ta().dispatch('keydown', { key: 'Enter' })
     await tick()
-    assert.deepEqual(h.calls.live, ['放回草稿的文本'], '活着编辑器必须立刻看到文本（不等重挂）')
-    assert.equal(JSON.parse(h.g.localStorage.getItem(DRAFT_KEY + h.rawSid)).draft, '放回草稿的文本', '同时落盘（openSession 后读到的权威值）')
+    assert.deepEqual(h.calls.live, [], 'stage:send 不得 setDraft 更新活着的编辑器')
+    assert.equal(h.g.localStorage.getItem(DRAFT_KEY + h.rawSid), null, 'stage:send 不得写会话草稿键')
+    assert.equal(h.wrap(), null, '行内编辑器随替换关闭')
+    const bar = h.g.document.getElementById('dsh-message-ops-edit-retry')
+    assert.ok(bar, '必须出现独立重试 UI')
+    assert.match(bar.querySelector('.mopsEditRetryReason').textContent, /busy/)
+    assert.equal(h.g.localStorage.getItem(DRAFT_KEY + h.rawSid), null, '重试 UI 出现后仍零草稿')
   } finally {
     h.dispose()
   }

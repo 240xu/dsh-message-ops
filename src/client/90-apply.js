@@ -123,6 +123,8 @@
         openInlineEdit,
         closeInlineEdit,
         rehydrateInlineEdit,
+        // 0.80.2：发送被拒后的独立重试状态（按会话隔离）只读快照
+        peekEditRetry,
         // 0.31.0：宿主 devkit 缺席时的自绘反馈（真执行测试用）
         notifyDone,
         // 0.32.0：Esc 分层决策 / 超时请求（真执行测试用）
@@ -167,5 +169,16 @@
             rows: Array.isArray(cache.rows) ? cache.rows.length : 0,
           }
         },
+        // 0.80.2：行缓存行的只读副本（测试观测遮蔽归属/面板分类；不含闭包函数）。
+        peekRowsCacheRows: () => {
+          const cache = __peekRowsCache ? __peekRowsCache() : null
+          if (!cache || !Array.isArray(cache.rows)) return null
+          return cache.rows.map(r => (r && typeof r === 'object' ? { ...r } : r))
+        },
+        // 0.80.2：编辑遮蔽归属（共享护栏 / 面板三分分类）的真执行测试面。
+        markRowsShadowedFrom,
+        shadowKindOf,
+        // 0.80.2：stage 叠加归属/撤销还原的纯函数测试面
+        applyStageToRows,
       },
     }

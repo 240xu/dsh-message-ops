@@ -727,6 +727,26 @@ window.__ModuleLoader__.load({
      */
     var peekPanelMessages = (rawSid, view = 'compact') => __panelMessages.get(panelMessagesKey(view, rawSid)) || null
     /**
+     * 更新某会话所有面板读缓存条目的 stage 摘要（不丢行表/游标）。
+     *
+     * 本地 stage / cancel 成功后必须同步缓存：注入器 `fetchRows` 与 `__refreshSurface`
+     * 的缓存命中分支靠它重新叠加 staged 行；否则旧缓存（stage:null）会把 staged 行
+     * 放出来并注入可用按钮。
+     * @param {string} rawSid 会话 id（两种拼写都接受）
+     * @param {object|null} stage stage 摘要；null 表示清空
+     */
+    const setPanelMessagesStage = (rawSid, stage) => {
+      const bare = barePanelSid(rawSid)
+      if (!bare) return
+      const suffix = '|' + bare
+      const next = stage && typeof stage === 'object' ? { ...stage } : null
+      for (const [key, entry] of __panelMessages) {
+        if (!key.endsWith(suffix) || !entry) continue
+        entry.stage = next
+        entry.at = Date.now()
+      }
+    }
+    /**
      * 把一次响应合并成完整行表。
      *
      * `full:true`（或首拉）→ 整表替换；增量 → 按 seq 合并：先应用 `removedSeqs`
@@ -803,6 +823,10 @@ window.__ModuleLoader__.load({
           partialReason: typeof data.partialReason === 'string' ? data.partialReason : null,
           running: data.running === true,
           partialFromSeq: Number.isSafeInteger(data.partialFromSeq) ? data.partialFromSeq : null,
+          // 0.80.2：缓存条目必须保存 stage 摘要（服务端 stage 由客户端本地叠加行表）。
+          // 旧代码缓存命中分支读不存在的 `cached.data.stage` → 总有 stage:null。
+          stage: data.stage && typeof data.stage === 'object' ? data.stage : null,
+          stageSupported: data.stageSupported === true,
         })
         capMap(__panelMessages, PANEL_MESSAGES_CACHE_MAX)
       } else __panelMessages.delete(key)
@@ -849,6 +873,17 @@ window.__ModuleLoader__.load({
       'edit.replaceHint':
         '发送会用改后的文本替换此条及之后的全部可见消息，并作为新消息发出。注意：这不是删除——AI 看不到被替换的内容，但原文仍保留在本地会话文件（直接翻看会话文件仍能读到），界面不提供恢复。',
       'edit.shortcut': 'Enter 发送 · Shift+Enter 换行 · Esc 取消',
+      // 0.80.2：发送被拒（编辑已生效）时的独立重试界面；不把文本放回 composer。
+      'edit.retryTitle': '编辑已生效，但新消息尚未发送',
+      'edit.retryReason': '发送被拒：{reason}',
+      'edit.retrySend': '重试发送',
+      'edit.retrySending': '发送中…',
+      'edit.retryAbandon': '放弃发送',
+      'edit.retryAbandonHint': '放弃发送：保留已生效的编辑，不发送新消息',
+      'edit.retryAbandoned': '已放弃发送新消息；编辑保持生效',
+      'edit.retryNote':
+        '已生效的编辑会保留：被替换内容的原文仍在本地会话文件里（界面不提供恢复）；放弃发送只保留已编辑状态，不会发送新消息。',
+      'edit.savingBusy': '当前编辑仍在发送中，请等它完成后再编辑其他消息',
       'done.restore': '恢复完成：重放 {n} 条，跳过不可重放 {s} 条',
       'done.revert': '已回滚，原文可从恢复区放回',
       'done.revertNoRefill': '已回滚，但原文未能放回输入框（会话可能尚未挂载）；可重试或从消息操作面板手动复制',
@@ -1046,6 +1081,18 @@ window.__ModuleLoader__.load({
       'edit.replaceHint':
         'Sending replaces this message and every visible message after it with the edited text, then sends the edited text as a new message. Note: this is not deletion — the AI will not see the replaced content, but the original text stays in the local session file (still readable by opening that file directly); the UI does not offer restore.',
       'edit.shortcut': 'Enter to send · Shift+Enter for a new line · Esc to cancel',
+      // 0.80.2: independent retry UI when the edit was applied but the official
+      // prompt was rejected; the edited text never goes back into the composer.
+      'edit.retryTitle': 'The edit was applied, but the new message was not sent',
+      'edit.retryReason': 'Sending was rejected: {reason}',
+      'edit.retrySend': 'Retry sending',
+      'edit.retrySending': 'Sending…',
+      'edit.retryAbandon': 'Discard sending',
+      'edit.retryAbandonHint': 'Discard sending: keep the applied edit and do not send the new message',
+      'edit.retryAbandoned': 'Discarded sending the new message; the edit stays applied',
+      'edit.retryNote':
+        'The applied edit is kept: the original text of replaced content stays in the local session file (the UI does not offer restore). Discarding sending keeps the edited state and does not send a new message.',
+      'edit.savingBusy': 'The current edit is still sending; wait for it to finish before editing another message',
       'done.restore': 'Restored: replayed {n}, skipped non-replayable {s}',
       'done.revert': 'Reverted — restore the original from the restore area',
       'done.revertNoRefill':
@@ -2630,11 +2677,11 @@ window.__ModuleLoader__.load({
               setChildId(null)
               if (!sr.ok) throw opsError(sr.status, sr.data)
               const count = messages.filter(m => m && m.role !== 'system' && !m.shadowed && (mode === 'delete' ? m.seq === picked.seq : m.seq >= picked.seq)).length
-              setMessages(prev =>
-                prev.map(m =>
-                  (mode === 'delete' ? m.seq === picked.seq : m.seq >= picked.seq) ? { ...m, shadowed: true, visible: false, staged: true } : m,
-                ),
-              )
+              // 0.80.2：走共享叠加函数，命中行带 own 归属并保留叠加前字段供撤销还原。
+              setMessages(prev => applyStageToRows(prev, { kind: mode, seq: picked.seq }))
+              // 读缓存同步 stage 摘要：注入器 fetchRows/__refreshSurface 的缓存命中
+              // 分支必须立即看到这次 stage，否则 staged 行会被放出来/注入可用按钮。
+              setPanelMessagesStage(actionSid, { kind: mode, seq: picked.seq, upToSeq: null })
               setStaged({
                 kind: mode,
                 seq: picked.seq,
@@ -2676,9 +2723,10 @@ window.__ModuleLoader__.load({
             const exact = Array.isArray(r.data && r.data.shadowedSeqs) ? r.data.shadowedSeqs : null
             if (mode === 'revert') {
               setMessages(prev =>
-                prev.map(m =>
-                  (exact ? exact.includes(m.seq) : m.seq >= picked.seq) ? { ...m, shadowed: true, visible: false } : m,
-                ),
+                prev.map(m => {
+                  const hit = exact ? exact.includes(m.seq) : m.seq >= picked.seq
+                  return hit ? { ...m, shadowed: true, visible: false, ownShadowed: true, editShadowed: false } : m
+                }),
               )
               if (picked.role === 'user') {
                 try {
@@ -2690,9 +2738,10 @@ window.__ModuleLoader__.load({
             } else {
               // 单条遮蔽同样以服务端集合为准（正常就是 [picked.seq]）。
               setMessages(prev =>
-                prev.map(m =>
-                  (exact ? exact.includes(m.seq) : m.seq === picked.seq) ? { ...m, shadowed: true, visible: false } : m,
-                ),
+                prev.map(m => {
+                  const hit = exact ? exact.includes(m.seq) : m.seq === picked.seq
+                  return hit ? { ...m, shadowed: true, visible: false, ownShadowed: true, editShadowed: false } : m
+                }),
               )
             }
             const msg = t(mode === 'revert' ? 'panel.revertDone' : 'panel.deleteDone')
@@ -2759,9 +2808,22 @@ window.__ModuleLoader__.load({
             return
           }
           const exact = Array.isArray(r.data && r.data.shadowedSeqs) ? r.data.shadowedSeqs : null
-          setMessages(prev =>
-            prev.map(m => (exact ? (exact.includes(m.seq) ? { ...m, shadowed: true, visible: false, staged: false } : m) : { ...m, staged: false })),
-          )
+          const commitKind = staged.kind
+          const commitSeq = staged.seq
+          setMessages(prev => {
+            const base = applyStageToRows(prev, null)
+            const hit = m => {
+              if (!m || !Number.isSafeInteger(m.seq)) return false
+              if (exact) return exact.includes(m.seq)
+              if (commitKind === 'delete') return m.seq === commitSeq
+              if (commitKind === 'revert') return m.seq >= commitSeq
+              return false
+            }
+            return base.map(m =>
+              hit(m) ? { ...m, shadowed: true, visible: false, ownShadowed: true, editShadowed: false } : m,
+            )
+          })
+          setPanelMessagesStage(actionSid, null)
 
           setStaged(null)
           const msg = t('panel.stageCommitted')
@@ -2786,6 +2848,9 @@ window.__ModuleLoader__.load({
           if (sessionRef.current !== actionSid) return
           if (!r.ok) throw opsError(r.status, r.data)
           setStaged(null)
+          setPanelMessagesStage(actionSid, null)
+          // 本地先按 stage 撤销还原行（不依赖重拉是否成功；重拉仍负责对齐权威状态）。
+          setMessages(prev => applyStageToRows(prev, null))
           // 0.66.4（F13）：`cancelled:false` = 已经没有 stage 了（可能已提交/已被撤销），
           // 不能对用户说「日志未改动」。
           setDone(r.data && r.data.cancelled === false ? t('panel.stageGone') : t('panel.stageCanceled'))
@@ -2995,11 +3060,20 @@ window.__ModuleLoader__.load({
         // 0.66.5（F14）：restore 是「追加内容」，不改任何既有行的可见性 —— 不能
         // 沿用 revert/delete 的命中规则，否则横幅会说「已回撤 N 条」而界面一条没动。
         if (staged.kind === 'restore') return 0
+        const recorded = Number(staged.count)
+        if (Number.isSafeInteger(recorded) && recorded > 0) return recorded
         let n = 0
         for (const m of messages) {
           if (!m || m.role === 'system' || !Number.isSafeInteger(m.seq)) continue
           const hit = staged.kind === 'delete' ? m.seq === staged.seq : m.seq >= staged.seq
-          if (hit && !m.shadowed) n += 1
+          if (!hit) continue
+          // 0.80.2：applyStageToRows 叠加后命中行已是 shadowed=true，不能再按
+          // `!m.shadowed` 计数（会恒为 0，横幅退化成无条数的裸文案）。
+          if (m.staged === true) {
+            if (m.stagedWasShadowed !== true) n += 1
+          } else if (!m.shadowed) {
+            n += 1
+          }
         }
         return n
       }, [staged, messages])
@@ -4039,7 +4113,7 @@ window.__ModuleLoader__.load({
         // ② 防 409 护栏：本地缓存里被替换的行立刻标成已遮蔽。服务端给了精确
         //    `shadowedSeqs` 就只标那些行；老服务端没有该字段时仍按 `>= seq` 兜底。
         try {
-          markShadowed(seq, data && data.shadowedSeqs)
+          markShadowed(seq, data && data.shadowedSeqs, 'edit')
         } catch (e) {
           console.warn('[message-ops] markRowsShadowedFrom failed:', e)
         }
@@ -4071,8 +4145,10 @@ window.__ModuleLoader__.load({
       }
 
       // 老宿主（官方发送面缺席）→ **唯一**降级：写草稿 + 回读校验 + 提示按回车。
-      // 这一条真落盘才算成功；回读到的值不同就如实报 persisted=false。
-      if (sent && sent.unavailable === true) {
+      // 这一条只属于首次编辑写入成功后的宿主能力降级；重试发送（applied=true）
+      // 不允许回落写草稿（否则会把改后文本塞回 composer，违背独立编辑线约定），
+      // 按发送失败留在重试界面。
+      if (sent && sent.unavailable === true && !applied) {
         const doWrite = deps.writeSessionDraft || writeSessionDraft
         const doRead = deps.readSessionDraft || readSessionDraft
         let persisted = false
@@ -4093,7 +4169,8 @@ window.__ModuleLoader__.load({
         return { ok: true, stage: 'done', submitted: false, mode: 'manual', manual: true, persisted: persisted }
       }
 
-      // 官方面在、但拒收/抛错：**编辑已经成功**，绝不能返回 ok:false 让 UI 报「编辑失败」。
+      // 官方面在、但拒收/抛错（或重试时发送面不可用）：**编辑已经成功**，绝不能返回
+      // ok:false 让 UI 报「编辑失败」。
       // 单列 stage:'send'，组件据此给「编辑已生效但发送被拒」的文案。
       const reason = sent && sent.reason ? String(sent.reason) : 'prompt rejected'
       return { ok: false, stage: 'send', submitted: false, mode: 'official', reason: reason }
@@ -4262,6 +4339,323 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // ══ 0.80.2 · 发送被拒后的独立重试 UX ══
+    //
+    // 编辑写入（POST /edit）成功后，官方 prompt 仍可能被拒（stage:'send'）。
+    // 这条线属于「编辑」而不是「回撤/composer」：改后文本**不得**塞回输入框或写草稿，
+    // 也不能因为原消息行已被遮蔽/重建就丢掉用户重发的机会。因此重试 UI 是挂在
+    // document.body 上的独立浮条（不依附消息行、不在 composer 里），按会话保存最近
+    // 一条待重试编辑；重试只走官方 prompt（applied:true），放弃保留已生效编辑并刷新。
+    const EDIT_RETRY_ID = 'dsh-message-ops-edit-retry'
+    const EDIT_RETRY_STYLE_ID = 'dsh-message-ops-edit-retry-style'
+    /** 裸会话 id → 待重试记录（最近一条覆盖更早的）。 */
+    const __editRetries = new Map()
+    let __editRetryLastKey = null
+    let __editRetryEl = null
+    let __editRetryParts = null
+
+    function editRetryKey(rawSid) {
+      return bareSessionId(rawSid)
+    }
+
+    /** 当前会话应显示的重试记录；当前会话未知（测试/老宿主未挂载）时退回最近一条。 */
+    function activeEditRetry() {
+      const cur = __currentSessionId ? bareSessionId(__currentSessionId) : ''
+      if (cur) return __editRetries.get(cur) || null
+      if (__editRetryLastKey && __editRetries.has(__editRetryLastKey)) return __editRetries.get(__editRetryLastKey) || null
+      return null
+    }
+
+    /** 待重试状态的只读快照（测试观测口；不含函数引用）。 */
+    function peekEditRetry(rawSid) {
+      const key = rawSid ? editRetryKey(rawSid) : ''
+      const rec = key ? __editRetries.get(key) : __editRetryLastKey ? __editRetries.get(__editRetryLastKey) : null
+      if (!rec) return null
+      return {
+        key: rec.key,
+        sid: rec.sid,
+        rawSid: rec.rawSid,
+        seq: rec.seq,
+        text: rec.text,
+        reason: rec.reason,
+        busy: rec.busy === true,
+      }
+    }
+
+    function ensureEditRetryStyle() {
+      try {
+        if (typeof document === 'undefined' || !document.head) return
+        if (typeof document.getElementById === 'function' && document.getElementById(EDIT_RETRY_STYLE_ID)) return
+        const tag = document.createElement('style')
+        tag.id = EDIT_RETRY_STYLE_ID
+        tag.textContent = [
+          '.mopsEditRetry{position:fixed;left:50%;bottom:calc(88px + env(safe-area-inset-bottom, 0px));transform:translateX(-50%);z-index:2147482999;box-sizing:border-box;display:flex;flex-direction:column;gap:6px;width:min(560px,calc(100vw - 32px));padding:10px 12px;border-radius:var(--dsw-radius-md,12px);border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);box-shadow:0 4px 16px rgba(0,0,0,.18);text-align:left}',
+          '.mopsEditRetry *{box-sizing:border-box}',
+          '.mopsEditRetryTitle{font-size:13px;font-weight:600;line-height:1.5}',
+          '.mopsEditRetryReason{font-size:12px;line-height:1.5;color:var(--dsw-alias-state-error-primary,#c63b32);overflow-wrap:anywhere}',
+          '.mopsEditRetryNote{font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary,#61666b)}',
+          '.mopsEditRetryActions{display:flex;align-items:center;justify-content:flex-end;gap:8px}',
+          '.mopsEditRetryBtn{height:28px;padding:0 12px;border-radius:var(--dsw-radius-sm,8px);border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:13px;cursor:pointer}',
+          '.mopsEditRetryBtn:disabled{opacity:.55;cursor:default}',
+          '.mopsEditRetryPrimary{background:var(--dsw-alias-label-primary,#0f1115);color:var(--dsw-alias-bg-layer-1,#fff);border-color:transparent}',
+          '.mopsEditRetryGhost{background:transparent}',
+          '.mopsEditRetryBtn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,var(--dsw-alias-label-primary,#4d6bfe));outline-offset:1px}',
+        ].join('')
+        document.head.appendChild(tag)
+      } catch (e) {
+        /* 样式注入失败不阻断重试 */
+      }
+    }
+
+    function ensureEditRetryEl() {
+      ensureEditRetryStyle()
+      if (__editRetryEl && __editRetryEl.isConnected) return __editRetryEl
+      // HMR / 旧模块留下的同 id 节点：不接管旧监听器，摘掉重建。
+      try {
+        const stale = typeof document.getElementById === 'function' ? document.getElementById(EDIT_RETRY_ID) : null
+        if (stale && stale !== __editRetryEl) stale.remove()
+      } catch (e) {
+        /* 旧节点已不存在 */
+      }
+      const el = document.createElement('div')
+      el.id = EDIT_RETRY_ID
+      el.className = 'mopsEditRetry'
+      el.setAttribute('role', 'alert')
+      const title = document.createElement('div')
+      title.className = 'mopsEditRetryTitle'
+      const reason = document.createElement('div')
+      reason.className = 'mopsEditRetryReason'
+      const note = document.createElement('div')
+      note.className = 'mopsEditRetryNote'
+      const actions = document.createElement('div')
+      actions.className = 'mopsEditRetryActions'
+      const abandon = document.createElement('button')
+      abandon.type = 'button'
+      abandon.className = 'mopsEditRetryBtn mopsEditRetryGhost'
+      abandon.setAttribute('data-mops-edit-retry', 'abandon')
+      const retry = document.createElement('button')
+      retry.type = 'button'
+      retry.className = 'mopsEditRetryBtn mopsEditRetryPrimary'
+      retry.setAttribute('data-mops-edit-retry', 'retry')
+      actions.appendChild(abandon)
+      actions.appendChild(retry)
+      el.appendChild(title)
+      el.appendChild(reason)
+      el.appendChild(note)
+      el.appendChild(actions)
+      abandon.addEventListener('click', e => {
+        if (e && typeof e.preventDefault === 'function') e.preventDefault()
+        const rec = activeEditRetry()
+        if (!rec || rec.busy) return
+        abandonEditRetry(rec)
+      })
+      retry.addEventListener('click', e => {
+        if (e && typeof e.preventDefault === 'function') e.preventDefault()
+        const rec = activeEditRetry()
+        if (!rec || rec.busy) return
+        runEditRetry(rec)
+      })
+      document.body.appendChild(el)
+      __editRetryEl = el
+      __editRetryParts = { title, reason, note, actions, abandon, retry }
+      return el
+    }
+
+    /** 按当前会话重绘重试 UI；没有记录/当前会话不匹配时摘掉节点。 */
+    function renderEditRetryUi() {
+      try {
+        if (typeof document === 'undefined' || !document.body) return
+        const rec = activeEditRetry()
+        if (!rec) {
+          if (__editRetryEl) {
+            try {
+              __editRetryEl.remove()
+            } catch (e) {
+              /* 已移除 */
+            }
+          }
+          __editRetryEl = null
+          __editRetryParts = null
+          return
+        }
+        ensureEditRetryEl()
+        const parts = __editRetryParts
+        if (!parts) return
+        const busy = rec.busy === true
+        parts.title.textContent = __t('edit.retryTitle')
+        parts.reason.textContent = __t('edit.retryReason', { reason: rec.reason || '' })
+        parts.note.textContent = __t('edit.retryNote')
+        parts.abandon.textContent = __t('edit.retryAbandon')
+        parts.abandon.title = __t('edit.retryAbandonHint')
+        parts.abandon.disabled = false
+        parts.abandon.setAttribute('aria-disabled', busy ? 'true' : 'false')
+        parts.retry.textContent = busy ? __t('edit.retrySending') : __t('edit.retrySend')
+        parts.retry.disabled = false
+        parts.retry.setAttribute('aria-disabled', busy ? 'true' : 'false')
+      } catch (e) {
+        console.warn('[message-ops] edit retry UI render failed:', e)
+      }
+    }
+
+    /** 会话切换/扫描时同步重试 UI（`__currentSessionId` 变化后不把旧会话 UI 留在屏上）。 */
+    function syncEditRetryUi() {
+      renderEditRetryUi()
+    }
+
+    function setEditRetry(record) {
+      const key = editRetryKey(record && record.rawSid)
+      if (!key) return
+      record.key = key
+      __editRetries.set(key, record)
+      __editRetryLastKey = key
+      renderEditRetryUi()
+    }
+
+    /** 清掉某会话的待重试记录（不动 DOM 以外的其它会话状态）。 */
+    function dropEditRetry(rawSid) {
+      const key = editRetryKey(rawSid)
+      if (!key) return false
+      const had = __editRetries.delete(key)
+      if (__editRetryLastKey === key) {
+        const keys = [...__editRetries.keys()]
+        __editRetryLastKey = keys.length ? keys[keys.length - 1] : null
+      }
+      if (had) renderEditRetryUi()
+      return had
+    }
+
+    function disposeEditRetryUi() {
+      __editRetries.clear()
+      __editRetryLastKey = null
+      if (__editRetryEl) {
+        try {
+          __editRetryEl.remove()
+        } catch (e) {
+          /* 已移除 */
+        }
+      }
+      __editRetryEl = null
+      __editRetryParts = null
+      try {
+        const stale = typeof document !== 'undefined' && typeof document.getElementById === 'function' ? document.getElementById(EDIT_RETRY_ID) : null
+        if (stale) stale.remove()
+      } catch (e) {
+        /* 已移除 */
+      }
+    }
+
+    function notifyEditRetry(record, msg, level) {
+      const fn = (record && record.notify) || notifyDone
+      try {
+        fn(msg, level)
+      } catch (e) {
+        console.warn('[message-ops] edit retry notify failed:', e)
+      }
+    }
+
+    /**
+     * 已生效编辑后的视图刷新：广播 CHANGED + 仍在同一会话时重建视图 + 重算隐藏。
+     * 与 afterWrite 同一收尾口径（但不写回 composer、不发送任何消息）。
+     */
+    function refreshEditedSession(rawSid, where) {
+      const bare = bareSessionId(rawSid)
+      try {
+        emitChanged({ sessionId: bare, kind: 'edit' })
+      } catch (e) {
+        /* 广播失败不阻断刷新 */
+      }
+      const stillHere = !__currentSessionId || bareSessionId(__currentSessionId) === bare
+      if (stillHere) {
+        try {
+          safeOpenSession(rawSid, where || 'edit-retry')
+        } catch (e) {
+          /* safeOpenSession 自身已 warn */
+        }
+      }
+      try {
+        if (__refreshSurface) __refreshSurface(bare)
+      } catch (e) {
+        /* 重算隐藏失败不阻断 */
+      }
+    }
+
+    function focusEditRetryButton() {
+      try {
+        if (typeof document === 'undefined' || !__editRetryParts || !__editRetryParts.retry) return
+        const active = document.activeElement
+        const free =
+          !active ||
+          active === document.body ||
+          active === document.documentElement ||
+          active.isConnected === false
+        if (!free) return
+        if (typeof __editRetryParts.retry.focus === 'function') __editRetryParts.retry.focus({ preventScroll: true })
+      } catch (e) {
+        /* 焦点移动失败不影响重试 */
+      }
+    }
+
+    /** 重试只调用官方 prompt（applied:true）；成功清理并刷新，失败保留 UI 更新原因。 */
+    function runEditRetry(record) {
+      if (!record || record.busy) return
+      record.busy = true
+      renderEditRetryUi()
+      const send = record.send || sendEditAndResend
+      const payload = {
+        sessionId: record.sid,
+        rawSessionId: record.rawSid,
+        seq: record.seq,
+        text: record.text,
+        applied: true,
+        deps: record.callDeps || {},
+      }
+      Promise.resolve()
+        .then(() => send(payload))
+        .catch(e => ({ ok: false, stage: 'send', reason: e && e.message ? e.message : String(e) }))
+        .then(result => {
+          if (__editRetries.get(record.key) !== record) return
+          record.busy = false
+          if (result && result.ok === true && result.mode !== 'manual' && result.submitted !== false) {
+            __editRetries.delete(record.key)
+            if (__editRetryLastKey === record.key) {
+              const keys = [...__editRetries.keys()]
+              __editRetryLastKey = keys.length ? keys[keys.length - 1] : null
+            }
+            clearStagedDraft(record.rawSid, record.text)
+            notifyEditRetry(record, __t('edit.doneSubmitted'))
+            refreshEditedSession(record.rawSid, 'edit-retry-success')
+            try {
+              focusComposerAfterWrite(record.rawSid)
+            } catch (e) {
+              /* 焦点归还失败不影响发送结果 */
+            }
+            renderEditRetryUi()
+            return
+          }
+          const reason = result && result.reason ? String(result.reason) : 'prompt rejected'
+          record.reason = reason
+          notifyEditRetry(record, __t('edit.sendFailed') + reason, 'warn')
+          renderEditRetryUi()
+        })
+    }
+
+    /** 放弃发送：保留编辑已生效状态（旧消息遮蔽不变），不发新消息、不碰 composer。 */
+    function abandonEditRetry(record) {
+      if (!record) return
+      const key = record.key || editRetryKey(record.rawSid)
+      if (key && __editRetries.get(key) === record) {
+        __editRetries.delete(key)
+        if (__editRetryLastKey === key) {
+          const keys = [...__editRetries.keys()]
+          __editRetryLastKey = keys.length ? keys[keys.length - 1] : null
+        }
+      }
+      record.busy = false
+      notifyEditRetry(record, __t('edit.retryAbandoned'))
+      refreshEditedSession(record.rawSid, 'edit-retry-abandon')
+      renderEditRetryUi()
+    }
+
     /** 编辑已生效但发送被拒：文本放回该会话草稿（并更新活着的编辑器）。 */
     function stageDraft(rawSid, text) {
       let persisted = false
@@ -4289,8 +4683,8 @@ window.__ModuleLoader__.load({
     /**
      * 官方发送成功后清掉**我们**之前放进 composer 的同值草稿。
      *
-     * 为什么需要：`stageDraft` 会在「编辑已生效但发送被拒」和「切会话」时把文本写进
-     * 宿主草稿键。如果用户随后重新打开这条消息、改回同样的文本并发送成功，那份草稿
+     * 为什么需要：`stageDraft` 会在「切会话 / 编辑目标失效」时把未提交文本写进宿主
+     * 草稿键。如果用户随后重新打开这条消息、改回同样的文本并发送成功，那份草稿
      * 会连同已发出的新消息一起留在会话里 —— 用户下次按回车就会重复发一条。
      *
      * 只清「登记过 + 存储里仍是原样」的那一份：用户改过草稿（或从没经我们写过）时
@@ -4389,6 +4783,19 @@ window.__ModuleLoader__.load({
       const sid = bareSessionId(rawSid)
       const seq = row.seq
       if (!Number.isSafeInteger(seq)) return
+      const notify = (deps && deps.notify) || notifyDone
+      // 0.80.2（P1-3）：有在途保存时不得关闭/切换编辑器（A 的发送还在途，
+      // 关掉它再叠开 B 会让 A 结算时误关 B 或把结果丢掉）。
+      if (inlineEdit && typeof inlineEdit.isSaving === 'function' && inlineEdit.isSaving() === true) {
+        if (!(inlineEdit.seq === seq && inlineEdit.block === block)) {
+          try {
+            notify(__t('edit.savingBusy'), 'warn')
+          } catch (e) {
+            console.warn('[message-ops] inline edit busy notice failed:', e)
+          }
+        }
+        return
+      }
       // 同一条再点铅笔 = 收起（幂等；不会叠出两个编辑区）
       if (inlineEdit && inlineEdit.seq === seq && inlineEdit.block === block) {
         closeInlineEdit()
@@ -4461,13 +4868,12 @@ window.__ModuleLoader__.load({
       mountInlineEdit(block, wrap, rowHint)
 
       let saving = false
-      // 编辑写入是否已经成功过一次（「编辑已生效但发送被拒」且草稿也写不进去时，
-      // 编辑器会留着让用户重试；重试只能重发，不能再 POST /edit —— 同 seq 必然 409）。
-      let editDone = false
       const ime = createInlineComposition(ta)
       const send = (deps && deps.send) || sendEditAndResend
-      const notify = (deps && deps.notify) || notifyDone
       const stash = (deps && deps.stageDraft) || stageDraft
+      // 首次编辑与独立重试共用同一个带超时的 fetch 注入面；重试（applied:true）不会
+      // 再打 /edit，所以超时对象只是保持 sendEditAndResend 的注入形状。
+      const retryDeps = { fetch: (url, init) => fetchWithTimeout(url, init, 15000) }
       const runningNow = () =>
         deps && typeof deps.running === 'function'
           ? deps.running() === true
@@ -4498,6 +4904,9 @@ window.__ModuleLoader__.load({
         status.hidden = true
       }
 
+      // 0.80.2（P1-3）：当前编辑器实例引用（inlineEdit 是模块级指针，可能被
+      // 外部关闭/新开另一个编辑器替换）。结算只允许操作自己。
+      let self = null
       const submit = async () => {
         if (saving) return
         const text = ta.value
@@ -4521,11 +4930,15 @@ window.__ModuleLoader__.load({
           rawSessionId: rawSid,
           seq: seq,
           text: text,
-          applied: editDone,
-          deps: { fetch: (url, init) => fetchWithTimeout(url, init, 15000) },
+          applied: false,
+          deps: retryDeps,
         })
         saving = false
+        const isCurrent = () => inlineEdit === self
+        const editorLive = () => isCurrent() && !!(self && self.el && self.el.isConnected !== false)
         if (result.ok) {
+          // 同一会话有新编辑成功：旧的待重试编辑已失效，清掉它的独立重试 UI/状态。
+          dropEditRetry(rawSid)
           // 0.55.1：降级路径回读失败时不许说「已放进输入框」（persisted=false 是
           // sendEditAndResend 已如实报出的失败，UI 不能把它再包装成成功）。
           if (result.persisted === false) notify(__t('edit.manualUnsaved'), 'error')
@@ -4535,38 +4948,53 @@ window.__ModuleLoader__.load({
             if (result.submitted === true) clearStagedDraft(rawSid, text)
             notify(result.submitted ? __t('edit.doneSubmitted') : __t('edit.manual'))
           }
-          closeInlineEdit('sent')
-          // 视图重建会把 composer 卸载重挂：单发 focusComposer() 打在旧节点上无效
-          // （真执行：composer 晚 120ms 出现时焦点停在 body）。走带会话闸与重试的收尾。
-          focusComposerAfterWrite(rawSid)
+          // 0.80.2（P1-3）：只在当前编辑器仍是自己时才关闭/还焦点。若用户已
+          // 切到另一条消息的编辑器，绝不能把 B 关掉（通知照发，保证反馈可见）。
+          if (isCurrent()) {
+            closeInlineEdit('sent')
+            // 视图重建会把 composer 卸载重挂：单发 focusComposer() 打在旧节点上无效
+            // （真执行：composer 晚 120ms 出现时焦点停在 body）。走带会话闸与重试的收尾。
+            focusComposerAfterWrite(rawSid)
+          }
           return
         }
         if (result.stage === 'send') {
-          // 编辑已生效、视图已重建 —— 编辑区所在的节点很可能已经没了。
-          // 不赌「浮层活过重建」：文本直接放回输入框，用户按回车即可重发。
-          editDone = true
-          const staged = stash(rawSid, text) !== false
-          notify(__t('edit.sendFailed') + (result.reason || ''), 'warn')
-          if (!staged) {
-            // 0.55.1：草稿写不进去时**不许**关掉编辑器 —— 它是这份文本的最后一个副本。
-            // 状态行如实说没能放进输入框；下一次提交只重发、不再写编辑（editDone）。
-            fail(__t('edit.manualUnsaved'))
-            paint()
-            return
-          }
-          closeInlineEdit('sent')
-          focusComposerAfterWrite(rawSid)
+          // 编辑已写入、官方 prompt 被拒：编辑是独立线，失败也不把文本塞回
+          // composer/草稿。行内编辑区所在行已被编辑替换/重建，改由挂在 body 上的
+          // 独立重试条承接（重试只走官方 prompt，放弃保留已编辑状态）。
+          const reason = result.reason ? String(result.reason) : 'prompt rejected'
+          setEditRetry({
+            rawSid: rawSid,
+            sid: sid,
+            seq: seq,
+            text: text,
+            reason: reason,
+            busy: false,
+            send: send,
+            notify: notify,
+            callDeps: retryDeps,
+          })
+          notify(__t('edit.sendFailed') + reason, 'warn')
+          if (isCurrent()) closeInlineEdit('sent')
+          focusEditRetryButton()
           return
         }
         // 编辑写入失败（或参数非法）：编辑区与文本都必须保留。
         // 0.33.3（ui-live P2-3）：15s 超时的 AbortError message 是英文原文，
         // 走本地化超时文案（与面板同一口径），不把 "The operation was aborted." 摊给用户。
         const reasonText = /abort/i.test(String(result.reason || '')) ? __t('panel.timeout') : result.reason || ''
-        fail((result.stage === 'edit' ? __t('edit.failed') : '') + reasonText)
-        paint()
-        // 编辑器已不在用户正在看的会话里（保存途中切走了）：失败也必须播出来，
-        // 否则这次操作在界面上完全静默（编辑区是隐藏的）。
-        if (__currentSessionId && rawSid !== __currentSessionId) notify(__t('errorPrefix') + reasonText, 'error')
+        const failMsg = (result.stage === 'edit' ? __t('edit.failed') : '') + reasonText
+        if (editorLive()) {
+          fail(failMsg)
+          paint()
+          // 编辑器已不在用户正在看的会话里（保存途中切走了）：失败也必须播出来，
+          // 否则这次操作在界面上完全静默（编辑区是隐藏的）。
+          if (__currentSessionId && rawSid !== __currentSessionId) notify(__t('errorPrefix') + reasonText, 'error')
+        } else {
+          // 0.80.2（P1-3）：编辑器已不是自己/已断开时，状态行不可见 —— 失败必须
+          // 用通知播出来（不静默），且不碰当前可能已打开的 B 编辑器。
+          notify(failMsg, 'error')
+        }
       }
 
       cancelBtn.addEventListener('click', e => {
@@ -4621,6 +5049,7 @@ window.__ModuleLoader__.load({
         isSaving: () => saving === true,
         disposeComposition: () => ime.dispose(),
       }
+      self = inlineEdit
       ta.addEventListener('focus', () => {
         if (inlineEdit && inlineEdit.ta === ta) inlineEdit.focused = true
       })
@@ -4697,9 +5126,13 @@ window.__ModuleLoader__.load({
         return
       }
       if (inlineEdit.el.isConnected) return
-      const target = Array.from(document.querySelectorAll('[data-chat-flow-kind="user"]')).find(
-        b => b.getAttribute('data-mops-seq') === String(inlineEdit.seq),
-      )
+      // user 与 steering（next-step 插话）都可能是编辑目标；逐选择器查询，兼容不
+      // 支持逗号并集的极简 DOM。
+      const targets = [
+        ...Array.from(document.querySelectorAll('[data-chat-flow-kind="user"]')),
+        ...Array.from(document.querySelectorAll('[data-chat-flow-kind="steering"]')),
+      ]
+      const target = targets.find(b => b.getAttribute('data-mops-seq') === String(inlineEdit.seq))
       if (!target) return
       mountInlineEdit(target, inlineEdit.el)
       inlineEdit.block = target
@@ -5017,23 +5450,54 @@ window.__ModuleLoader__.load({
         if (hit) {
           // 服务端在**全量**响应里也会带 `staged:true`（但没有 `shadowed`）——不能
           // 因为「已经有 staged 标记」就跳过，否则面板的 `!shadowed` 过滤会把它照常显示。
-          // 这里统一归一化成「staged + shadowed + 不可见」，并记住叠加前的真实遮蔽态。
-          if (row.staged === true && row.shadowed === true) return row
+          // 这里统一归一化成「staged + shadowed + 不可见 + own 归属」，并记住叠加前的
+          // 真实遮蔽态与归属字段（撤销/换目标时逐字段还原）。
+          if (
+            row.staged === true &&
+            row.shadowed === true &&
+            row.ownShadowed === true &&
+            row.editShadowed === false &&
+            row.visible === false
+          ) {
+            return row
+          }
           touched = true
+          const wasStaged = row.staged === true
           return {
             ...row,
             staged: true,
-            stagedWasShadowed: row.staged === true ? row.stagedWasShadowed === true : row.shadowed === true,
+            stagedWasShadowed: wasStaged ? row.stagedWasShadowed === true : row.shadowed === true,
+            stagedWasOwnShadowed: wasStaged && 'stagedWasOwnShadowed' in row ? row.stagedWasOwnShadowed : row.ownShadowed,
+            stagedWasEditShadowed: wasStaged && 'stagedWasEditShadowed' in row ? row.stagedWasEditShadowed : row.editShadowed,
+            stagedWasVisible: wasStaged && 'stagedWasVisible' in row ? row.stagedWasVisible : row.visible,
+            stagedWasStaged: wasStaged,
             shadowed: true,
             visible: false,
+            ownShadowed: true,
+            editShadowed: false,
           }
         }
         // stage 已撤销 / 换成了更早的目标：把**不再命中**的行还原。
         if (row.staged !== true) return row
         touched = true
-        const restored = { ...row, staged: false, visible: row.stagedWasShadowed !== true }
+        const restored = { ...row }
+        if (row.stagedWasStaged === true) restored.staged = true
+        else delete restored.staged
         restored.shadowed = row.stagedWasShadowed === true
+        restored.visible = 'stagedWasVisible' in row ? row.stagedWasVisible : restored.shadowed !== true
+        if ('stagedWasOwnShadowed' in row) {
+          if (typeof row.stagedWasOwnShadowed === 'boolean') restored.ownShadowed = row.stagedWasOwnShadowed
+          else delete restored.ownShadowed
+        }
+        if ('stagedWasEditShadowed' in row) {
+          if (typeof row.stagedWasEditShadowed === 'boolean') restored.editShadowed = row.stagedWasEditShadowed
+          else delete restored.editShadowed
+        }
         delete restored.stagedWasShadowed
+        delete restored.stagedWasOwnShadowed
+        delete restored.stagedWasEditShadowed
+        delete restored.stagedWasVisible
+        delete restored.stagedWasStaged
         return restored
       })
       return touched ? next : rows
@@ -5683,7 +6147,10 @@ window.__ModuleLoader__.load({
               syncSyntheticTurnStyle(msgs, sessionId)
               const act = activeMarkers(msgs)
               setMarkers(act)
-              // 0.5.2（P2）：标题口径 = 标记 range 内 visible=false 的去重 seq 数
+              // 0.80.2（P2-6）：标题口径 = 标记 range 内 own（回滚/删除）遮蔽的去重
+              // seq 数。旧实现按 visible=false 会把编辑替换（editShadowed）与宿主压缩
+              // （ownShadowed:false）也算进「已回撤」。旧 payload 缺字段时由
+              // shadowKindOf 按 revert 兼容回退。
               const seen = new Set()
               for (const mk of act) {
                 // 0.23.0（深挖 S-2）：服务端 buildDerived 用 readReplaceOp 把 range
@@ -5693,7 +6160,15 @@ window.__ModuleLoader__.load({
                 const start = Number.isSafeInteger(rng.startSeq) ? rng.startSeq : Number.isSafeInteger(rng.start) ? rng.start : mk.seq
                 const end = Number.isSafeInteger(rng.endSeq) ? rng.endSeq : Number.isSafeInteger(rng.end) ? rng.end : start
                 for (const m of msgs) {
-                  if (m && m.visible === false && typeof m.seq === 'number' && m.seq >= start && m.seq <= end) seen.add(m.seq)
+                  if (
+                    m &&
+                    typeof m.seq === 'number' &&
+                    m.seq >= start &&
+                    m.seq <= end &&
+                    shadowKindOf(m) === 'revert'
+                  ) {
+                    seen.add(m.seq)
+                  }
                 }
               }
               setShadowCount(seen.size)
@@ -6146,6 +6621,8 @@ window.__ModuleLoader__.load({
       // 0.73.0：索引快照的代数。只有**新响应**落地才递增，纯缓存复用沿用旧值；
       // `ensureAssign` 的签名包含它，保证「新索引到了」一定重跑一次配对。
       var surfaceIdxRev = 0
+      // 0.80.2：stage 摘要指纹（缓存命中路径据此发现 stage/cancel 变化并重新叠加）。
+      var stageKeyOf = st => (st ? String(st.kind || '') + '|' + String(st.seq) + '|' + (st.upToSeq == null ? '' : String(st.upToSeq)) : '')
       // 0.73.0：缺锚点强制刷新的节流（同一会话 500ms 内只绕一次读合并）。
       var missingForce = { sid: null, at: 0 }
       __peekRowsCache = () => rowsCache
@@ -6178,6 +6655,22 @@ window.__ModuleLoader__.load({
         // （`revertRowsOf` 的 `{seq, sourceKind, fullText…}` 投影），不是全部消息行 ——
         // 全量视图行表只用于重建 node-key 索引；两个口径分清楚，别拿 allRows 直接顶替。
         const rows = revertRowsOf({ messages: allRows })
+        // 0.80.2：行缓存还要保留遮蔽归属（edit / own），否则编辑/回滚写成功后的
+        // 本地缓存行会丢掉 `editShadowed` / `ownShadowed`，被面板按旧 payload 规则
+        // 误归为「已回滚」或「宿主压缩」。旧 payload 没有这两个字段时保持缺省（不写
+        // false），`shadowKindOf` 才能继续按 revert 兼容回退。
+        {
+          const attrBySeq = new Map()
+          for (const m of allRows) {
+            if (m && Number.isSafeInteger(m.seq)) attrBySeq.set(m.seq, m)
+          }
+          for (const r of rows) {
+            const m = attrBySeq.get(r.seq)
+            if (!m) continue
+            if (typeof m.editShadowed === 'boolean') r.editShadowed = m.editShadowed
+            if (typeof m.ownShadowed === 'boolean') r.ownShadowed = m.ownShadowed
+          }
+        }
         // 合成 turn 的宿主过程行（「Completed in 1s」）藏行规则与取数同源。
         syncSyntheticTurnStyle(allRows, sideSid)
         // 0.52.0/0.55.0：只有「只读尾窗」才是真 partial（写会被 413 拒绝）。
@@ -6188,6 +6681,7 @@ window.__ModuleLoader__.load({
           idx: idx,
           at: Date.now(),
           rev: rev,
+          stageKey: stageKeyOf(entry && entry.stage),
           running: !!(entry && entry.running === true),
           partial: partial,
           partialFromSeq: entry && Number.isSafeInteger(entry.partialFromSeq) ? entry.partialFromSeq : null,
@@ -6213,29 +6707,38 @@ window.__ModuleLoader__.load({
         // rowsCache.sid 在两个键之间来回横跳，每次都是缓存未命中（白白多发 GET）。
         const sid = bareSessionId(sidIn)
         const sameSession = rowsCache.sid === sid && Array.isArray(rowsCache.rows)
+        const cached = peekPanelMessages(sid, 'full')
         // 0.52.0/0.55.0：只读尾窗（partial）没有可写目标，取数路径保持原样，
         // 也不拿「缺 seq」去触发刷新（尾窗本来就不覆盖全部消息）。
         if (sameSession && rowsCache.partial) return Promise.resolve(rowsCache)
+        // 0.80.2：panel 读缓存的 stage 变了（本地 stage/cancel 等）→ 不能复用旧
+        // rowsCache（它还是叠加前的可见性/按钮状态），必须重新 adopt。
+        const stageChanged = !!(cached && stageKeyOf(cached.stage) !== (rowsCache.stageKey || ''))
         // 0.73.0：8s 缓存只在**当前渲染块都能在索引里找到**时才复用。普通发送不会
         // 推进 __surfaceChangeAt，旧实现因此把「发送前的行表」当成终局复用到用户
         // 手动回撤/写盘/刷新之前 —— 新消息永远 unmatched（按钮暗、点了报定位不到）。
         // 点击路径（force）必须穿透 8s 缓存：running 状态是写前判断的一部分，
         // 旧快照里的 running=true 会把「回合已结束、可以回撤」误报成运行中。
-        if (!(opts && opts.force) && sameSession && Date.now() - rowsCache.at < 8000 && !anchorsMissingFromIndex(rowsCache.idx)) {
+        if (
+          !(opts && opts.force) &&
+          sameSession &&
+          !stageChanged &&
+          Date.now() - rowsCache.at < 8000 &&
+          !anchorsMissingFromIndex(rowsCache.idx)
+        ) {
           return Promise.resolve(rowsCache)
         }
         // 0.59.0：取数走 00-core 的**全量视图**增量缓存（贴条/注入器刷新同源）。
         // 命中游标时只回 `seq > since` 的增量行（前缀变化才 full:true），
         // 不再每次扫描都整表重拉；`cursor:null`（只读尾窗）自动退回全量。
         // 行表判据单点仍由 adoptSurfaceRows → buildIndex/revertRowsOf 同口径处理。
-        const cached = peekPanelMessages(sid, 'full')
         let forcedNow = false
         if (cached && cached.at >= __surfaceChangeAt) {
-          // 0.66.4（F6）：缓存条目只存 rows/data，没有 stage —— 这里补读一次
-          // stage 状态再并入，否则「缓存命中」路径下 staged 行仍是可点击的目标。
+          // 0.80.2：缓存条目现在自带 stage 摘要（loadPanelMessages 保存 / stage 变化
+          // 由 setPanelMessagesStage 更新），缓存命中路径按它重新叠加 staged 行。
           adoptSurfaceRows(sid, {
             ...cached,
-            stage: (cached.data && cached.data.stage) || null,
+            stage: (cached && cached.stage) || null,
             rev: sameSession ? rowsCache.rev : 0,
           })
           if (!(opts && opts.force) && (rowsCache.partial || !anchorsMissingFromIndex(rowsCache.idx))) {
@@ -6563,6 +7066,12 @@ window.__ModuleLoader__.load({
       // 只有 busy（写请求在途）才禁用，避免重复提交。
       var syncEnabled = (block, btn) => {
         if (!btn) return
+        // 0.80.2：已被遮蔽/隐藏（含 staged 行）的块上按钮不可用；缓存命中时
+        // applySurfaceVisibility 打完 hidden 后由 ensureAssign 同步到这里。
+        if (block && typeof block.hasAttribute === 'function' && block.hasAttribute('hidden')) {
+          btn.disabled = true
+          return
+        }
         // 0.18.0/0.20.0：两种按钮各有自己的提示文案（编辑按钮不能写 revert 的 hint）
         // 0.21.0：回滚按钮统一用「带隐私提示」的 title —— syncEnabled 会在
         // 注入后重设 title，若这里仍用 slot.revert 会覆盖掉 ensureBtn 里的隐私提示。
@@ -6630,7 +7139,11 @@ window.__ModuleLoader__.load({
       /** 块内全部插件按钮一起同步（回滚 / 编辑 / 分叉同一动作行）。 */
       var syncBlockButtons = block => {
         if (!block || !block.querySelectorAll) return
-        for (const b of block.querySelectorAll('.mopsUserRevert, .mopsUserEdit')) syncEnabled(block, b)
+        // 逐个选择器查询（不用逗号并集）：测试用极简 DOM 不支持逗号选择器，
+        // 且真实 DOM 结果等价。
+        for (const sel of ['.mopsUserRevert', '.mopsUserEdit']) {
+          for (const b of block.querySelectorAll(sel)) syncEnabled(block, b)
+        }
       }
       var assignSeqs = (sid, cache, anchors) => {
         const idx = cache && cache.idx
@@ -6700,6 +7213,11 @@ window.__ModuleLoader__.load({
             assignSig = sigOf(sid, dataSig, rows.length, anchors)
           }
           applySurfaceVisibility(rows, idx)
+          // hidden 变了以后按钮状态也要同步（staged/遮蔽行不得留可用按钮）。
+          for (const b of anchors) syncBlockButtons(b)
+          // 0.80.2（P2-4）：宿主重建块后首次 scan 时 data-mops-seq 刚由本函数打上，
+          // 立即再试一次重挂编辑器（不能等下一次 scan）。
+          if (typeof rehydrateInlineEdit === 'function') rehydrateInlineEdit()
           return cache
         })
       // 0.7.0：点击时先**同步完成**配对（打标是异步 fetch 的结果，
@@ -6758,7 +7276,7 @@ window.__ModuleLoader__.load({
               // 用户看到「已回滚」却拿到空输入框（0.14.0 踩过的同一类静默失败）。
               // 0.17.0（冲突 C2）：按钮路径原先漏了「立刻标遮蔽」，
               // 导致刷新窗口内重复点击会拿已遮蔽的 seq 去 POST → 409。
-              markRowsShadowedFrom(row.seq, r.data && r.data.shadowedSeqs)
+              markRowsShadowedFrom(row.seq, r.data && r.data.shadowedSeqs, 'revert')
               // 收尾单点在 afterWrite（emitChanged / safeOpenSession / 重算隐藏）。
               // 0.23.0：回填失败要让用户知道（旧实现报「已回滚」却给出空输入框）。
               const filled = refillComposer(rawSid, row.seq)
@@ -7151,16 +7669,22 @@ window.__ModuleLoader__.load({
       var runUserEdit = (btn, block) => {
         const sid = __currentSessionId
         if (!sid) return
+        // 0.80.2（P1-3）：保存中的编辑器不得被切换/收起（它还有在途发送）。
+        if (inlineEdit && typeof inlineEdit.isSaving === 'function' && inlineEdit.isSaving() === true) return
         // 同一条再点铅笔 = 立即收起（0.28.1：同步判断，不等 /messages 往返；
         // 等待期也不再把按钮 disabled —— disabled 会丢键盘焦点）。
         if (inlineEdit && inlineEdit.block === block) {
           closeInlineEdit()
           return
         }
+        // 0.80.2（P2-1）：同步置 busy，scan 的 syncEnabled 不会在加载窗口重新启用按钮。
+        if (btn && typeof btn.setAttribute === 'function') btn.setAttribute('data-mops-busy', '1')
         btn.disabled = true
         Promise.resolve()
           .then(() => ensureAssign(sid, { force: true }))
-          .then(() => fetchRows(sid, { force: true }))
+          // ensureAssign 内部已经走 fetchRows(force)；只有彻底取不到时才补一次兜底，
+          // 避免一次点击发出第二次 /messages（since 游标已被第一次更新 → 重复请求）。
+          .then(cache => cache || fetchRows(sid, { force: true }))
           .then(cache => {
             const rows = cache && cache.rows
             const seq = Number(block.getAttribute('data-mops-seq'))
@@ -7235,6 +7759,7 @@ window.__ModuleLoader__.load({
         }
       }
       var ensureUserActions = block => {
+        if (block && typeof block.hasAttribute === 'function' && block.hasAttribute('hidden')) return
         // 0.20.0：铅笔回归，但语义变了 —— 独立编辑框 + 点「保存并发送」才写独立 edit marker，
         // 不再是 0.18.0 那种「只回填 composer」的伪编辑。
         // 0.23.0：行内 fork 按钮已删 —— dsh 官方在 AI 回合尾部已有
@@ -7295,7 +7820,7 @@ window.__ModuleLoader__.load({
               //     （只读尾窗）或前缀变化时才是一次全量。
               const cached = peekPanelMessages(id, 'full')
               if (cached && cached.at >= __surfaceChangeAt) {
-                const idx = adoptSurfaceRows(id, { ...cached, stage: (cached.data && cached.data.stage) || null })
+                const idx = adoptSurfaceRows(id, { ...cached, stage: (cached && cached.stage) || null })
                 applySurfaceVisibility(document, idx)
                 // 广播刷新只更新行表与藏行；按钮打标、就地编辑区的结算都要等 scan。
                 // 不在这里补一拍，被回滚的目标会留下一个藏在 `hidden` 块里的编辑器：
@@ -7355,6 +7880,8 @@ window.__ModuleLoader__.load({
           rehydrateInlineEdit()
           // 运行态随宿主刷新（编辑器开着时会话开始/停止运行）
           paintInlineEdit()
+          // 0.80.2：重试 UI 按当前会话同步（切会话后不把旧会话的重试条留在屏上）
+          syncEditRetryUi()
           // 0.9.1：**始终**刷新（原先只在按钮未打标时刷）——
           // 打标后 transcript 再变化（openSession 重建 / 分页 / restore 重放）
           // 就再也不会重算隐藏，导致「界面停在旧状态，必须重载页面才对」。
@@ -7505,6 +8032,18 @@ window.__ModuleLoader__.load({
       }
       window.addEventListener(CHANGED_EVENT, onChanged)
       disposers.push(() => window.removeEventListener(CHANGED_EVENT, onChanged))
+      // 0.80.2：会话切换事件 → 重试 UI 立即同步（不依赖下一次 scan 的时机）。
+      var onSessionChangedForRetry = () => {
+        try {
+          syncEditRetryUi()
+        } catch {
+          /* noop */
+        }
+      }
+      window.addEventListener(SESSION_EVENT, onSessionChangedForRetry)
+      disposers.push(() => window.removeEventListener(SESSION_EVENT, onSessionChangedForRetry))
+      // HMR/卸载清理独立重试 UI 与待重试状态（不泄漏 DOM/状态）。
+      disposers.push(() => disposeEditRetryUi())
       // 0.59.0：其它标签页/窗口写盘成功 → 摘掉本页已打的 seq 标并重算遮蔽
       //（`__refreshSurface` 自带 300ms 尾随 + 读合并，与 dock 的同一发请求共享 memo，
       // 不额外打网络）。广播带了会话维度且不是当前会话时不动 —— 否则会把旧会话的
@@ -7702,18 +8241,30 @@ window.__ModuleLoader__.load({
      * 原先只有 `/undo` 路径（`runUndo`）做了这件事，按钮路径漏了 ——
      * 同一语义两套实现、其中一套少了护栏。这里抽成共享函数，两条路径都调。
      *
-     * @param boundarySeq - 本次回滚的目标 seq；>= 它的都已不可再回滚
+     * @param boundarySeq - 本次回滚/编辑的目标 seq；>= 它的都已不可再回滚
      * @param exactSeqs - 服务端回传的**精确**遮蔽集（0.65.0）。给了就只标这些行：
      *   `>= boundary` 只是客户端猜测，服务端规划会跳过 marker / 非 surface 节点，
      *   猜测集与真实集不一致时会把没被回滚的行也显示成「已回滚」。
+     * @param kind - 遮蔽归属：`'edit'` = 本插件编辑替换；缺省/`'revert'`/未知值
+     *   一律回退为回滚/删除语义（旧调用兼容）。命中行同步写入
+     *   `editShadowed` / `ownShadowed`，面板的 `shadowKindOf` 才能与权威 payload 一致。
      */
-    var markRowsShadowedFrom = (boundarySeq, exactSeqs) => {
+    var markRowsShadowedFrom = (boundarySeq, exactSeqs, kind) => {
       const cache = __peekRowsCache ? __peekRowsCache() : null
       if (!cache || !Array.isArray(cache.rows)) return
       const exact = Array.isArray(exactSeqs) ? new Set(exactSeqs) : null
+      const isEdit = kind === 'edit'
       for (const r of cache.rows) {
         if (!r || typeof r.seq !== 'number') continue
-        if (exact ? exact.has(r.seq) : r.seq >= boundarySeq) r.shadowed = true
+        if (!(exact ? exact.has(r.seq) : r.seq >= boundarySeq)) continue
+        r.shadowed = true
+        if (isEdit) {
+          r.editShadowed = true
+          r.ownShadowed = false
+        } else {
+          r.ownShadowed = true
+          r.editShadowed = false
+        }
       }
       cache.at = 0
     }
@@ -7788,7 +8339,7 @@ window.__ModuleLoader__.load({
           if (!r.ok) throw opsError(r.status, r.data)
           // 0.11.3：立刻把本行标成已遮蔽，否则 afterWrite 的异步刷新窗里
           // 再点一次 /undo 仍会选中同一个 seq → 409。
-          markRowsShadowedFrom(target.seq, r.data && r.data.shadowedSeqs)
+          markRowsShadowedFrom(target.seq, r.data && r.data.shadowedSeqs, 'revert')
           // 与 opencode 的 `/undo` 一致：回滚那一刻就把原文放回输入框（而不是等提交）。
           // 撤销（stage/cancel）后文本留在编辑器里 —— opencode 的 `/redo` 同样不清空。
           const filled = refillComposer(rawSid, target.seq)
@@ -10242,6 +10793,8 @@ window.__ModuleLoader__.load({
         openInlineEdit,
         closeInlineEdit,
         rehydrateInlineEdit,
+        // 0.80.2：发送被拒后的独立重试状态（按会话隔离）只读快照
+        peekEditRetry,
         // 0.31.0：宿主 devkit 缺席时的自绘反馈（真执行测试用）
         notifyDone,
         // 0.32.0：Esc 分层决策 / 超时请求（真执行测试用）
@@ -10286,6 +10839,17 @@ window.__ModuleLoader__.load({
             rows: Array.isArray(cache.rows) ? cache.rows.length : 0,
           }
         },
+        // 0.80.2：行缓存行的只读副本（测试观测遮蔽归属/面板分类；不含闭包函数）。
+        peekRowsCacheRows: () => {
+          const cache = __peekRowsCache ? __peekRowsCache() : null
+          if (!cache || !Array.isArray(cache.rows)) return null
+          return cache.rows.map(r => (r && typeof r === 'object' ? { ...r } : r))
+        },
+        // 0.80.2：编辑遮蔽归属（共享护栏 / 面板三分分类）的真执行测试面。
+        markRowsShadowedFrom,
+        shadowKindOf,
+        // 0.80.2：stage 叠加归属/撤销还原的纯函数测试面
+        applyStageToRows,
       },
     }
   },
