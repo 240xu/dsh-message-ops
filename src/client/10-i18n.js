@@ -68,6 +68,7 @@
       'redo.desc': '把回滚掉的消息重新放回对话',
       'panel.shadowedBadge': '已回滚',
       'panel.editedBadge': '已编辑替换',
+      'panel.hostShadowedBadge': '宿主压缩',
       'panel.turn': '第 {n} 轮',
       'panel.headStats': '{n} 条消息 · {s} 条已回滚',
       'panel.copySessionId': '复制会话 ID',
@@ -81,7 +82,7 @@
       'panel.user': '用户',
       'panel.assistant': '助手',
       'panel.tool': '工具',
-      'panel.includeShadowed': '含已回滚',
+      'panel.includeShadowed': '含已隐藏',
       'panel.loading': '正在读取…',
       'panel.loadFail': '读取失败：',
       'panel.partialReadonly':
@@ -265,6 +266,7 @@
       'redo.desc': 'Put the reverted message back into the conversation',
       'panel.shadowedBadge': 'rolled back',
       'panel.editedBadge': 'Edited',
+      'panel.hostShadowedBadge': 'Compacted',
       'panel.turn': 'Turn {n}',
       'panel.headStats': '{n} messages · {s} rolled back',
       'panel.copySessionId': 'Copy session ID',
@@ -278,7 +280,7 @@
       'panel.user': 'User',
       'panel.assistant': 'Assistant',
       'panel.tool': 'Tool',
-      'panel.includeShadowed': 'Include shadowed',
+      'panel.includeShadowed': 'Include hidden',
       'panel.loading': 'Loading…',
       'panel.loadFail': 'Failed to load: ',
       'panel.partialReadonly':

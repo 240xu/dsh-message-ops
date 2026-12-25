@@ -15,6 +15,44 @@
     }
 
     /**
+     * 遮蔽归属三分：回滚/删除（revert）、编辑替换（edit）、宿主压缩/重写（host）。
+     * 旧 payload 缺 `ownShadowed` 且 `shadowed=true` 时回退为 revert；只有显式
+     * `ownShadowed:false` 才归 host。
+     * @param {{shadowed?: boolean, editShadowed?: boolean, ownShadowed?: boolean}|null} m
+     * @returns {'edit'|'revert'|'host'|null}
+     */
+    function shadowKindOf(m) {
+      if (!m || m.shadowed !== true) return null
+      if (m.editShadowed === true) return 'edit'
+      if (m.ownShadowed === true || m.ownShadowed === undefined) return 'revert'
+      return 'host'
+    }
+
+    /**
+     * 行徽标的本地化文案。
+     * @param {(key: string) => string} t 字典函数
+     * @param {'edit'|'revert'|'host'|null} kind 归属
+     * @returns {string}
+     */
+    function shadowBadgeText(t, kind) {
+      if (kind === 'edit') return t('panel.editedBadge')
+      if (kind === 'host') return t('panel.hostShadowedBadge')
+      return t('panel.shadowedBadge')
+    }
+
+    /**
+     * 详情 meta 的本地化文案（revert 用详情词 `panel.shadowed`）。
+     * @param {(key: string) => string} t 字典函数
+     * @param {'edit'|'revert'|'host'|null} kind 归属
+     * @returns {string}
+     */
+    function shadowDetailText(t, kind) {
+      if (kind === 'edit') return t('panel.editedBadge')
+      if (kind === 'host') return t('panel.hostShadowedBadge')
+      return t('panel.shadowed')
+    }
+
+    /**
      * 嵌套确认层的**背景隔离**：沿 `layer → root` 的祖先链，把每一层里不在链上的
      * 兄弟节点设 `inert` + `aria-hidden="true"`，链本身（含确认层）保持可用。
      *
@@ -137,7 +175,7 @@
       const [detailState, setDetailState] = useState('idle')
       // 0.55.0：这条全文是否来自只读尾窗（会话日志过大）。只加提示，不改变可用性。
       const [detailTailWindow, setDetailTailWindow] = useState(false)
-      // MED-5：detail 是**全文**还是 snippet 回退？只有全文才允许「编辑并重发」。
+      // MED-5：detail 是**全文**还是 snippet 回退？只有全文才允许就地编辑（笔）。
       const [tab, setTab] = useState('messages')
       const [hits, setHits] = useState(null)
       const [searching, setSearching] = useState(false)
@@ -1334,9 +1372,10 @@
         for (const m of messages) {
           if (!m || m.role === 'system') continue
           total += 1
-          // 0.80.0：「已回滚」口径只数回滚/删除遮蔽；被编辑替换的行不计入。
-          if (m.shadowed && !m.editShadowed) shadowed += 1
-          else if (m.visible) visible += 1
+          // 0.80.1：「已回滚」只数回滚/删除遮蔽；编辑替换与宿主压缩既不计可见也不计已回滚。
+          const kind = shadowKindOf(m)
+          if (kind === 'revert') shadowed += 1
+          else if (kind === null && m.visible) visible += 1
         }
         return [visible, shadowed, total]
       }, [messages])
@@ -1901,19 +1940,13 @@
                                     { className: 'mopsSnippet' },
                                     // 徽标内联在片段前：行高不变；不可聚焦（span、无 tabIndex），
                                     // 装饰性 —— 读屏由行 aria-label 统一说明，避免重复播报。
-                                    m.editShadowed === true
+                                    shadowKindOf(m)
                                       ? React.createElement(
                                           'span',
                                           { className: 'mopsRowBadge', 'aria-hidden': 'true' },
-                                          t('panel.editedBadge'),
+                                          shadowBadgeText(t, shadowKindOf(m)),
                                         )
-                                      : m.shadowed === true
-                                        ? React.createElement(
-                                            'span',
-                                            { className: 'mopsRowBadge', 'aria-hidden': 'true' },
-                                            t('panel.shadowedBadge'),
-                                          )
-                                        : null,
+                                      : null,
                                     m.replayed === true
                                       ? React.createElement(
                                           'span',
@@ -1955,12 +1988,8 @@
                             { className: 'mopsDetailMeta' },
                             React.createElement('span', null, '#' + pickedLive.seq),
                             React.createElement('span', null, pickedLive.role || ''),
-                            pickedLive.shadowed || pickedLive.editShadowed
-                              ? React.createElement(
-                                  'span',
-                                  null,
-                                  pickedLive.editShadowed ? t('panel.editedBadge') : t('panel.shadowed'),
-                                )
+                            shadowKindOf(pickedLive)
+                              ? React.createElement('span', null, shadowDetailText(t, shadowKindOf(pickedLive)))
                               : null,
                             // 0.50.0：详情区整句说明它是恢复重放出的副本，原件在哪个 seq。
                             pickedLive.replayed === true

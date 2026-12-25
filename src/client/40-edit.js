@@ -1,4 +1,4 @@
-    // ══ 40-edit · 编辑并重发：官方发送面 + 唯一编排 ══
+    // ══ 40-edit · 独立编辑线：官方发送面 + 唯一编排 ══
     const EDIT_SOURCE = 'messageEdit'
 
     /**

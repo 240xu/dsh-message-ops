@@ -426,15 +426,21 @@ test('e · i18n：edit.* / slot.edit* 的 zh 不含回撤/回滚/撤销，en 不
     '旧 en「Undo and send」必须被判红',
   )
 
-  // 新增面板徽标 key：两侧同位置（panel.shadowedBadge 之后）
+  // 新增面板徽标 key：两侧同位置（panel.shadowedBadge → panel.editedBadge → panel.hostShadowedBadge）
   assert.equal(zhDict['panel.editedBadge'], '已编辑替换')
   assert.equal(enDict['panel.editedBadge'], 'Edited')
+  assert.equal(zhDict['panel.hostShadowedBadge'], '宿主压缩')
+  assert.equal(enDict['panel.hostShadowedBadge'], 'Compacted')
   for (const name of ['zhDict', 'enDict']) {
     const block = blockAt(src, 'const ' + name + ' = {')
     const keys = [...block.matchAll(/'([a-zA-Z][\w.]*)':/g)].map(m => m[1])
     const badgeAt = keys.indexOf('panel.shadowedBadge')
     assert.notEqual(badgeAt, -1, name + ' 缺 panel.shadowedBadge')
-    assert.equal(keys[badgeAt + 1], 'panel.editedBadge', name + ' 的 panel.editedBadge 必须紧跟 panel.shadowedBadge')
+    assert.deepEqual(
+      keys.slice(badgeAt, badgeAt + 3),
+      ['panel.shadowedBadge', 'panel.editedBadge', 'panel.hostShadowedBadge'],
+      name + ' 的徽标 key 必须依次相邻：shadowedBadge → editedBadge → hostShadowedBadge',
+    )
   }
 })
 
@@ -488,16 +494,16 @@ test('f · 面板：editShadowed 行显示「已编辑替换」且不计入已�
     await h.settle()
 
     const rowNode = seq => h.findAll(n => n.props && n.props.id === 'mops-opt-' + seq)[0]
-    assert.equal(rowNode(3), undefined, '默认（不含已回滚）不渲染回滚遮蔽行')
-    assert.equal(rowNode(4), undefined, '默认（不含已回滚）不渲染 editShadowed 行（过滤仍按 shadowed）')
+    assert.equal(rowNode(3), undefined, '默认（含已隐藏关闭）不渲染回滚遮蔽行')
+    assert.equal(rowNode(4), undefined, '默认（含已隐藏关闭）不渲染 editShadowed 行（过滤仍按 shadowed）')
     const toggle = h.findAll(n => n.type === 'input' && n.props.type === 'checkbox')[0]
-    assert.ok(toggle, '前置：含已回滚开关存在')
+    assert.ok(toggle, '前置：含已隐藏开关存在')
     h.change(toggle, true)
     await h.settle()
 
     const rolled = rowNode(3)
     const edited = rowNode(4)
-    assert.ok(rolled && edited, '打开「含已回滚」后两类隐藏行都必须出现')
+    assert.ok(rolled && edited, '打开「含已隐藏」后两类隐藏行都必须出现')
     assert.match(h.textOf(rolled), /已回滚/, '回滚遮蔽行仍显示「已回滚」')
     assert.doesNotMatch(h.textOf(rolled), /已编辑替换/)
     assert.match(h.textOf(edited), /已编辑替换/, 'editShadowed 行必须显示「已编辑替换」徽标')

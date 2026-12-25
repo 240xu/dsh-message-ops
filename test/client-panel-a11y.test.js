@@ -243,10 +243,10 @@ test('行名称：#seq + 本地化角色 + 摘要；已回滚/副本行在名称
     assert.equal(badge.props['aria-hidden'], 'true', '徽标是装饰：信息已由行名称给出，重复暴露会被读两遍')
     assert.match(String(badge.props.title), /原件在 seq #2/, '徽标 title 仍给鼠标用户')
 
-    // 默认隐藏已回滚行；打开「含已回滚」后该行出现，名称里带「已回滚」
+    // 默认隐藏已回滚行；打开「含已隐藏」后该行出现，名称里带「已回滚」
     assert.equal(rowNode(h, 3), undefined, '默认不渲染已回滚行')
     const toggle = h.findAll(n => n.type === 'input' && n.props.type === 'checkbox')[0]
-    assert.ok(toggle, '前置：含已回滚开关存在')
+    assert.ok(toggle, '前置：含已隐藏开关存在')
     toggle.props.onChange({ target: { checked: true } })
     h.flush()
 

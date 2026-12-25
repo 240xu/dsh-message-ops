@@ -115,7 +115,7 @@
         activityTransition,
         forkBoundaryBefore,
         writeSessionDraft,
-        // 0.26.0：编辑并重发的编排层 + 官方发送面（可注入 deps 真执行断言时序）
+        // 0.26.0/0.80.0：独立编辑线的编排层 + 官方发送面（可注入 deps 真执行断言时序）
         sendEditAndResend,
         promptEditedText,
         EDIT_SOURCE,

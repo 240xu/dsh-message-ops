@@ -879,6 +879,7 @@ window.__ModuleLoader__.load({
       'redo.desc': '把回滚掉的消息重新放回对话',
       'panel.shadowedBadge': '已回滚',
       'panel.editedBadge': '已编辑替换',
+      'panel.hostShadowedBadge': '宿主压缩',
       'panel.turn': '第 {n} 轮',
       'panel.headStats': '{n} 条消息 · {s} 条已回滚',
       'panel.copySessionId': '复制会话 ID',
@@ -892,7 +893,7 @@ window.__ModuleLoader__.load({
       'panel.user': '用户',
       'panel.assistant': '助手',
       'panel.tool': '工具',
-      'panel.includeShadowed': '含已回滚',
+      'panel.includeShadowed': '含已隐藏',
       'panel.loading': '正在读取…',
       'panel.loadFail': '读取失败：',
       'panel.partialReadonly':
@@ -1076,6 +1077,7 @@ window.__ModuleLoader__.load({
       'redo.desc': 'Put the reverted message back into the conversation',
       'panel.shadowedBadge': 'rolled back',
       'panel.editedBadge': 'Edited',
+      'panel.hostShadowedBadge': 'Compacted',
       'panel.turn': 'Turn {n}',
       'panel.headStats': '{n} messages · {s} rolled back',
       'panel.copySessionId': 'Copy session ID',
@@ -1089,7 +1091,7 @@ window.__ModuleLoader__.load({
       'panel.user': 'User',
       'panel.assistant': 'Assistant',
       'panel.tool': 'Tool',
-      'panel.includeShadowed': 'Include shadowed',
+      'panel.includeShadowed': 'Include hidden',
       'panel.loading': 'Loading…',
       'panel.loadFail': 'Failed to load: ',
       'panel.partialReadonly':
@@ -1621,6 +1623,44 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 遮蔽归属三分：回滚/删除（revert）、编辑替换（edit）、宿主压缩/重写（host）。
+     * 旧 payload 缺 `ownShadowed` 且 `shadowed=true` 时回退为 revert；只有显式
+     * `ownShadowed:false` 才归 host。
+     * @param {{shadowed?: boolean, editShadowed?: boolean, ownShadowed?: boolean}|null} m
+     * @returns {'edit'|'revert'|'host'|null}
+     */
+    function shadowKindOf(m) {
+      if (!m || m.shadowed !== true) return null
+      if (m.editShadowed === true) return 'edit'
+      if (m.ownShadowed === true || m.ownShadowed === undefined) return 'revert'
+      return 'host'
+    }
+
+    /**
+     * 行徽标的本地化文案。
+     * @param {(key: string) => string} t 字典函数
+     * @param {'edit'|'revert'|'host'|null} kind 归属
+     * @returns {string}
+     */
+    function shadowBadgeText(t, kind) {
+      if (kind === 'edit') return t('panel.editedBadge')
+      if (kind === 'host') return t('panel.hostShadowedBadge')
+      return t('panel.shadowedBadge')
+    }
+
+    /**
+     * 详情 meta 的本地化文案（revert 用详情词 `panel.shadowed`）。
+     * @param {(key: string) => string} t 字典函数
+     * @param {'edit'|'revert'|'host'|null} kind 归属
+     * @returns {string}
+     */
+    function shadowDetailText(t, kind) {
+      if (kind === 'edit') return t('panel.editedBadge')
+      if (kind === 'host') return t('panel.hostShadowedBadge')
+      return t('panel.shadowed')
+    }
+
+    /**
      * 嵌套确认层的**背景隔离**：沿 `layer → root` 的祖先链，把每一层里不在链上的
      * 兄弟节点设 `inert` + `aria-hidden="true"`，链本身（含确认层）保持可用。
      *
@@ -1743,7 +1783,7 @@ window.__ModuleLoader__.load({
       const [detailState, setDetailState] = useState('idle')
       // 0.55.0：这条全文是否来自只读尾窗（会话日志过大）。只加提示，不改变可用性。
       const [detailTailWindow, setDetailTailWindow] = useState(false)
-      // MED-5：detail 是**全文**还是 snippet 回退？只有全文才允许「编辑并重发」。
+      // MED-5：detail 是**全文**还是 snippet 回退？只有全文才允许就地编辑（笔）。
       const [tab, setTab] = useState('messages')
       const [hits, setHits] = useState(null)
       const [searching, setSearching] = useState(false)
@@ -2940,9 +2980,10 @@ window.__ModuleLoader__.load({
         for (const m of messages) {
           if (!m || m.role === 'system') continue
           total += 1
-          // 0.80.0：「已回滚」口径只数回滚/删除遮蔽；被编辑替换的行不计入。
-          if (m.shadowed && !m.editShadowed) shadowed += 1
-          else if (m.visible) visible += 1
+          // 0.80.1：「已回滚」只数回滚/删除遮蔽；编辑替换与宿主压缩既不计可见也不计已回滚。
+          const kind = shadowKindOf(m)
+          if (kind === 'revert') shadowed += 1
+          else if (kind === null && m.visible) visible += 1
         }
         return [visible, shadowed, total]
       }, [messages])
@@ -3507,19 +3548,13 @@ window.__ModuleLoader__.load({
                                     { className: 'mopsSnippet' },
                                     // 徽标内联在片段前：行高不变；不可聚焦（span、无 tabIndex），
                                     // 装饰性 —— 读屏由行 aria-label 统一说明，避免重复播报。
-                                    m.editShadowed === true
+                                    shadowKindOf(m)
                                       ? React.createElement(
                                           'span',
                                           { className: 'mopsRowBadge', 'aria-hidden': 'true' },
-                                          t('panel.editedBadge'),
+                                          shadowBadgeText(t, shadowKindOf(m)),
                                         )
-                                      : m.shadowed === true
-                                        ? React.createElement(
-                                            'span',
-                                            { className: 'mopsRowBadge', 'aria-hidden': 'true' },
-                                            t('panel.shadowedBadge'),
-                                          )
-                                        : null,
+                                      : null,
                                     m.replayed === true
                                       ? React.createElement(
                                           'span',
@@ -3561,12 +3596,8 @@ window.__ModuleLoader__.load({
                             { className: 'mopsDetailMeta' },
                             React.createElement('span', null, '#' + pickedLive.seq),
                             React.createElement('span', null, pickedLive.role || ''),
-                            pickedLive.shadowed || pickedLive.editShadowed
-                              ? React.createElement(
-                                  'span',
-                                  null,
-                                  pickedLive.editShadowed ? t('panel.editedBadge') : t('panel.shadowed'),
-                                )
+                            shadowKindOf(pickedLive)
+                              ? React.createElement('span', null, shadowDetailText(t, shadowKindOf(pickedLive)))
                               : null,
                             // 0.50.0：详情区整句说明它是恢复重放出的副本，原件在哪个 seq。
                             pickedLive.replayed === true
@@ -3888,7 +3919,7 @@ window.__ModuleLoader__.load({
      * 运行时**不做白名单校验**（已读 dsh-api-session-controller 的 retainScope 源码）。
      */
 
-    // ══ 40-edit · 编辑并重发：官方发送面 + 唯一编排 ══
+    // ══ 40-edit · 独立编辑线：官方发送面 + 唯一编排 ══
     const EDIT_SOURCE = 'messageEdit'
 
     /**
@@ -7204,7 +7235,7 @@ window.__ModuleLoader__.load({
         }
       }
       var ensureUserActions = block => {
-        // 0.20.0：铅笔回归，但语义变了 —— 独立编辑框 + 点「发送并回撤」才写，
+        // 0.20.0：铅笔回归，但语义变了 —— 独立编辑框 + 点「保存并发送」才写独立 edit marker，
         // 不再是 0.18.0 那种「只回填 composer」的伪编辑。
         // 0.23.0：行内 fork 按钮已删 —— dsh 官方在 AI 回合尾部已有
         // sessions.fork（conversation.chat.assistant-actions / TurnTailNodeView）。
@@ -10203,7 +10234,7 @@ window.__ModuleLoader__.load({
         activityTransition,
         forkBoundaryBefore,
         writeSessionDraft,
-        // 0.26.0：编辑并重发的编排层 + 官方发送面（可注入 deps 真执行断言时序）
+        // 0.26.0/0.80.0：独立编辑线的编排层 + 官方发送面（可注入 deps 真执行断言时序）
         sendEditAndResend,
         promptEditedText,
         EDIT_SOURCE,
