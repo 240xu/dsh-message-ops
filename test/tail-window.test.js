@@ -318,7 +318,14 @@ test('derive 在缺上下文时不抛：超 MAX_SPAN 的 replace 区间降级为
     assert.equal(typeof m.type, 'string')
     assert.equal(typeof m.role, 'string')
     assert.equal(typeof m.snippet, 'string')
+    assert.equal(typeof m.ownShadowed, 'boolean', '降级派生必须仍给出 ownShadowed:boolean')
+    assert.equal(typeof m.editShadowed, 'boolean')
+    assert.equal(typeof m.shadowed, 'boolean')
   }
+  // 降级派生按空遮蔽集处理：三类计数都为 0，不因缺 ownShadowed 崩溃或误计。
+  assert.equal(list.shadowedCount, 0)
+  assert.equal(list.editShadowedCount, 0)
+  assert.equal(list.hostShadowedCount, 0)
   // 降级只作用于尾窗：普通全量派生路径对同一份日志仍然抛（语义没有被偷偷改掉）。
   _internals.setMaxLogBytes(_internals.DEFAULT_MAX_LOG_BYTES)
   await assert.rejects(() => _internals.loadDerived(file), /MAX_SPAN|span too large/)
@@ -476,7 +483,9 @@ test('尾窗恰好落在 marker 区间中间：窗口外的 replace 起点不影
   const inRange = list.messages.filter(m => m.seq < markerSeq)
   assert.ok(inRange.length > 0)
   assert.ok(inRange.every(m => m.shadowed === true))
+  assert.ok(inRange.every(m => m.ownShadowed === true && m.editShadowed === false), '自有 marker 遮蔽的行归 own')
   assert.ok(list.shadowedCount >= inRange.length)
+  assert.equal(list.hostShadowedCount, 0, '自有 marker 不得被算作宿主压缩')
 })
 
 test('GET /messages 路由：超大会话走尾窗并返回固定契约字段', async t => {
@@ -491,7 +500,7 @@ test('GET /messages 路由：超大会话走尾窗并返回固定契约字段', 
   assert.ok(Number.isSafeInteger(body.partialWindowBytes) && body.partialWindowBytes > 0)
   assert.ok(Number.isSafeInteger(body.partialFromSeq))
   assert.ok(Number.isSafeInteger(body.frames) && body.frames > 0)
-  for (const key of ['session', 'running', 'total', 'visibleCount', 'shadowedCount', 'markerCount', 'turnEndSeq', 'messages', 'frames']) {
+  for (const key of ['session', 'running', 'total', 'visibleCount', 'shadowedCount', 'editShadowedCount', 'hostShadowedCount', 'markerCount', 'turnEndSeq', 'messages', 'frames']) {
     assert.ok(key in body, `尾窗响应必须保留原有字段 ${key}`)
   }
   assert.equal(body.total, body.messages.length)

@@ -752,6 +752,68 @@ export function computeEditShadowed(events) {
   return editShadowed
 }
 
+/**
+ * 从磁盘事件流推导按来源三分的遮蔽归属（0.80.1）。
+ *
+ * - `shadowed`：任一 replace 遮蔽（隐藏语义与 computeShadowed 一致；edit 反向 pair
+ *   也按 `expandEditSourceSeqs` 展开进入 shadowed 与 editShadowed）；
+ * - `editShadowed`：独立编辑标记遮蔽（`looksLikeEditMarker`，优先于 own）；
+ * - `ownShadowed`：本插件回撤/删除标记遮蔽（非 edit 且 `looksLikeOwnMarker`）；
+ * - `hostShadowed`：其余宿主 rewrite / compaction 遮蔽（与 edit/own 可重叠；行级分类由
+ *   调用方按 edit 优先推导）。
+ *
+ * 正向区间与 `computeShadowed` 同护栏（超过 MAX_SPAN 抛 OpsError(404)）；反向区间：
+ * edit 用 `expandEditSourceSeqs` 展开 pair 并只收 `< e.seq`；非 edit 沿用
+ * `computeShadowed` 历史口径，只消费 `sourceEventSeqs` 里的整数项且 `< e.seq`。
+ *
+ * @param {Array<object>} events 事件流
+ * @returns {{shadowed:Set<number>, ownShadowed:Set<number>, editShadowed:Set<number>, hostShadowed:Set<number>}} 三分归属
+ */
+export function computeShadowAttribution(events) {
+  const shadowed = new Set()
+  const ownShadowed = new Set()
+  const editShadowed = new Set()
+  const hostShadowed = new Set()
+  for (const e of events) {
+    const range = readReplaceOp(e)
+    if (!range) continue
+    const isEdit = looksLikeEditMarker(e)
+    const isOwn = !isEdit && looksLikeOwnMarker(e)
+    const bucket = isEdit ? editShadowed : isOwn ? ownShadowed : hostShadowed
+    if (range.startSeq > range.endSeq) {
+      if (isEdit) {
+        for (const s of expandEditSourceSeqs(e.sourceEventSeqs)) {
+          if (s < e.seq) {
+            shadowed.add(s)
+            bucket.add(s)
+          }
+        }
+        continue
+      }
+      const src = e.sourceEventSeqs
+      if (!Array.isArray(src)) continue
+      for (const s of src) {
+        if (Number.isInteger(s) && s >= 0 && s < e.seq) {
+          shadowed.add(s)
+          bucket.add(s)
+        }
+      }
+      continue
+    }
+    if (range.endSeq - range.startSeq > MAX_SPAN) {
+      throw new OpsError(
+        `surface replace span too large: [${range.startSeq}..${range.endSeq}] exceeds MAX_SPAN=${MAX_SPAN} — refusing to materialize (corrupt or hostile replace marker?)`,
+        404,
+      )
+    }
+    for (let s = range.startSeq; s <= range.endSeq; s++) {
+      shadowed.add(s)
+      bucket.add(s)
+    }
+  }
+  return { shadowed, ownShadowed, editShadowed, hostShadowed }
+}
+
 /** 已告警过撕裂尾的文件（0.40.4）：读盘是热路径，同一文件只 warn 一次。 */
 const tornTailWarned = new Set()
 

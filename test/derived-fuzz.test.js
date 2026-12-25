@@ -518,7 +518,7 @@ function feedFromEmpty(events, sizes, onStep) {
 
 /** 逐字段对拍；返回第一个不一致的字段名（null = 完全一致）。 */
 function parityField(full, fullTexts, inc, incTexts) {
-  for (const field of ['messages', 'shadowed', 'editShadowed', 'turnEndSeq', 'sessionTitle']) {
+  for (const field of ['messages', 'shadowed', 'ownShadowed', 'editShadowed', 'turnEndSeq', 'sessionTitle']) {
     if (!isDeepStrictEqual(full[field], inc[field])) return field
   }
   if (!isDeepStrictEqual(fullTexts, incTexts)) return 'texts'

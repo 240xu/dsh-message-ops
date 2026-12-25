@@ -32,8 +32,7 @@
 
 import { MAX_SPAN, buildRestoreIndex, expandSourceSeqs, restoreProgressFromIndex } from './ops-core.js'
 import {
-  computeEditShadowed,
-  computeShadowed,
+  computeShadowAttribution,
   listMessages,
   looksLikeEditMarker,
   looksLikeOwnMarker,
@@ -355,7 +354,7 @@ function applyInternal(derived, batch, ctx) {
   }
   const batchCandidates = buildRestoreIndex(batch).candidates
   const candidates = batchCandidates.length ? state.candidates.concat(batchCandidates) : state.candidates
-  const batchEditShadowed = computeEditShadowed(batch)
+  const batchAttr = computeShadowAttribution(batch)
 
   // ── 6. 待恢复 seq 分组用的行序列 + 每个 marker 的待恢复 seq ──
   // 行按 seq 严格递增（见 buildState 的校验），分组用二分查行，不建 seq→row 索引表。
@@ -501,29 +500,21 @@ function applyInternal(derived, batch, ctx) {
   }
 
   let nextShadowed = derived.shadowed
-  {
-    let copy = null
-    for (const e of batch) {
-      const range = readReplaceOp(e)
-      if (!range) continue
-      if (!copy) copy = new Set(derived.shadowed)
-      if (range.startSeq > range.endSeq) {
-        // 反向区间（宿主 compaction checkpoint 的节点索引区间）：只认 sourceEventSeqs 凭据，
-        // 与 computeShadowed 的历史约定一致。
-        if (!Array.isArray(e.sourceEventSeqs)) continue
-        for (const s of e.sourceEventSeqs) if (Number.isInteger(s) && s >= 0 && s < e.seq) copy.add(s)
-        continue
-      }
-      if (range.endSeq - range.startSeq > MAX_SPAN) fail('surface replace span exceeds MAX_SPAN', { seq: e.seq })
-      for (let s = range.startSeq; s <= range.endSeq; s += 1) copy.add(s)
-    }
-    if (copy) nextShadowed = copy
+  if (batchAttr.shadowed.size > 0) {
+    nextShadowed = new Set(derived.shadowed)
+    for (const seq of batchAttr.shadowed) nextShadowed.add(seq)
   }
 
   let nextEditShadowed = derived.editShadowed
-  if (batchEditShadowed.size > 0) {
+  if (batchAttr.editShadowed.size > 0) {
     nextEditShadowed = new Set(derived.editShadowed)
-    for (const seq of batchEditShadowed) nextEditShadowed.add(seq)
+    for (const seq of batchAttr.editShadowed) nextEditShadowed.add(seq)
+  }
+
+  let nextOwnShadowed = derived.ownShadowed
+  if (batchAttr.ownShadowed.size > 0) {
+    nextOwnShadowed = new Set(derived.ownShadowed)
+    for (const seq of batchAttr.ownShadowed) nextOwnShadowed.add(seq)
   }
 
   let nextTurnEndSeq = derived.turnEndSeq
@@ -545,6 +536,7 @@ function applyInternal(derived, batch, ctx) {
     header: derived.header,
     messages: nextMessages,
     shadowed: nextShadowed,
+    ownShadowed: nextOwnShadowed,
     editShadowed: nextEditShadowed,
     turnEndSeq: nextTurnEndSeq,
     sessionTitle: title ?? null,
@@ -573,6 +565,7 @@ function applyInternal(derived, batch, ctx) {
     markers: noticesByMarker.size > 0 || newMarkers.length > 0 ? markerProgress : state.markers,
     markerRowSeqs: newMarkerSeqs.size ? new Set([...state.markerRowSeqs, ...newMarkerSeqs]) : state.markerRowSeqs,
     editShadowed: nextEditShadowed,
+    ownShadowed: nextOwnShadowed,
     title: title ?? null,
   })
   textsByDerived.set(out, nextTexts)
@@ -594,14 +587,15 @@ function buildState(derived, events) {
   if (!derived || typeof derived !== 'object') fail('derived must be an object')
   if (!Array.isArray(derived.messages)) fail('derived.messages must be an array')
   if (!(derived.shadowed instanceof Set)) fail('derived.shadowed must be a Set')
+  if (!(derived.ownShadowed instanceof Set)) fail('derived.ownShadowed must be a Set')
   if (!(derived.editShadowed instanceof Set)) fail('derived.editShadowed must be a Set')
   if (!derived.turnEndSeq || typeof derived.turnEndSeq !== 'object') fail('derived.turnEndSeq must be an object')
   if (!Array.isArray(events)) fail('ctx.events must be the pre-batch event array')
   const index = buildRestoreIndex(events)
-  const shadowed = computeShadowed(events)
-  if (!sameSet(derived.shadowed, shadowed)) fail('derived.shadowed disagrees with ctx.events')
-  const editShadowed = computeEditShadowed(events)
-  if (!sameSet(derived.editShadowed, editShadowed)) fail('derived.editShadowed disagrees with ctx.events')
+  const attribution = computeShadowAttribution(events)
+  if (!sameSet(derived.shadowed, attribution.shadowed)) fail('derived.shadowed disagrees with ctx.events')
+  if (!sameSet(derived.editShadowed, attribution.editShadowed)) fail('derived.editShadowed disagrees with ctx.events')
+  if (!sameSet(derived.ownShadowed, attribution.ownShadowed)) fail('derived.ownShadowed disagrees with ctx.events')
   const bounds = turnBounds(events)
   const ends = {}
   for (const [turn, seq] of bounds.ends) ends[turn] = seq
@@ -675,7 +669,8 @@ function buildState(derived, events) {
     foldNodes: index.fold.nodes,
     markers,
     markerRowSeqs,
-    editShadowed,
+    editShadowed: attribution.editShadowed,
+    ownShadowed: attribution.ownShadowed,
     title: title ?? null,
   }
 }

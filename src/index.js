@@ -16,8 +16,7 @@ import {
   readSessionFileAsync,
   readSessionHeader,
   listMessages,
-  computeShadowed,
-  computeEditShadowed,
+  computeShadowAttribution,
   messageText,
   messageTextFull,
   collapsedSnippet,
@@ -1458,6 +1457,8 @@ function estimateDerivedBytes(derived, texts) {
   if (shadowed && typeof shadowed.size === 'number') bytes += shadowed.size * 16
   const editShadowed = derived && derived.editShadowed
   if (editShadowed && typeof editShadowed.size === 'number') bytes += editShadowed.size * 16
+  const ownShadowed = derived && derived.ownShadowed
+  if (ownShadowed && typeof ownShadowed.size === 'number') bytes += ownShadowed.size * 16
   const turns = derived && derived.turnEndSeq
   if (turns && typeof turns === 'object') bytes += Object.keys(turns).length * 64
   return bytes
@@ -1688,12 +1689,11 @@ async function buildDerived(logPath) {
  * （实测 20–40s → 秒级）。
  * @param {object} header 会话头（live 可能缺字段，调用方补齐）
  * @param {Array} events 事件数组
- * @returns {{header:object, messages:Array, shadowed:Set<number>, editShadowed:Set<number>, turnEndSeq:number}} 派生结果
+ * @returns {{header:object, messages:Array, shadowed:Set<number>, ownShadowed:Set<number>, editShadowed:Set<number>, turnEndSeq:number}} 派生结果
  */
 function deriveFromEvents(header, events) {
   const messages = listMessages(events)
-  const shadowed = computeShadowed(events)
-  const editShadowed = computeEditShadowed(events)
+  const { shadowed, ownShadowed, editShadowed } = computeShadowAttribution(events)
   // 0.8.0 按轮步进：为每个回撤/删除标记附恢复进度与"待恢复轮"。
   // 一次建 seq→text 索引，避免每标记全量扫文本（性能评审点）。
   // P3 惰性：无 marker 的会话（语料 388 份里 360+）整段跳过 —— 既不建
@@ -1883,7 +1883,7 @@ function deriveFromEvents(header, events) {
       sessionTitle = e.data.title.trim()
     }
   }
-  const derived = { header, messages, shadowed, editShadowed, turnEndSeq, sessionTitle }
+  const derived = { header, messages, shadowed, ownShadowed, editShadowed, turnEndSeq, sessionTitle }
   derivedTexts.set(derived, messageTexts)
   // 0.58.0（since 增量）：日志内最大事件 seq。**单独一趟**而不是塞进上面任一遍：
   // 那几遍都是「按类型/按行」的过滤循环，把水位折进去会让「漏一种事件类型」
@@ -2056,7 +2056,7 @@ function deriveTailFallback(header, events) {
   const turnEndSeq = {}
   for (const [turn, seq] of bounds.ends) turnEndSeq[turn] = seq
   for (const [turn, seq] of bounds.starts) if (!(turn in turnEndSeq)) turnEndSeq[turn] = seq
-  return { header, messages, shadowed: new Set(), editShadowed: new Set(), turnEndSeq, sessionTitle: null }
+  return { header, messages, shadowed: new Set(), ownShadowed: new Set(), editShadowed: new Set(), turnEndSeq, sessionTitle: null }
 }
 
 /** 极端兜底：逐事件手抠最小消息行（listMessages 本身不可用时的最后一条路）。 */
@@ -2226,6 +2226,7 @@ async function opsList(targetCtx, sessionId, opts = {}) {
   // /search、/text、agent 工具 list 不传 → 仍走 loadDerived 的 413。
   const { derived, live, derivedFrom, tail } = await derivedAndLive(targetCtx, sessionId, logPath, opts)
   const { header, messages: baseMessages, shadowed, turnEndSeq } = derived
+  const ownShadowed = derived.ownShadowed instanceof Set ? derived.ownShadowed : new Set()
   const editShadowed = derived.editShadowed instanceof Set ? derived.editShadowed : new Set()
   // 每请求**浅拷贝**一份再挂 per-request 字段：缓存对象永不被改写，
   // 并发请求之间零串扰（浅拷 3633 个小对象实测 0.56ms / 请求）。
@@ -2246,6 +2247,7 @@ async function opsList(targetCtx, sessionId, opts = {}) {
   let visibleCount = 0
   let shadowedCount = 0
   let editShadowedCount = 0
+  let hostShadowedCount = 0
   let markerCount = 0
   for (const m of messages) {
     m.visible = visibleNodes ? visibleNodes.has(m.seq) : !shadowed.has(m.seq)
@@ -2261,10 +2263,13 @@ async function opsList(targetCtx, sessionId, opts = {}) {
     // transcript 藏行必须用它；visible 只留给「可回滚目标」（lastRevertable）。
     m.shadowed = shadowed.has(m.seq)
     m.editShadowed = editShadowed.has(m.seq)
+    // 0.80.1：edit 优先且与 own 互斥；未归 edit/own 的其余 replace 遮蔽即宿主压缩/重写。
+    m.ownShadowed = !m.editShadowed && ownShadowed.has(m.seq)
     if (m.visible) visibleCount++
-    // 0.80.0：shadowedCount 只算「已回滚/已删除」口径；edit 遮蔽另立 editShadowedCount。
-    if (m.shadowed && !m.editShadowed) shadowedCount++
+    // 0.80.1：shadowedCount 只计本插件回滚/删除（own）；edit 与宿主压缩各自单列。
+    if (m.ownShadowed) shadowedCount++
     if (m.editShadowed) editShadowedCount++
+    if (m.shadowed && !m.editShadowed && !m.ownShadowed) hostShadowedCount++
     if (m.marker === true) markerCount++
   }
 
@@ -2311,6 +2316,7 @@ async function opsList(targetCtx, sessionId, opts = {}) {
         visible: m.visible,
         shadowed: m.shadowed,
         editShadowed: m.editShadowed === true,
+        ownShadowed: m.ownShadowed === true,
         // 0.12.0：分叉要按**轮**切，不能按 seq-1 切（见 buildDerived 的注释）。
         // 客户端据此算 fork 边界 = turnStartSeq - 1。只带这一个字段：turn/step
         // 属于「重」字段，面板的虚拟行用不到（详见 compact 的取舍）。
@@ -2369,6 +2375,7 @@ async function opsList(targetCtx, sessionId, opts = {}) {
     visibleCount,
     shadowedCount,
     editShadowedCount,
+    hostShadowedCount,
     markerCount,
     turnEndSeq,
     // 0.58.0（since 增量）：`full:true` 表示 messages 是**全量**（客户端整表替换）；
@@ -2420,6 +2427,7 @@ function searchCorpusOf(derived) {
   if (cached) return cached
   const texts = derivedTexts.get(derived) || new Map()
   const { messages, shadowed } = derived
+  const ownShadowed = derived.ownShadowed instanceof Set ? derived.ownShadowed : new Set()
   const editShadowed = derived.editShadowed instanceof Set ? derived.editShadowed : new Set()
   const corpus = []
   let lowerChars = 0
@@ -2427,6 +2435,7 @@ function searchCorpusOf(derived) {
     const text = texts.get(m.seq) || m.snippet || ''
     const lower = text.toLowerCase()
     lowerChars += lower.length
+    const edit = editShadowed.has(m.seq)
     corpus.push({
       seq: m.seq,
       type: m.type,
@@ -2434,7 +2443,8 @@ function searchCorpusOf(derived) {
       marker: m.marker === true,
       editMarker: m.editMarker === true,
       shadowed: shadowed.has(m.seq),
-      editShadowed: editShadowed.has(m.seq),
+      editShadowed: edit,
+      ownShadowed: !edit && ownShadowed.has(m.seq),
       // 0.50.0：搜索结果的投影必须带副本标记，否则同一副本在列表里有「副本」徽标、
       // 在搜索结果里却和真人发言一样（面板/客户端无法区分）。
       replayed: m.replayed === true,
@@ -2553,6 +2563,7 @@ async function opsSearch(targetCtx, sessionId, query, opts = {}) {
       editMarker: row.editMarker === true,
       shadowed: row.shadowed,
       editShadowed: row.editShadowed === true,
+      ownShadowed: row.ownShadowed === true,
       replayed: row.replayed === true,
       replayedFrom: row.replayedFrom ?? null,
       snippet: searchSnippet(row.text, needle),
@@ -3832,7 +3843,6 @@ function renderResult(action, r) {
       return typeof r === 'string' && r !== '' ? r : '(no readable text at this seq)'
     case 'revert':
     case 'delete':
-    case 'edit':
       return `${r.mode} ok: shadowed ${r.shadowedCount} node(s) from seq ${r.seq}; marker event seq ${r.eventSeq}`
     case 'restore':
       return `restore ok: replayed ${r.restoredCount} message(s) from range ${r.range.startSeq}..${r.range.endSeq} (${r.skipped} skipped); appended event seqs ${r.eventSeqs.join(', ')}`

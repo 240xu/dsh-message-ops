@@ -385,25 +385,32 @@ test('POST /edit 磁盘提交：响应同构、事件为 edit 身份，/messages
   assert.equal(full.status, 200)
   assert.equal(full.body.shadowedCount, 0, '只有 edit 遮蔽时回撤口径 shadowedCount 必须为 0')
   assert.equal(full.body.editShadowedCount, expected.length)
+  assert.equal(full.body.hostShadowedCount, 0, '只有 edit 遮蔽时宿主压缩计数必须为 0')
   assert.equal(full.body.markerCount, 0, 'edit marker 不计入 markerCount')
   assert.equal(typeof full.body.editShadowedCount, 'number')
-  for (const m of full.body.messages) assert.equal(typeof m.editShadowed, 'boolean', `seq ${m.seq} 必须有 editShadowed:boolean`)
+  for (const m of full.body.messages) {
+    assert.equal(typeof m.editShadowed, 'boolean', `seq ${m.seq} 必须有 editShadowed:boolean`)
+    assert.equal(typeof m.ownShadowed, 'boolean', `seq ${m.seq} 必须有 ownShadowed:boolean`)
+  }
   const markerRow = full.body.messages.find(m => m.seq === res.body.eventSeq)
   assert.equal(markerRow.marker, false)
   assert.equal(markerRow.editMarker, true)
   assert.equal(markerRow.range, null)
   assert.equal(markerRow.editShadowed, false)
+  assert.equal(markerRow.ownShadowed, false)
   assert.equal(markerRow.shadowed, false)
   for (const seq of expected) {
     const row = full.body.messages.find(m => m.seq === seq)
     assert.equal(row.shadowed, true, `seq ${seq} 仍必须 hidden（shadowed 语义不变）`)
     assert.equal(row.editShadowed, true, `seq ${seq} 必须标 editShadowed`)
+    assert.equal(row.ownShadowed, false, `seq ${seq} 是编辑替换，不得计入回滚/删除口径`)
     assert.equal(row.visible, false)
   }
   for (const seq of SURFACE_NODES.slice(0, SURFACE_NODES.indexOf(target))) {
     const row = full.body.messages.find(m => m.seq === seq)
     assert.equal(row.shadowed, false)
     assert.equal(row.editShadowed, false)
+    assert.equal(row.ownShadowed, false)
   }
 
   // compact 视图
@@ -411,14 +418,19 @@ test('POST /edit 磁盘提交：响应同构、事件为 edit 身份，/messages
   assert.equal(compact.status, 200)
   assert.equal(compact.body.shadowedCount, full.body.shadowedCount)
   assert.equal(compact.body.editShadowedCount, full.body.editShadowedCount)
+  assert.equal(compact.body.hostShadowedCount, full.body.hostShadowedCount)
   assert.equal(compact.body.messages.length, full.body.messages.length)
-  for (const m of compact.body.messages) assert.equal(typeof m.editShadowed, 'boolean')
+  for (const m of compact.body.messages) {
+    assert.equal(typeof m.editShadowed, 'boolean')
+    assert.equal(typeof m.ownShadowed, 'boolean')
+  }
   const cMarker = compact.body.messages.find(m => m.seq === res.body.eventSeq)
   assert.equal(cMarker.marker, false)
   assert.equal(cMarker.editMarker, true)
   const cShadow = compact.body.messages.find(m => m.seq === target)
   assert.equal(cShadow.shadowed, true)
   assert.equal(cShadow.editShadowed, true)
+  assert.equal(cShadow.ownShadowed, false)
 })
 
 test('POST /edit 目标保护与 running 409 沿用回撤规则', async t => {
@@ -493,10 +505,12 @@ test('混合日志（revert → restore 副本 → edit）：旧回撤 marker/�
   assert.equal(rMarker.editShadowed, false)
   assert.equal(afterRevert.body.shadowedCount, expected.length)
   assert.equal(afterRevert.body.editShadowedCount, 0)
+  assert.equal(afterRevert.body.hostShadowedCount, 0)
   for (const seq of expected) {
     const row = afterRevert.body.messages.find(m => m.seq === seq)
     assert.equal(row.shadowed, true)
     assert.equal(row.editShadowed, false)
+    assert.equal(row.ownShadowed, true, '旧回撤 marker 遮蔽的行归回滚/删除口径')
   }
 
   // 恢复旧回撤：重放副本落盘
@@ -515,10 +529,12 @@ test('混合日志（revert → restore 副本 → edit）：旧回撤 marker/�
   for (const copy of copies) {
     assert.equal(copy.shadowed, false)
     assert.equal(copy.editShadowed, false)
+    assert.equal(copy.ownShadowed, false)
     assert.equal(copy.visible, true)
   }
   assert.equal(afterRestore.body.shadowedCount, expected.length, '原回撤遮蔽的行仍计入回撤口径')
   assert.equal(afterRestore.body.editShadowedCount, 0)
+  assert.equal(afterRestore.body.hostShadowedCount, 0)
 
   // 再对恢复副本做 edit：edit 只遮蔽副本及其后的 surface 节点，旧回撤 marker 保持原状
   const copyUserTurn3 = copies.find(m => m.type === 'user/message' && m.replayedFrom === 15)
@@ -542,12 +558,14 @@ test('混合日志（revert → restore 副本 → edit）：旧回撤 marker/�
     if (!row) continue // 结构性事件不是消息行
     assert.equal(row.shadowed, true)
     assert.equal(row.editShadowed, true)
+    assert.equal(row.ownShadowed, false, 'edit 遮蔽优先于回滚口径')
   }
   // 旧回撤原始目标行仍只被旧回撤遮蔽（不在 edit 范围 / 不在副本范围）
   for (const seq of [9, 10]) {
     const row = afterEdit.body.messages.find(m => m.seq === seq)
     assert.equal(row.shadowed, true)
     assert.equal(row.editShadowed, false)
+    assert.equal(row.ownShadowed, true)
   }
   assert.ok(afterEdit.body.shadowedCount >= expected.length, '回撤口径仍统计旧回撤遮蔽的原始行')
   assert.ok(afterEdit.body.editShadowedCount >= 1, 'edit 口径统计本次 edit 遮蔽')
@@ -636,6 +654,7 @@ test('增量派生：含 edit marker 的批次与全量派生逐字段一致，�
     register: (next, map) => _internals.derivedTexts.set(next, map),
   })
   assert.deepEqual(inc, fullDerived, '含 edit marker 的增量派生必须与全量派生完全一致')
+  assert.ok(inc.ownShadowed instanceof Set && inc.ownShadowed.size === 0, '仅 edit 遮蔽时 ownShadowed 为空')
   // 正向区间按数值展开（含区间内 tool/call 等非 surface 行），与 computeShadowed 同口径
   assert.deepEqual([...inc.editShadowed].sort((a, b) => a - b), [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22])
 

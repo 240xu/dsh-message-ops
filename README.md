@@ -1,7 +1,7 @@
 # @240xu/dsh-message-ops
 
 DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有**的能力：
-回滚到任意消息、只删一条、恢复、从用户消息分叉（opencode before 语义）、编辑并重发、整条会话移入回收站。
+回滚到任意消息、只删一条、恢复、从用户消息分叉（opencode before 语义）、编辑并重新发送（独立编辑线）、整条会话移入回收站。
 （Markdown 导出不重复实现 —— 用官方 `/api/session.export`。）
 
 ## 快速安装（10 秒）
@@ -32,7 +32,7 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 | 位置 | 用途 |
 | --- | --- |
-| 会话头部 **Message ops** 按钮 | 消息面板：回滚到任意消息 / 只删一条 / 恢复 / 编辑并重发 / 回收站 |
+| 会话头部 **Message ops** 按钮 | 消息面板：回滚到任意消息 / 只删一条 / 从用户消息分叉 / 搜索 / 回收站（恢复入口在输入框上方贴条） |
 | 面板回收站 Tab / 浮层胶囊 | 回收站（恢复 / 永久删除 / 一键清空） |
 | 设置 → **会话管理** | 全部/归档会话列表、搜索、归档/移出归档、批量删除、目录与文件管理 |
 
@@ -185,11 +185,10 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
    是因为 fork 出来的会话**还没挂载**，此刻 `inputActions` 仍绑在源会话上；宿主挂载
    新会话时会用 `readConversationDraft(sessionId)` 从同一键初始化编辑器
    （`dsh-client-ui-conversation:4539-4554`，`parseStoredDraft` 接受字符串形态的 draft）。
-4. **面板里直接「编辑并重发」。** 不自己复刻输入框（那会分叉草稿/附件/引用/斜杠
-   命令/提交状态机一整套行为），而是把原文交回官方编辑器：`setDraft(text)` →
-   `persistDraft()`（不落盘会被紧随的 `openSession` 用旧草稿覆盖，0.11.3 已踩过）→
-   关面板。改完直接回车发出，等价于 opencode 的「回撤 → 原文回 composer」，区别是
-   我们不预先回撤，发不发由用户决定。
+4. **编辑（笔）走独立编辑线。** 就地编辑框 → `POST /api/message-ops/edit` 写入独立编辑
+   标记（`[消息编辑]` / `opsMarker:'message-ops/edit/v1'`）→ 官方
+   `sessions.using(...).prompt(...,'queue')` 发出改后文本；不借用回退标记、主路径不经过
+   composer（仅失败回退走草稿），原文仍保留在本地会话文件但界面不提供恢复。
 
 ## 安装细节（为什么必须用 dsh plugin，不要用 npm）
 
@@ -341,8 +340,8 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.79.1
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET  | `/api/message-ops/messages?sessionId=<id>&since=` | 消息级列表（磁盘真相 + 可见性标注 + running 状态）。顶层：`ok/session/running/runningSource/total/visibleCount/shadowedCount/editShadowedCount/markerCount/turnEndSeq/messages/derivedFrom/frames/logBytes`（`shadowedCount` 只计回撤/删除遮蔽，`editShadowedCount` 计被编辑替换的行），以及 0.66.0 起的 `stage`（待提交动作摘要，`null` = 没有）、`stageSupported`（服务端能力标记：客户端据此决定走「先 stage 再提交」还是直接写）；`logBytes` 用于客户端按日志大小放大写超时；行：`seq/type/role/id/marker/snippet/fullText/range/sourceKind/replayed/replayedFrom/restoresSeq/time/turn/syntheticTurn/step/turnStartSeq/visible/shadowed/editShadowed`（marker 行另有 `restoreComplete/committed/superseded/pendingTurns`；0.80.0 编辑标记行 `marker:false`、`editMarker:true`）。`&view=compact`（**大小写不敏感**）只回 `seq/role/snippet/time/visible/shadowed/editShadowed/turnStartSeq/id/marker/editMarker/range/restoreComplete/committed/superseded/replayed/replayedFrom`。**增量协议**（`&since=<cursor>` 可省略，省略 = 全量）：`cursor` = 该次派生看到的**日志最大事件 seq**（含 `turn/*` 等非消息事件，**不是**「最后一条消息的 seq」）。带 `since` 时只回 `seq > since` 的行并回新 `cursor`；`full:true` 表示 `messages` 是**全量**（首次请求 / 回滚·恢复·宿主重写·compaction 等**非追加变更** / 无法验证游标时出现，客户端必须整表替换而不是追加）；`cursor:null` 表示本次派生不可增量续传（超大会话的只读尾窗），客户端必须丢弃旧游标。非法 `since`（非整数 / 负数 / 超出安全整数）→ `400 invalid since`；会话不存在 → `404` |
-| GET  | `/api/message-ops/search?sessionId=<id>&q=&role=&limit=` | 服务端检索（**超大会话**只在只读尾窗内检索，响应带 `partial/partialReason/partialWindowBytes/partialFromSeq`；窗口外的命中查不到，调用方必须据此判断「不是全库没有」）：匹配**消息行（含已回滚行，结果带 `shadowed:true`）**、marker 文案、`[tool] <name>` 摘要；**不含** tool/result 正文。`role` 限 `user/assistant/system/tool`；`limit` 默认 50、夹取 1–100；`total` 为过滤后命中总数，`truncated=true` 表示还有更多。返回 query 对齐片段（小写化改变长度的字符也保证片段含命中词），结果行带 `replayed/replayedFrom`（0.80.0 起还带 `editMarker/editShadowed`） |
+| GET  | `/api/message-ops/messages?sessionId=<id>&since=` | 消息级列表（磁盘真相 + 可见性标注 + running 状态）。顶层：`ok/session/running/runningSource/total/visibleCount/shadowedCount/editShadowedCount/hostShadowedCount/markerCount/turnEndSeq/messages/derivedFrom/frames/logBytes`（`shadowedCount` 只计回退/删除标记遮蔽（own），`editShadowedCount` 计编辑替换，`hostShadowedCount` 计宿主压缩/系统重写；三者按 `messages` 全行统计，含 system 行；行上 `shadowed` 仍为任一 replace 遮蔽，`ownShadowed`/`editShadowed` 互斥且 edit 优先，宿主压缩由 `shadowed && !editShadowed && !ownShadowed` 推导），以及 0.66.0 起的 `stage`（待提交动作摘要，`null` = 没有）、`stageSupported`（服务端能力标记：客户端据此决定走「先 stage 再提交」还是直接写）；`logBytes` 用于客户端按日志大小放大写超时；行：`seq/type/role/id/marker/snippet/fullText/range/sourceKind/replayed/replayedFrom/restoresSeq/time/turn/syntheticTurn/step/turnStartSeq/visible/shadowed/editShadowed/ownShadowed`（marker 行另有 `restoreComplete/committed/superseded/pendingTurns`；0.80.0 编辑标记行 `marker:false`、`editMarker:true`）。`&view=compact`（**大小写不敏感**）只回 `seq/role/snippet/time/visible/shadowed/editShadowed/ownShadowed/turnStartSeq/id/marker/editMarker/range/restoreComplete/committed/superseded/replayed/replayedFrom`。**增量协议**（`&since=<cursor>` 可省略，省略 = 全量）：`cursor` = 该次派生看到的**日志最大事件 seq**（含 `turn/*` 等非消息事件，**不是**「最后一条消息的 seq」）。带 `since` 时只回 `seq > since` 的行并回新 `cursor`；`full:true` 表示 `messages` 是**全量**（首次请求 / 回滚·恢复·宿主重写·compaction 等**非追加变更** / 无法验证游标时出现，客户端必须整表替换而不是追加）；`cursor:null` 表示本次派生不可增量续传（超大会话的只读尾窗），客户端必须丢弃旧游标。非法 `since`（非整数 / 负数 / 超出安全整数）→ `400 invalid since`；会话不存在 → `404` |
+| GET  | `/api/message-ops/search?sessionId=<id>&q=&role=&limit=` | 服务端检索（**超大会话**只在只读尾窗内检索，响应带 `partial/partialReason/partialWindowBytes/partialFromSeq`；窗口外的命中查不到，调用方必须据此判断「不是全库没有」）：匹配**消息行（含已回滚行，结果带 `shadowed:true`）**、marker 文案、`[tool] <name>` 摘要；**不含** tool/result 正文。`role` 限 `user/assistant/system/tool`；`limit` 默认 50、夹取 1–100；`total` 为过滤后命中总数，`truncated=true` 表示还有更多。返回 query 对齐片段（小写化改变长度的字符也保证片段含命中词），结果行带 `replayed/replayedFrom`（0.80.0 起还带 `editMarker/editShadowed`；0.80.1 起还带 `ownShadowed`） |
 | GET  | `/api/message-ops/text?sessionId=<id>&seq=` | 单条消息全文（引用/铅笔按需取）。`seq` 必须是安全整数且 ≥1（`0` 是日志头哨兵 → 404），返回 `{ok,seq,text}`。**超大会话**（磁盘路径 + 超过 `maxLogBytes`）：`seq` 落在只读尾窗内 → `200` 且带 `partial:true/partialFromSeq`（`text` 与全量读取逐字节一致）；窗口外/窗口内非消息行 → `413` 并写明窗口起点（不是 404 —— 别让调用方以为消息不存在） |
 | GET  | `/api/message-ops/session/trash` | 回收站列表（自动清理过期条目） |
 | POST | `/api/message-ops/revert`  | `{sessionId, seq}` 回滚到该条（含） |
@@ -518,6 +517,10 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.79.1
 | `revert` | 回滚到该条（含）：surface replace 遮蔽其后内容 | `POST /revert` |
 | `delete` | 仅遮蔽该条 | `POST /delete` |
 | `restore` | 恢复某次回滚（`seq` = **标记事件**的 seq，不是消息 seq；可选 `upToSeq` 按轮） | `POST /restore` |
+
+> 工具**不提供 `edit` action**：独立编辑线需要客户端在写入编辑标记后调用官方
+> `sessions.using(...).prompt(...,'queue')` 发出改后文本；工具只写标记不发消息会留下
+> 「旧消息被替换但没有新消息」的半成品语义，因此编辑仅由 UI/HTTP 入口发起。
 
 参数：`sessionId`（必填）、`seq`、`query`、`limit`、`upToSeq`。工具与 HTTP 路由共用同一套
 核心逻辑（`src/ops-core.js`、`opsList/opsSearch/opsText/opsCommit/opsRestore`），行为与错误
@@ -1949,7 +1952,7 @@ src/client/
   10-i18n.js        zh / en 字典
   20-host-state.js  locale / sessions / inputActions / __t / 面板样式
   30-panel.js       操作面板（1279 行，最大一块）
-  40-edit.js        编辑并重发的官方发送面 + 编排
+  40-edit.js        独立编辑线的官方发送面 + 编排
   50-inline-edit.js 就地编辑
   60-session.js     分叉 / 草稿 / safeOpenSession / 通知
   70-revert.js      回撤目标 + 恢复贴条

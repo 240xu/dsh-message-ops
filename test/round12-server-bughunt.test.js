@@ -466,12 +466,14 @@ test('live / disk 派生逐字段一致（同一事件集 + 宿主真实 fold �
     sessions: { get: id => (id === sid ? liveSession : undefined), list: () => [liveSession] },
     get: name => (name === 'sessions' ? liveCtx.sessions : undefined),
   }
-  const KEY = ['seq', 'role', 'type', 'turn', 'step', 'marker', 'shadowed', 'visible', 'committed', 'restoreComplete', 'superseded', 'turnStartSeq', 'id', 'time', 'replayed', 'replayedFrom', 'syntheticTurn', 'pendingTurns', 'range']
+  const KEY = ['seq', 'role', 'type', 'turn', 'step', 'marker', 'shadowed', 'ownShadowed', 'editShadowed', 'visible', 'committed', 'restoreComplete', 'superseded', 'turnStartSeq', 'id', 'time', 'replayed', 'replayedFrom', 'syntheticTurn', 'pendingTurns', 'range']
   const project = out => ({
     messages: out.messages.map(m => Object.fromEntries(KEY.map(k => [k, m[k]]))),
     total: out.total,
     visibleCount: out.visibleCount,
     shadowedCount: out.shadowedCount,
+    editShadowedCount: out.editShadowedCount,
+    hostShadowedCount: out.hostShadowedCount,
     markerCount: out.markerCount,
     turnEndSeq: out.turnEndSeq,
     cursor: out.cursor,

@@ -80,7 +80,13 @@ test('compact view drops heavy fields but keeps visibility state and counts', as
   assert.equal(compact.messages[0].turnStartSeq, null, '无 turn 结构时必须是 null，不能是 undefined')
   assert.equal(compact.messages[1].shadowed, true)
   assert.equal(compact.messages[2].shadowed, true)
+  assert.equal(compact.messages[0].ownShadowed, false)
+  assert.equal(compact.messages[1].ownShadowed, true, '回滚/删除 marker 遮蔽的行归 own')
+  assert.equal(compact.messages[2].ownShadowed, true, '回滚/删除 marker 遮蔽的行归 own')
+  assert.equal(compact.messages[3].ownShadowed, false, 'marker 自身不被遮蔽')
   assert.equal(compact.shadowedCount, 2)
+  assert.equal(compact.editShadowedCount, 0)
+  assert.equal(compact.hostShadowedCount, 0)
   assert.equal(compact.markerCount, 1)
   assert.equal(compact.visibleCount, 2)
   // 0.37.5：未打开／无标题的会话改为「首条真实用户消息」做确认标题（宿主同语义），
