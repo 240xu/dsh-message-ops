@@ -20,7 +20,6 @@
  *
  * @module dsh-session-manager
  */
-import z from '@deepseek-ai/schemastery'
 import { stat } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { dirname } from 'node:path'
@@ -43,8 +42,12 @@ import { agentToolsState, setAgentTool } from './agent-tools.js'
 const name = 'dsh-session-manager'
 /** No hard service dependency: every service is captured through `ctx.inject`. */
 const inject = []
-/** Empty configuration schema: the plugin owns no loader config. */
-const Config = z.object({})
+/**
+ * 代码级合并后本模块不再作为独立 Cordis 插件加载，主插件也不读取该 Config；
+ * 保留空对象导出即可。此前顶层静态 import `@deepseek-ai/schemastery` 会让
+ * 未安装宿主依赖的测试/CI 环境在加载 `src/index.js` 时直接 ERR_MODULE_NOT_FOUND。
+ */
+const Config = {}
 
 /** Methods the endpoint answers; anything else is a 404. */
 const API_METHODS = new Set(['list', 'details', 'archive', 'unarchive', 'delete', 'delete-file', 'open-folder', 'folder-path', 'session-file-path', 'agent-tools', 'set-agent-tool'])
