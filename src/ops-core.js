@@ -29,6 +29,7 @@ import {
   looksLikeOwnMarker,
   looksLikeEditMarker,
   MAX_EVENT_SOURCE_EXPANSION,
+  expandEditSourceSeqs,
   MARKER_TEXT_PREFIXES,
   EDIT_MARKER_PREFIX,
   EDIT_OPS_MARKER,
@@ -1242,13 +1243,14 @@ export function isSurfaceMessageType(type) {
  * 到旧数值口径（损坏/伪造日志不因此炸掉整份读取）。
  *
  * @param {Array} events 全量事件
- * @returns {{ nodes:number[], shadowedByMarker:Map<number,number[]>, bySeq:Map<number,object>, fallbacks:number }}
+ * @returns {{ nodes:number[], shadowedByMarker:Map<number,number[]>, bySeq:Map<number,object>, fallbacks:number, expansionUsed:number }}
  */
-function foldSurfaceNodes(events) {
+export function foldSurfaceNodes(events) {
   const nodes = []
   const shadowedByMarker = new Map()
   const bySeq = new Map()
   let fallbacks = 0
+  const expansionBudget = { used: 0 }
   const list = Array.isArray(events) ? events : []
   for (const e of list) if (e && Number.isSafeInteger(e.seq)) bySeq.set(e.seq, e)
   for (const e of list) {
@@ -1261,6 +1263,12 @@ function foldSurfaceNodes(events) {
     }
     const startIdx = nodes.indexOf(range.startSeq)
     const endIdx = nodes.indexOf(range.endSeq)
+    // 反向区间在节点序实现下恒走凭据回退；先按读侧统一口径展开（pair/去重/单事件与
+    // 全事件预算），使预算错误与 hidden 集（computeShadowAttribution）同判同码。
+    let credential = null
+    if (range.startSeq > range.endSeq) {
+      credential = expandEditSourceSeqs(e.sourceEventSeqs, expansionBudget)
+    }
     if (startIdx !== -1 && endIdx !== -1 && startIdx <= endIdx) {
       const shadowed = nodes.slice(startIdx, endIdx + 1)
       shadowedByMarker.set(e.seq, shadowed)
@@ -1274,15 +1282,17 @@ function foldSurfaceNodes(events) {
     if (range.startSeq <= range.endSeq) {
       kept = nodes.filter(q => q < range.startSeq || q > range.endSeq)
     } else {
-      const src = Array.isArray(e.sourceEventSeqs) ? e.sourceEventSeqs : []
-      const removed = new Set(src.filter(q => Number.isSafeInteger(q)))
+      // 与 computeShadowAttribution / markerShadowedSeqs 同口径：展开 pair、去重、
+      // 只消费 < marker.seq 的凭据（hidden 只把更早的节点算作被遮蔽）。
+      const removed = new Set()
+      for (const s of credential || []) if (s < e.seq) removed.add(s)
       kept = nodes.filter(q => !removed.has(q))
     }
     kept.push(e.seq)
     nodes.length = 0
     nodes.push(...kept)
   }
-  return { nodes, shadowedByMarker, bySeq, fallbacks }
+  return { nodes, shadowedByMarker, bySeq, fallbacks, expansionUsed: expansionBudget.used }
 }
 
 /**
@@ -1300,18 +1310,25 @@ function markerShadowedSeqs(events, marker, fold = null) {
   const state = fold || foldSurfaceNodes(events)
   const known = state.shadowedByMarker.get(marker.seq)
   if (known) return known
-  const src = Array.isArray(marker.sourceEventSeqs) ? expandSourceSeqs(marker.sourceEventSeqs) : null
-  if (src && src.length > 0) return src.filter(q => q < marker.seq)
   const range = readReplaceOp(marker)
-  if (!range || range.startSeq > range.endSeq) return null
-  // 0.33.2：数值回退必须与 computeShadowed 同一上限，否则一条损坏/伪造 marker
-  // （end-start 可达 1e9）就能把 /messages 的事件循环卡死（实测 8s 超时）。
-  if (range.endSeq - range.startSeq > MAX_SPAN) {
-    throw corruptReplaceSpanError(`[${range.startSeq}..${range.endSeq}]`)
+  if (!range) return null
+  // 正向区间：与 computeShadowed / computeShadowAttribution 同口径按数值区间展开
+  // （凭据只描述宿主节点序消费的节点，不能缩小/扩大正向数值遮蔽集）。
+  if (range.startSeq <= range.endSeq) {
+    // 0.33.2：数值回退必须与 computeShadowed 同一上限，否则一条损坏/伪造 marker
+    // （end-start 可达 1e9）就能把 /messages 的事件循环卡死（实测 8s 超时）。
+    if (range.endSeq - range.startSeq > MAX_SPAN) {
+      throw corruptReplaceSpanError(`[${range.startSeq}..${range.endSeq}]`)
+    }
+    const out = []
+    for (let q = range.startSeq; q <= range.endSeq; q += 1) out.push(q)
+    return out
   }
-  const out = []
-  for (let q = range.startSeq; q <= range.endSeq; q += 1) out.push(q)
-  return out
+  // 反向区间：数值方向无意义，唯一等价推导源是 sourceEventSeqs；读侧与 hidden 同用
+  // 宽松展开（忽略畸形条目、pair 展开、去重、单事件预算；span 超限 404）。
+  const src = Array.isArray(marker.sourceEventSeqs) ? expandEditSourceSeqs(marker.sourceEventSeqs) : null
+  if (src && src.length > 0) return src.filter(q => q < marker.seq)
+  return null
 }
 
 export function diskSurfaceNodes(events) {

@@ -138,6 +138,7 @@
       error: null,
       loadedAt: 0,
       inflight: null,
+      queuedForce: null,
       subscribers: new Set(),
       timer: null,
       listeners: null,
@@ -161,7 +162,22 @@
     /** 拉取回收站条目：并发共享单飞；force 绕过新鲜窗口（广播/兜底/手动 reload）。 */
     function loadTrashEntriesShared(options) {
       const force = !!(options && options.force)
-      if (__trashStore.inflight) return __trashStore.inflight
+      if (__trashStore.inflight) {
+        if (!force) return __trashStore.inflight
+        // 单飞进行中收到强制刷新（写盘广播/兜底/手动 reload）：不能直接复用旧请求，
+        // 否则旧快照落地后这次强制刷新被吞掉，新条目要等 5 分钟兜底或下一次事件。
+        if (__trashStore.queuedForce) return __trashStore.queuedForce
+        const prior = __trashStore.inflight
+        const queued = prior
+          .catch(() => {})
+          .then(() => {
+            if (__trashStore.queuedForce === queued) __trashStore.queuedForce = null
+            if (__trashStore.inflight === prior) __trashStore.inflight = null
+            return loadTrashEntriesShared({ force: true })
+          })
+        __trashStore.queuedForce = queued
+        return queued
+      }
       if (
         !force &&
         __trashStore.loadedAt > 0 &&

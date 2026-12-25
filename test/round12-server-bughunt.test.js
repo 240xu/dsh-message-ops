@@ -79,9 +79,9 @@ const framesOf = file => readSessionFile(file).events.length
 // 宿主校验器（缺失时 skip）：格式 → 运行时 → 模型三层
 // ---------------------------------------------------------------------------
 const HOST_INFO = findHost()
-const HOST = HOST_INFO.root ?? (process.env.DSH_HOST || '/opt/dsh-0222')
-const HOST_PRESENT = fs.existsSync(`${HOST}/node_modules/@deepseek-ai/dsh-session/lib/index.js`)
-const hostSkip = HOST_PRESENT ? false : 'host checkout not found (set DSH_HOST)'
+const HOST = HOST_INFO.root
+const HOST_PRESENT = !!HOST && fs.existsSync(`${HOST}/node_modules/@deepseek-ai/dsh-session/lib/index.js`)
+const hostSkip = HOST_PRESENT ? false : `host checkout not found: ${HOST ?? 'null'} (set DSH_HOST)`
 let sessionFormatCatalog, restoreReleasedV4Artifact, assertV4RowAdmission, KNOWN_SESSION_EVENT_TYPES, adoptSessionEvent, foldSurface, Session, checkSessionLog, ArraySessionData
 if (HOST_PRESENT) {
   ;({

@@ -20,8 +20,8 @@ import { applyScriptLive, buildCommitScript, buildRestoreScript } from '../src/o
 import { findHost, loadHostModules } from './_host.js'
 
 const HOST_INFO = findHost()
-const HOST = HOST_INFO.root ?? (process.env.DSH_HOST || '/opt/dsh-0222')
-const HOST_PRESENT = existsSync(`${HOST}/node_modules/@deepseek-ai/dsh-session/lib/index.js`)
+const HOST = HOST_INFO.root
+const HOST_PRESENT = !!HOST && existsSync(`${HOST}/node_modules/@deepseek-ai/dsh-session/lib/index.js`)
 
 let validateHost = null
 if (HOST_PRESENT) {
@@ -37,7 +37,7 @@ if (HOST_PRESENT) {
     return foldSurface(artifact.events)
   }
 }
-const hostSkip = HOST_PRESENT ? false : `host checkout not found: ${HOST} (set DSH_HOST)`
+const hostSkip = HOST_PRESENT ? false : `host checkout not found: ${HOST ?? 'null'} (set DSH_HOST)`
 
 const WIN = { synthetic: true, turn: 2, step: 1 }
 const MODEL = { kind: 'model', provider: 'audit', model: 'audit' }
@@ -153,7 +153,11 @@ test('(a)(b)(c)(d) replace 抛错：窗口恰好闭合一次，state 正确，�
   assert.equal(attempts.filter(a => a.type === 'step/end').length, 1, '闭合只能写一次')
   assert.equal(attempts.filter(a => a.type === 'turn/end').length, 1, '闭合只能写一次')
   assert.deepEqual(log.map(e => e.type), ['turn/start', 'step/start', 'step/end', 'turn/end'], '失败后只剩一个合法空窗口')
-  if (HOST_PRESENT) assert.doesNotThrow(() => validateAppended(log))
+})
+
+test('宿主契约：replace 抛错后的合法空窗口通过宿主校验器', { skip: hostSkip }, () => {
+  const { log } = run(commitScript(), (type, data) => type === 'system/message' && data && data.opsMarker)
+  assert.doesNotThrow(() => validateAppended(log))
 })
 
 test('(a)(b)(c)(d) restore notice 抛错：闭合一次、原始错误、无二次写', () => {
@@ -200,7 +204,12 @@ test('(a) advance 的 step/start 抛错：只写 advance 的一次 step/end，�
   assert.ok(state.accountingFailed, '重开失败必须留下可诊断原因')
   assert.equal(attempts.filter(a => a.type === 'step/start' && a.step === 3).length, 0, '不得伪造新的 step 号')
   assert.equal(attempts.filter(a => a.type === 'turn/end').length, 1)
-  if (HOST_PRESENT) assert.doesNotThrow(() => validateAppended(log), 'turn/end 可在无 open step 时闭合')
+})
+
+test('宿主契约：advance 的 step/start 抛错后闭合窗口通过宿主校验器（turn/end 可在无 open step 时闭合）', { skip: hostSkip }, () => {
+  const script = buildRestoreScript({ win: WIN, plan: restorePlan() })
+  const { log } = run(script, (type, data) => type === 'step/start' && data && data.step === 2)
+  assert.doesNotThrow(() => validateAppended(log), 'turn/end 可在无 open step 时闭合')
 })
 
 test('0.52.1：advance 的 step/start 瞬时失败 → 重开 step 补记账，重试不再重复重放', { skip: hostSkip }, () => {

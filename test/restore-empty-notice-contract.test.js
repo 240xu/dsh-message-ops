@@ -45,7 +45,7 @@ if (HOST_PRESENT) {
     for (const event of events) adoptSessionEvent(event)
   }
 }
-const hostSkip = HOST_PRESENT ? false : `host validators not found: ${HOST_INFO.root}`
+const hostSkip = HOST_PRESENT ? false : `host validators not found: ${HOST_INFO.root ?? 'null'} (set DSH_HOST)`
 
 const BASE = 1790000000000
 const ev = (seq, type, data, extra) => ({ type, seq, time: BASE + seq, data, ...(extra || {}) })
@@ -163,9 +163,17 @@ test('(b) upTo 早于候选且仍有两轮待恢复：文案说「仍待恢复/�
 
   const { events: finalEvents } = await readSessionFileAsync(logPath)
   assert.equal(restoreProgress(finalEvents, 15).complete, true, '全部恢复后 marker 完成')
-  // 最终日志用一个真宿主校验器验格式（notice 含附加字段/重放窗口都必须合法）
-  if (validateHost) validateHost(header(sid))(finalEvents)
-  else console.warn('[test] 宿主校验器不可用，跳过日志格式校验: ' + hostSkip)
+})
+
+test('宿主契约：(b) 空重放并最终恢复后的完整日志通过宿主校验器', { skip: hostSkip }, async () => {
+  const { sid, logPath } = seed(twoPendingTurns(), 'host-case-b')
+  const ctx = idleCtx()
+  const first = await _internals.opsRestore(ctx, sid, 15, 2)
+  assert.equal(first.ok, true)
+  const second = await _internals.opsRestore(ctx, sid, 15)
+  assert.equal(second.ok, true)
+  const { events } = await readSessionFileAsync(logPath)
+  validateHost(header(sid))(events)
 })
 
 test('(a) 整段无可重放内容：保留停用语义并带 stopped:true（且只在这一种出现）', () => {

@@ -23,7 +23,11 @@ import { encodeSessionFile } from '../src/session-file.js'
 import { findHost } from './_host.js'
 
 const HOST = findHost()
-const hostSkip = HOST.root === null ? `host checkout not found (set DSH_HOST): ${HOST.root}` : false
+const HOST_READY =
+  !!HOST.root &&
+  fs.existsSync(`${HOST.root}/node_modules/@deepseek-ai/cordis/lib/index.js`) &&
+  fs.existsSync(`${HOST.root}/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js`)
+const hostSkip = HOST_READY ? false : `host checkout not found or missing lease modules (set DSH_HOST): ${HOST.root ?? 'null'}`
 
 /** 起一个子进程：open(id,"write") 后打印 OPENED 并保持占用（直到被杀）。 */
 function startHolder(helper, root, sid) {

@@ -4018,10 +4018,20 @@ function renderResult(action, r) {
     }
     case 'search': {
       const head = [`matches: ${r.total}${r.total > (r.results ? r.results.length : 0) ? ' (truncated)' : ''}`]
-      if (r.partial === true && r.partialReason === 'log-too-large') {
-        head.push(
-          `READ-ONLY tail window (from seq ${r.partialFromSeq ?? '?'}): older matches outside the window are not searched.`,
-        )
+      if (r.partial === true) {
+        if (r.partialReason === 'log-too-large') {
+          head.push(
+            `READ-ONLY tail window (from seq ${r.partialFromSeq ?? '?'}): older matches outside the window are not searched.`,
+          )
+        } else if (r.partialReason === 'derive-degraded') {
+          // P2-5（0.80.4）：尾窗派生降级只有 160 字 snippet 语料且无遮蔽信息；模型
+          // 必须知道结果不完整，否则会把「没搜到」当成「不存在」。
+          head.push(
+            'PARTIAL results (derive-degraded): this session log could not be derived safely, so only the 160-character message snippets were searched and shadow state is unavailable; full text and older content may not be found.',
+          )
+        } else {
+          head.push('PARTIAL results: this search did not cover the full session.')
+        }
       }
       for (const hit of r.results || []) {
         head.push(`seq ${hit.seq} [${hit.shadowed === true ? 'shadowed' : 'visible'}] ${hit.role}: ${hit.snippet}`)

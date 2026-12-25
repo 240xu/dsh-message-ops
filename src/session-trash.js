@@ -295,6 +295,23 @@ async function resolvePurgeConfirmation(ctx, sessionId, dirs) {
   return resolveLiveNoDirConfirmation(ctx, sessionId)
 }
 
+/** 已永久删除子代理的不可逆部分成功说明；无子代理时为空字符串。 */
+function purgedChildrenNote(purgedChildren) {
+  return purgedChildren.length > 0
+    ? `; previously purged subagent session(s) were permanently removed before the failure: ${purgedChildren.join(', ')}`
+    : ''
+}
+
+/** 把不可逆的部分成功说明追加到错误文案（保留原错误类型/状态码）。 */
+function appendErrorNote(error, note) {
+  if (!note) return error
+  if (error instanceof Error) {
+    error.message = `${error.message}${note}`
+    return error
+  }
+  return new OpsError(`${String(error)}${note}`, 500)
+}
+
 function readMetadata(ctx, sessionId) {
   const variants = sessionIdVariants(sessionId)
   const projRows = []
@@ -1632,15 +1649,15 @@ async function purgeExpiredEntry(ctx, sessionId, trashId, now) {
       // 文件仍被宿主加载时不能删（保留条目与 purgePending，等重启 sweep）；非 live
       // 时删 sessions/ 目录 + 宿主元数据 + 清单。
       if (liveSessionId(ctx, fresh.sessionId) !== null) return 'kept'
-      let target
+      let targets
       try {
-        target = restoreTarget(fresh, 'purge').target
+        targets = pendingMovePurgeTargets(fresh)
       } catch (error) {
         console.warn('[message-ops] expired deferred purge skipped (invalid manifest):', trashId, String((error && error.message) || error))
         return 'kept'
       }
       try {
-        fs.rmSync(target, { recursive: true, force: true })
+        for (const target of targets) fs.rmSync(target, { recursive: true, force: true })
       } catch (error) {
         // 删不掉就保留条目，下次过期清理/人工 purge 再试；不能只删清单丢掉意图。
         console.warn('[message-ops] expired deferred purge failed:', trashId, String((error && error.message) || error))
@@ -1800,8 +1817,7 @@ export async function sweepDeferredPurges(ctx) {
     if (manifest.purgePending !== true || manifest.state !== 'pending-move') continue
     if (liveSessionId(ctx, manifest.sessionId) !== null) continue
     try {
-      const { target } = restoreTarget(manifest, 'purge')
-      fs.rmSync(target, { recursive: true, force: true })
+      for (const target of pendingMovePurgeTargets(manifest)) fs.rmSync(target, { recursive: true, force: true })
       // 0.68.4（冷启动审计 D1）：启动清扫的 `setTimeout(0)` 常常早于宿主就绪 ——
       // 此时 `storageDomain` / `workspaceRegistry` 取不到，宿主元数据（workspace.json
       // 的 sessionIds/archivedSessionIds、session_projcache 行）就**永远残留**，且随
@@ -1905,6 +1921,27 @@ function restoreTarget(manifest, action = 'restore') {
   const root = path.resolve(sessionsRoot())
   const target = path.join(root, ...parts)
   return { rel: path.join(...parts), target }
+}
+
+/**
+ * pending-move 条目要删除的会话目录：
+ *   · 清单 dirs 合法 → 只删清单指向的那一个目录；
+ *   · 旧版清单省略 dirs（恢复只需 unarchive）→ 按合法 sessionId 从 sessions 根定位，
+ *     多目录仍按歧义拒绝（不猜），找不到则没有需要删的文件；
+ *   · 其它畸形形状 → 维持原 corrupt 409（不根据不可信字段删文件）。
+ * @param {object} manifest 回收站清单
+ * @returns {string[]} 绝对会话目录列表
+ */
+function pendingMovePurgeTargets(manifest) {
+  if (manifestTargetProblem(manifest) === null) return [restoreTarget(manifest, 'purge').target]
+  if (manifest && manifest.dirs === undefined && manifest.state === 'pending-move' && isSessionId(manifest.sessionId)) {
+    const dirs = findAllSessionDirs(manifest.sessionId)
+    if (dirs.length > 1) throw ambiguousSessionError(dirs.length)
+    return dirs.map(dir => dir.dir)
+  }
+  // 走到 restoreTarget 的 corrupt 分支（保留既有文案/状态码）。
+  restoreTarget(manifest, 'purge')
+  return []
 }
 
 /** 会话日志文件名（与 `session-file.findSessionDirs` 的探测序列同源）。 */
@@ -2324,9 +2361,15 @@ async function purgeTrashUnderLock(ctx, trashId, peek, opts = {}) {
       // 正在被我们删的目录。先停下来，再强制。
       throw new OpsError('session is running; stop it before forcing deletion', 409)
     }
-    const { target } = restoreTarget(manifest, 'purge')
+    let targets
     try {
-      fs.rmSync(target, { recursive: true, force: true })
+      targets = pendingMovePurgeTargets(manifest)
+    } catch (error) {
+      if (error instanceof OpsError) throw error
+      throw storageError('purge session files', 'the session files', error)
+    }
+    try {
+      for (const target of targets) fs.rmSync(target, { recursive: true, force: true })
     } catch (error) {
       throw storageError('purge session files', 'the session files', error)
     }
@@ -2591,7 +2634,7 @@ export async function purgeSessionDirect(ctx, sessionId, confirmTitle, opts) {
           })
         } catch (error) {
           if (error && error.status === 404) continue
-          throw error
+          throw appendErrorNote(error, purgedChildrenNote(purgedChildren))
         }
         if (childOut && childOut.degraded) {
           const suffix = purgedChildren.length > 0
@@ -2604,7 +2647,17 @@ export async function purgeSessionDirect(ctx, sessionId, confirmTitle, opts) {
         }
         purgedChildren.push(childId)
       }
-      const out = await purgeSessionDirectUnderLock(ctx, sessionId, confirmTitle, opts)
+      let out
+      try {
+        out = await purgeSessionDirectUnderLock(ctx, sessionId, confirmTitle, opts)
+      } catch (error) {
+        throw appendErrorNote(error, purgedChildrenNote(purgedChildren))
+      }
+      if (out && out.degraded && purgedChildren.length > 0) {
+        const warnings = Array.isArray(out.warnings) ? out.warnings.slice() : []
+        warnings.push(`subagent session(s) were permanently removed before the root purge degraded: ${purgedChildren.join(', ')}`)
+        return { ...out, warnings, ...(descendants.length > 0 ? { cascaded: descendants } : {}) }
+      }
       return descendants.length > 0 ? { ...out, cascaded: descendants } : out
     },
     opts,

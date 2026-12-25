@@ -32,7 +32,7 @@ const { quarantineTimers } = await import('./_timers.js')
 // ── 宿主校验器（缺失时相关用例 skip，与 host-gate.test.js 同口径）────────────
 const HOST_INFO = findHost()
 const HOST_PRESENT = !!(HOST_INFO.root && fs.existsSync(`${HOST_INFO.root}/node_modules/@deepseek-ai/dsh-session/lib/index.js`))
-const hostSkip = HOST_PRESENT ? false : `host checkout not found: ${HOST_INFO.root}`
+const hostSkip = HOST_PRESENT ? false : `host validators not found: ${HOST_INFO.root ?? 'null'} (set DSH_HOST)`
 let validateHost = null
 if (HOST_PRESENT) {
   const { sessionFormatCatalog, restoreReleasedV4Artifact, assertV4RowAdmission, KNOWN_SESSION_EVENT_TYPES, adoptSessionEvent } = await loadHostModules(HOST_INFO.root)
@@ -263,7 +263,15 @@ test('A3 并发两次恢复同一 marker（磁盘路径、慢读盘放大竞态�
   const events = await readEvents(logPath)
   assert.equal(events.filter(e => e.data && e.data.restoresSeq === marker).length, 1, '只允许一条 notice')
   assert.deepEqual(userCopies(events).sort((a, b) => a - b), [9, 15], '每个源 seq 只重放一次')
-  if (validateHost) validateHost(header(sid))(events)
+})
+
+test('A3 宿主契约：并发同 marker 恢复后的日志通过宿主校验', { skip: hostSkip }, async () => {
+  const { sid, logPath } = seed(threeTurns(), 'host-race-same')
+  await _internals.opsCommit(idleCtx(), 'revert', sid, 9)
+  const ctx = idleCtx()
+  const marker = markerSeqs(await readEvents(logPath))[0]
+  await withSlowRead(() => Promise.allSettled([_internals.opsRestore(ctx, sid, marker), _internals.opsRestore(ctx, sid, marker)]))
+  validateHost(header(sid))(await readEvents(logPath))
 })
 
 test('A4 并发恢复两个互不取代的 marker：各自记账、无重复副本', async () => {
@@ -288,7 +296,16 @@ test('A4 并发恢复两个互不取代的 marker：各自记账、无重复副�
   assert.deepEqual(noticeOf(m2).data.restoredSourceSeqs, [3], 'M2 的 notice 只记自己的源 seq（不得互相覆盖）')
   assert.deepEqual(userCopies(after).sort((a, b) => a - b), [3, 9, 15], '三个 user 源各重放一次')
   assert.equal(after.filter(e => e.type === 'assistant/message' && e.data && e.data.stream).length, 5, '原 3 条 + 重放 2 条 assistant')
-  if (validateHost) validateHost(header(sid))(after)
+})
+
+test('A4 宿主契约：并发恢复两个 marker 后的日志通过宿主校验', { skip: hostSkip }, async () => {
+  const { sid, logPath } = seed(threeTurns(), 'host-race-two')
+  const ctx = idleCtx()
+  await _internals.opsCommit(ctx, 'revert', sid, 9)
+  await _internals.opsCommit(ctx, 'delete', sid, 3)
+  const [m1, m2] = markerSeqs(await readEvents(logPath))
+  await withSlowRead(() => Promise.allSettled([_internals.opsRestore(ctx, sid, m1), _internals.opsRestore(ctx, sid, m2)]))
+  validateHost(header(sid))(await readEvents(logPath))
 })
 
 test('A5 恢复在途时用户回滚：两种次序都自洽（不出现「既恢复又回滚」的错乱）', async () => {
@@ -305,7 +322,6 @@ test('A5 恢复在途时用户回滚：两种次序都自洽（不出现「既�
     })
     assert.ok(settled.every(r => r.status === 'fulfilled'), '恢复与回滚都必须成功（按调用次序串行）: ' + JSON.stringify(settled.map(r => (r.status === 'fulfilled' ? 'ok' : r.reason.status))))
     const after = await readEvents(logPath)
-    if (validateHost) validateHost(header(sid))(after)
     const hostile = supersededMarkers(after)
     assert.equal(hostile.has(marker), true, '恢复之后来的回滚必须把该 marker 判为已被取代（dock 隐藏它，不能既恢复又继续显示）')
     const shadowed = computeShadowed(after)
@@ -333,6 +349,19 @@ test('A5 恢复在途时用户回滚：两种次序都自洽（不出现「既�
     assert.equal(after.length, before, '被拒绝的恢复不得写事件')
     assert.deepEqual(userCopies(after), [], '不得产生任何重放副本')
   }
+})
+
+test('A5 宿主契约：恢复在途叠加回滚后的日志通过宿主校验', { skip: hostSkip }, async () => {
+  const { sid, logPath } = seed(threeTurns(), 'host-race-rv1')
+  const ctx = idleCtx()
+  await _internals.opsCommit(ctx, 'revert', sid, 9)
+  const marker = markerSeqs(await readEvents(logPath))[0]
+  await withSlowRead(async () => {
+    const pRestore = _internals.opsRestore(ctx, sid, marker)
+    const pRevert = _internals.opsCommit(ctx, 'revert', sid, 3)
+    return Promise.allSettled([pRestore, pRevert])
+  })
+  validateHost(header(sid))(await readEvents(logPath))
 })
 
 // ══ B. upToSeq 语义 ═════════════════════════════════════════════════════════
@@ -398,7 +427,19 @@ test('B3 按轮 upToSeq 与服务端 pendingTurns 同源：每次刚好恢复该
   assert.equal(row.restoreComplete, true, '全部轮恢复完 → dock 隐藏该 marker')
   const after = await readEvents(logPath)
   assert.deepEqual(userCopies(after).sort((a, b) => a - b), [9, 15], '每轮的用户提问只重放一次')
-  if (validateHost) validateHost(header(sid))(after)
+})
+
+test('B3 宿主契约：按轮 upToSeq 恢复后的日志通过宿主校验', { skip: hostSkip }, async () => {
+  const { sid, logPath } = seed(threeTurns(), 'host-turns')
+  await _internals.opsCommit(idleCtx(), 'revert', sid, 9)
+  const events = await readEvents(logPath)
+  const marker = markerSeqs(events)[0]
+  const groups = pendingRestoreTurns(events, marker).map(t => ({ upTo: t.seqs[t.seqs.length - 1] }))
+  for (const group of groups) {
+    const res = await call('POST', '/api/message-ops/restore', { sessionId: sid, seq: marker, upToSeq: group.upTo })
+    assert.equal(res.status, 200)
+  }
+  validateHost(header(sid))(await readEvents(logPath))
 })
 
 // ══ C. 恢复后的可见性 ═══════════════════════════════════════════════════════

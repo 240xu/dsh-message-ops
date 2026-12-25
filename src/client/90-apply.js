@@ -223,5 +223,8 @@
         shadowKindOf,
         // 0.80.2：stage 叠加归属/撤销还原的纯函数测试面
         applyStageToRows,
+        // 0.80.3 审计：合并客户端 manager 确认框（报告 §5 指出缺少独立真执行测试）
+        managerDialog:
+          __mergedManagerClient && __mergedManagerClient.__test ? __mergedManagerClient.__test.Dialog : null,
       },
     }

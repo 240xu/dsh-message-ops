@@ -58,3 +58,81 @@ jobs:
           status=$?
           cat perf-gate.json
           exit $status
+
+  host-contract:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: '0.3.0-rc.3'
+            cordis: '4.2.1'
+          - host: '0.4.0-alpha.1'
+            cordis: '4.2.2-alpha.3'
+    env:
+      DSH_HOST_VERSION: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install DSH host (contract-test subset)
+        # Full @deepseek-ai/dsh installs ~660 packages / ~860MB; the contract tests
+        # only need the session/format/lease/boot packages (~64 packages / ~35MB).
+        # The install prefix is DSH_HOST (findHost expects <root>/node_modules/@deepseek-ai/...).
+        run: |
+          host_dir="$RUNNER_TEMP/dsh-host"
+          npm install --prefix "$host_dir" --no-audit --no-fund --ignore-scripts \
+            "@deepseek-ai/cordis@${{ matrix.cordis }}" \
+            "@deepseek-ai/dsh-session@${{ matrix.host }}" \
+            "@deepseek-ai/dsh-session-store@${{ matrix.host }}" \
+            "@deepseek-ai/dsh-session-data@${{ matrix.host }}" \
+            "@deepseek-ai/dsh-session-format-catalog@${{ matrix.host }}" \
+            "@deepseek-ai/dsh-session-format-v3-to-v4@${{ matrix.host }}" \
+            "@deepseek-ai/dsh-session-persistence-jsonl@${{ matrix.host }}" \
+            "@deepseek-ai/dsh-app-boot@${{ matrix.host }}"
+          echo "DSH_HOST=$host_dir" >> "$GITHUB_ENV"
+      - name: Verify DSH_HOST discovery
+        run: |
+          node --input-type=module <<'EOF'
+          import { findHost } from './test/_host.js'
+          const host = findHost()
+          const expectedRoot = process.env.DSH_HOST
+          const expectedVersion = process.env.DSH_HOST_VERSION
+          if (!host.root || host.root !== expectedRoot) {
+            console.error('host discovery failed:', host, 'DSH_HOST=', expectedRoot)
+            process.exit(1)
+          }
+          if (host.version !== expectedVersion) {
+            console.error('host version mismatch:', host.version, 'expected', expectedVersion)
+            process.exit(1)
+          }
+          console.log(`DSH_HOST=${host.root} version=${host.version}`)
+          EOF
+      - name: Core host contract tests (7 files + edit marker)
+        run: |
+          files=(
+            test/host-gate.test.js
+            test/host-session-lease.test.js
+            test/ops-write-failure-atomicity.test.js
+            test/round12-server-bughunt.test.js
+            test/revert-contract.test.js
+            test/dock-restore-audit.test.js
+            test/restore-empty-notice-contract.test.js
+            test/host-gate-edit-marker.test.js
+          )
+          set +e
+          node --test --test-reporter=tap "${files[@]}" | tee "$RUNNER_TEMP/host-contract.tap"
+          status=${PIPESTATUS[0]}
+          set -e
+          node scripts/check-host-contract-tap.mjs "$RUNNER_TEMP/host-contract.tap" 75
+          exit "$status"
+      - name: 0.4 package compatibility gate (real 0.4 host)
+        if: matrix.host == '0.4.0-alpha.1'
+        run: |
+          set +e
+          node --test --test-reporter=tap test/package-compat-range.test.js | tee "$RUNNER_TEMP/package-compat.tap"
+          status=${PIPESTATUS[0]}
+          set -e
+          node scripts/check-host-contract-tap.mjs "$RUNNER_TEMP/package-compat.tap" 4
+          exit "$status"

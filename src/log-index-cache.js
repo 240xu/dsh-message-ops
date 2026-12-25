@@ -63,8 +63,8 @@
 
 import fs from 'node:fs'
 import { zstdDecompressSync } from 'node:zlib'
-import { OpsError, readReplaceOp, scanZstdFrames } from './session-file.js'
-import { diskSurfaceNodes, planNoticeWindow } from './ops-core.js'
+import { OpsError, expandEditSourceSeqs, readReplaceOp, scanZstdFrames } from './session-file.js'
+import { foldSurfaceNodes, planNoticeWindow } from './ops-core.js'
 
 /** 单条索引的字节上限（types + nodes + replaces + header）。 */
 export const LOG_INDEX_MAX_BYTES = 1024 * 1024
@@ -337,6 +337,7 @@ function mergeEntry(entry, events, stat) {
     openStep: entry.window.openStep,
     maxTurn: entry.window.maxTurn,
   }
+  const expansionBudget = { used: Number.isSafeInteger(entry.expansionUsed) ? entry.expansionUsed : 0 }
   for (let i = 0; i < extra; i += 1) {
     const event = events[i]
     const seq = entry.count + i
@@ -357,6 +358,14 @@ function mergeEntry(entry, events, stat) {
     // 与 foldSurfaceNodes 的分支逐条对齐（节点序语义；端点找不到才回落）。
     const startIdx = nodes.indexOf(range.startSeq)
     const endIdx = nodes.indexOf(range.endSeq)
+    let credential = null
+    if (range.startSeq > range.endSeq) {
+      try {
+        credential = expandEditSourceSeqs(event.sourceEventSeqs, expansionBudget)
+      } catch {
+        return null
+      }
+    }
     if (startIdx !== -1 && endIdx !== -1 && startIdx <= endIdx) {
       nodes.splice(startIdx, endIdx - startIdx + 1, seq)
       continue
@@ -365,8 +374,8 @@ function mergeEntry(entry, events, stat) {
     if (range.startSeq <= range.endSeq) {
       kept = nodes.filter(q => q < range.startSeq || q > range.endSeq)
     } else {
-      const source = Array.isArray(event.sourceEventSeqs) ? event.sourceEventSeqs : []
-      const removed = new Set(source.filter(q => Number.isSafeInteger(q)))
+      const removed = new Set()
+      for (const s of credential || []) if (s < event.seq) removed.add(s)
       kept = nodes.filter(q => !removed.has(q))
     }
     kept.push(seq)
@@ -388,6 +397,7 @@ function mergeEntry(entry, events, stat) {
     nodes,
     replaces,
     window,
+    expansionUsed: expansionBudget.used,
     count,
   }
 }
@@ -438,12 +448,13 @@ export function buildEntry({ stat, header, events, window: plannedWindow = null 
   }
   if (!sameWindow(window, realWindow)) return null
   // surface 节点表直接取生产折叠实现（不重写 foldSurfaceNodes）。
-  let nodes
+  let folded
   try {
-    nodes = diskSurfaceNodes(events)
+    folded = foldSurfaceNodes(events)
   } catch {
     return null
   }
+  const nodes = folded && folded.nodes
   if (!Array.isArray(nodes)) return null
   const entry = {
     logPath: null,
@@ -459,6 +470,7 @@ export function buildEntry({ stat, header, events, window: plannedWindow = null 
     nodes,
     replaces,
     window,
+    expansionUsed: Number.isSafeInteger(folded.expansionUsed) ? folded.expansionUsed : 0,
     count,
     bytes: 0,
   }

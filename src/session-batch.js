@@ -21,6 +21,13 @@ import { deleteSessionToTrash, purgeSessionDirect, restoreTrash, preflightCascad
 /** 单次批量删除的条目上限。 */
 export const MAX_BATCH_ITEMS = 200
 
+/** 已永久删除子代理的不可逆部分成功说明（仅 purge 级联会用到）。 */
+function purgedNote(purgedChildren) {
+  return purgedChildren.length > 0
+    ? `; previously purged subagent session(s) were permanently removed before the failure: ${purgedChildren.join(', ')}`
+    : ''
+}
+
 /**
  * 归一化批量请求里的 items：去重、校验形状。非法形状直接 400（不做「静默跳过」——
  * 用户勾了 3 条却删了 2 条且没有任何说明，是最难排查的一类 bug）。
@@ -131,6 +138,7 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
         mode: purge ? 'purge' : 'trash',
         ...(purge ? { detached: out.detached === true } : { trashId: out.trashId, deferred }),
         ...(purge && out.degraded ? { degraded: out.degraded } : {}),
+        ...(Array.isArray(out.warnings) && out.warnings.length > 0 ? { warnings: out.warnings.slice() } : {}),
         ...(extra && extra.cascadeOf ? { cascadeOf: extra.cascadeOf } : {}),
         ...(extra && extra.role ? { role: extra.role } : {}),
       }
@@ -204,6 +212,7 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
       }
     }
     const processedChildren = []
+    const purgedChildren = []
     // 深先：先删叶子，成功后再删根 —— 中途失败时留下的是「根还在、少部分子已删」，
     // 比「根没了、子成孤儿」可恢复得多（用户在回收站还能把子恢复回去）。
     let descendantFailure = null
@@ -223,6 +232,8 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
         }
       } else if (row && row.ok === true && typeof row.trashId === 'string') {
         processedChildren.push({ sessionId: childId, trashId: row.trashId, row })
+      } else if (row && row.ok === true && row.mode === 'purge') {
+        purgedChildren.push(childId)
       }
     }
     if (descendantFailure !== null) {
@@ -233,7 +244,9 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
       if (!checked.has(item.sessionId)) {
         checked.add(item.sessionId)
         outcomes.set(item.sessionId, { state: 'failed' })
-        const base = `not deleted because subagent session ${descendantFailure.sessionId} could not be deleted: ${descendantFailure.error}`
+        const base =
+          `not deleted because subagent session ${descendantFailure.sessionId} could not be deleted: ${descendantFailure.error}` +
+          purgedNote(purgedChildren)
         record(item.sessionId, {
           sessionId: item.sessionId,
           ok: false,
@@ -254,6 +267,9 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
       // 根失败：把已进回收站的子代理恢复回 sessions/，并回滚根预归档。
       const restoreFailures = await restoreTrashedChildren(processedChildren)
       if (preflight && typeof preflight.rollback === 'function') await preflight.rollback()
+      if (mode === 'purge' && purgedChildren.length > 0) {
+        rootRow.error = `${rootRow.error}${purgedNote(purgedChildren)}`
+      }
       if (restoreFailures.length > 0) {
         results.push({
           sessionId: item.sessionId,
@@ -265,6 +281,12 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
         })
       }
       continue
+    }
+    if (mode === 'purge' && rootRow && rootRow.ok === true && rootRow.degraded && purgedChildren.length > 0) {
+      rootRow.warnings = [
+        ...(Array.isArray(rootRow.warnings) ? rootRow.warnings : []),
+        `subagent session(s) were permanently removed before the root purge degraded: ${purgedChildren.join(', ')}`,
+      ]
     }
     const forks = Array.isArray(lineage.forks) ? lineage.forks : []
     const rewinds = Array.isArray(lineage.rewinds) ? lineage.rewinds : []

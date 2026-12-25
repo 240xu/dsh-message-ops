@@ -1,15 +1,17 @@
 /**
  * DSH 0.4 兼容 · package.json 兼容闸范围与 manifest 字段。
  *
- * 静态断言 manifest 声明支持 0.3 与 0.4；若本机存在只读安装的
- * 0.4.0-alpha.1 宿主（/tmp/dsh-0400a1），再离线调用它的兼容闸函数验证：
+ * 静态断言 manifest 声明支持 0.3 与 0.4；若存在 0.4 宿主（依次探测
+ * DSH_040_HOST、版本为 0.4.x 的 DSH_HOST），再离线调用它的兼容闸函数验证：
  * 0.3.0-rc.3 与 0.4.x 通过、0.5.0-alpha.1 被拒（engines.dsh 优先于 peers）。
- * 该 /tmp 目录在 CI 中不一定存在，缺失时跳过动态校验，仅保留范围断言。
+ * 缺失时显式 skip 动态校验、仅保留范围断言；CI 的 0.4 host-contract leg
+ * 通过 DSH_HOST 提供 0.4 宿主并断言 skip=0。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { pathToFileURL } from 'node:url'
+import { hostVersion } from './_host.js'
 
 const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const PREVIOUS_DSH_CLAUSES = ['^0.1.0-rc.6', '^0.2.0-rc.1', '^0.2.2-rc.5', '^0.2.3-alpha.3', '^0.3.0-alpha.1']
@@ -49,11 +51,30 @@ test('dsh manifest 删除死的 client.inject，保留 bundle.patch 与 client.p
   )
 })
 
-const OFFLINE_040_BOOT = '/tmp/dsh-0400a1/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js'
-const OFFLINE_PRESENT = fs.existsSync(OFFLINE_040_BOOT)
-const offlineSkip = OFFLINE_PRESENT ? false : `离线 0.4.0-alpha.1 宿主不存在（${OFFLINE_040_BOOT}），跳过动态兼容闸校验`
+/** 0.4 宿主候选：显式 DSH_040_HOST → DSH_HOST（仅当版本为 0.4.x）。 */
+function discover040Host() {
+  const explicit = process.env.DSH_040_HOST
+  if (explicit) {
+    const boot = `${explicit}/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js`
+    const version = hostVersion(explicit)
+    if (fs.existsSync(boot) && (!version || version.startsWith('0.4.'))) return { root: explicit, boot, source: 'DSH_040_HOST' }
+  }
+  const dshHost = process.env.DSH_HOST
+  if (dshHost && hostVersion(dshHost).startsWith('0.4.')) {
+    const boot = `${dshHost}/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js`
+    if (fs.existsSync(boot)) return { root: dshHost, boot, source: 'DSH_HOST' }
+  }
+  return null
+}
+
+const OFFLINE_040 = discover040Host()
+const OFFLINE_040_BOOT = OFFLINE_040 ? OFFLINE_040.boot : null
+const offlineSkip = OFFLINE_040
+  ? false
+  : '未发现 0.4 宿主（设置 DSH_040_HOST 或让 DSH_HOST 指向 0.4.x 宿主），跳过动态兼容闸校验'
 
 test('0.4 宿主兼容闸：0.3.0-rc.3 与 0.4.x 通过，0.5.0-alpha.1 被拒', { skip: offlineSkip }, async () => {
+  assert.match(hostVersion(OFFLINE_040.root), /^0\.4\./, `动态兼容闸必须在 0.4 宿主上执行，实际 ${OFFLINE_040.root} (${hostVersion(OFFLINE_040.root)})`)
   const { evaluatePluginCompatibility } = await import(pathToFileURL(OFFLINE_040_BOOT).href)
   assert.equal(typeof evaluatePluginCompatibility, 'function')
   for (const version of ['0.3.0-rc.3', '0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0', '0.4.9']) {

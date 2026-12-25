@@ -2234,6 +2234,9 @@ window.__ModuleLoader__.load({
               setLoadError(message)
               setState('error')
             }
+            // 0.80.3 审计：外部刷新失败时 markSearchStale 已把 hits 清空并置 loading；
+            // 这里必须重跑当前查询，否则搜索永久停在「搜索中…」。
+            invalidateSearchHits()
           }
         },
         [sid, t, invalidateSearchHits],
@@ -6283,6 +6286,25 @@ window.__ModuleLoader__.load({
       const confirmBoxRef = useRef(null)
       const discardFocusIntentRef = useRef(null)
 
+      /**
+       * 标记是否至少能渲染出一行（有待恢复轮或合法 range）。标记被外部刷新清空 /
+       * 变成不可渲染后，贴条会整体卸载；此时必须撤掉展开态与确认态，否则新标记
+       * 出现时会把上次未完成的 alertdialog 静默重新武装。
+       */
+      const markersRenderable = Array.isArray(markers)
+        ? markers.some(
+            m =>
+              (Array.isArray(m.pendingTurns) && m.pendingTurns.length > 0) ||
+              !!(m.range && Number.isSafeInteger(m.range.startSeq)),
+          )
+        : false
+      useEffect(() => {
+        if (markersRenderable) return
+        discardFocusIntentRef.current = null
+        setOpen(false)
+        setConfirmDiscard(false)
+      }, [markersRenderable])
+
       useEffect(() => {
         if (confirmDiscard) {
           const target = discardCancelRef.current || discardDangerRef.current
@@ -7569,12 +7591,14 @@ window.__ModuleLoader__.load({
         })
       // 0.7.0：点击时先**同步完成**配对（打标是异步 fetch 的结果，
       // 早先点在未打标的按钮上会静默失败 = 用户反馈的"点了没用"）。
-      /** 从块上读取合法的 seq；缺失 / 空串 / 非安全整数返回 null（不得把缺失当成 0）。 */
+      /** 从块上读取合法的 seq；缺失 / 空串 / 负数 / 非规范十进制整数返回 null（不得把缺失当成 0）。 */
       var seqOfBlock = block => {
         if (!block || typeof block.getAttribute !== 'function') return null
         const raw = block.getAttribute('data-mops-seq')
-        if (raw == null || String(raw).trim() === '') return null
-        const seq = Number(raw)
+        if (raw == null) return null
+        const text = String(raw).trim()
+        if (!/^\d+$/.test(text)) return null
+        const seq = Number(text)
         return Number.isSafeInteger(seq) ? seq : null
       }
       var runUserRevert = (btn, block) => {
@@ -10437,7 +10461,7 @@ window.__ModuleLoader__.load({
       }, ToastHost))
     }
 
-    return { apply, inject: ['slots'] }
+    return { apply, inject: ['slots'], __test: { Dialog } }
     })()
 
     // ── merged delete client plugin ──
@@ -11146,6 +11170,7 @@ window.__ModuleLoader__.load({
       error: null,
       loadedAt: 0,
       inflight: null,
+      queuedForce: null,
       subscribers: new Set(),
       timer: null,
       listeners: null,
@@ -11169,7 +11194,22 @@ window.__ModuleLoader__.load({
     /** 拉取回收站条目：并发共享单飞；force 绕过新鲜窗口（广播/兜底/手动 reload）。 */
     function loadTrashEntriesShared(options) {
       const force = !!(options && options.force)
-      if (__trashStore.inflight) return __trashStore.inflight
+      if (__trashStore.inflight) {
+        if (!force) return __trashStore.inflight
+        // 单飞进行中收到强制刷新（写盘广播/兜底/手动 reload）：不能直接复用旧请求，
+        // 否则旧快照落地后这次强制刷新被吞掉，新条目要等 5 分钟兜底或下一次事件。
+        if (__trashStore.queuedForce) return __trashStore.queuedForce
+        const prior = __trashStore.inflight
+        const queued = prior
+          .catch(() => {})
+          .then(() => {
+            if (__trashStore.queuedForce === queued) __trashStore.queuedForce = null
+            if (__trashStore.inflight === prior) __trashStore.inflight = null
+            return loadTrashEntriesShared({ force: true })
+          })
+        __trashStore.queuedForce = queued
+        return queued
+      }
       if (
         !force &&
         __trashStore.loadedAt > 0 &&
@@ -11681,6 +11721,9 @@ window.__ModuleLoader__.load({
         shadowKindOf,
         // 0.80.2：stage 叠加归属/撤销还原的纯函数测试面
         applyStageToRows,
+        // 0.80.3 审计：合并客户端 manager 确认框（报告 §5 指出缺少独立真执行测试）
+        managerDialog:
+          __mergedManagerClient && __mergedManagerClient.__test ? __mergedManagerClient.__test.Dialog : null,
       },
     }
   },

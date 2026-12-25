@@ -517,6 +517,9 @@
               setLoadError(message)
               setState('error')
             }
+            // 0.80.3 审计：外部刷新失败时 markSearchStale 已把 hits 清空并置 loading；
+            // 这里必须重跑当前查询，否则搜索永久停在「搜索中…」。
+            invalidateSearchHits()
           }
         },
         [sid, t, invalidateSearchHits],

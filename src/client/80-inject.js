@@ -658,12 +658,14 @@
         })
       // 0.7.0：点击时先**同步完成**配对（打标是异步 fetch 的结果，
       // 早先点在未打标的按钮上会静默失败 = 用户反馈的"点了没用"）。
-      /** 从块上读取合法的 seq；缺失 / 空串 / 非安全整数返回 null（不得把缺失当成 0）。 */
+      /** 从块上读取合法的 seq；缺失 / 空串 / 负数 / 非规范十进制整数返回 null（不得把缺失当成 0）。 */
       var seqOfBlock = block => {
         if (!block || typeof block.getAttribute !== 'function') return null
         const raw = block.getAttribute('data-mops-seq')
-        if (raw == null || String(raw).trim() === '') return null
-        const seq = Number(raw)
+        if (raw == null) return null
+        const text = String(raw).trim()
+        if (!/^\d+$/.test(text)) return null
+        const seq = Number(text)
         return Number.isSafeInteger(seq) ? seq : null
       }
       var runUserRevert = (btn, block) => {

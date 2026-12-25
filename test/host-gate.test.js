@@ -1,5 +1,5 @@
 /**
- * 用安装版宿主校验器（路径由 test/_host.js 自动探测，旧默认 /opt/dsh-0222）替代 sessionfix 夹具的官方闸契约。
+ * 用安装版宿主校验器（路径由 test/_host.js 自动探测：DSH_HOST 或 /opt/dsh-*）替代 sessionfix 夹具的官方闸契约。
  *
  * 三层口径：
  *   1. 格式层  assertV4RowAdmission + sessionFormatCatalog.restore + restoreReleasedV4Artifact
@@ -17,9 +17,9 @@ import { buildMarkerEvent, buildRestoreNoticeEvent, buildReplayEvent } from '../
 import { findHost, loadHostModules, restoreDetachedSession } from './_host.js'
 
 const HOST_INFO = findHost()
-const HOST = HOST_INFO.root ?? (process.env.DSH_HOST || '/opt/dsh-0222')
-const HOST_PRESENT = existsSync(`${HOST}/node_modules/@deepseek-ai/dsh-session/lib/index.js`)
-const hostSkip = HOST_PRESENT ? false : `host checkout not found: ${HOST} (set DSH_HOST)`
+const HOST = HOST_INFO.root
+const HOST_PRESENT = !!HOST && existsSync(`${HOST}/node_modules/@deepseek-ai/dsh-session/lib/index.js`)
+const hostSkip = HOST_PRESENT ? false : `host checkout not found: ${HOST ?? 'null'} (set DSH_HOST)`
 
 let sessionFormatCatalog, restoreReleasedV4Artifact, assertV4RowAdmission
 let KNOWN_SESSION_EVENT_TYPES, adoptSessionEvent, foldSurface, Session, checkSessionLog, ArraySessionData

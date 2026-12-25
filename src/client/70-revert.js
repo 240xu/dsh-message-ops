@@ -205,6 +205,25 @@
       const confirmBoxRef = useRef(null)
       const discardFocusIntentRef = useRef(null)
 
+      /**
+       * 标记是否至少能渲染出一行（有待恢复轮或合法 range）。标记被外部刷新清空 /
+       * 变成不可渲染后，贴条会整体卸载；此时必须撤掉展开态与确认态，否则新标记
+       * 出现时会把上次未完成的 alertdialog 静默重新武装。
+       */
+      const markersRenderable = Array.isArray(markers)
+        ? markers.some(
+            m =>
+              (Array.isArray(m.pendingTurns) && m.pendingTurns.length > 0) ||
+              !!(m.range && Number.isSafeInteger(m.range.startSeq)),
+          )
+        : false
+      useEffect(() => {
+        if (markersRenderable) return
+        discardFocusIntentRef.current = null
+        setOpen(false)
+        setConfirmDiscard(false)
+      }, [markersRenderable])
+
       useEffect(() => {
         if (confirmDiscard) {
           const target = discardCancelRef.current || discardDangerRef.current

@@ -2,64 +2,22 @@
  * 宿主校验器契约：edit marker（opsMarker = message-ops/edit/v1）必须通过
  * DSH 宿主的格式层 / 运行时层 / 模型层校验，且 marker 正文仍不得进入 message.content。
  *
- * 独立实现轻量 host loader（不依赖 test/_host.js，避免与其它并行改动冲突）：
- *   - 优先 DSH_HOST；否则 /opt/dsh-0300rc（0.3.0-rc.3）；
- *   - 若 /tmp/dsh-0400a1（0.4.0-alpha.1 只读安装）存在，再额外验一遍；
- *   - 宿主缺失时 skip（不硬红 CI）。
+ * 宿主由 test/_host.js 探测（DSH_HOST 优先，其次 /opt/dsh-*）；只校验当前宿主，
+ * 多宿主由 CI matrix 分别设置 DSH_HOST 各跑一遍。宿主缺失时显式 skip，CI 的
+ * host-contract job 断言 skip=0。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { pathToFileURL } from 'node:url'
 import { buildMarkerEvent } from '../src/ops-core.js'
+import { findHost, loadHostModules, restoreDetachedSession } from './_host.js'
 
-const PRIMARY = process.env.DSH_HOST || '/opt/dsh-0300rc'
-const ALT = '/tmp/dsh-0400a1'
-
-/** 宿主根目录是否具备全部校验器包。 */
-function hostReady(root) {
-  if (!root) return false
-  const base = `${root}/node_modules/@deepseek-ai`
-  return (
-    existsSync(`${base}/dsh-session/lib/index.js`) &&
-    existsSync(`${base}/dsh-session-format-catalog/lib/index.js`) &&
-    existsSync(`${base}/dsh-session-format-v3-to-v4/lib/index.js`)
-  )
-}
-
-/** 轻量加载宿主校验模块（0.3+ foldSurface/Session 在 dsh-session-store，旧宿主回退 dsh-session）。 */
-async function loadHost(root) {
-  const base = `${root}/node_modules/@deepseek-ai`
-  const load = rel => import(pathToFileURL(`${base}/${rel}`).href)
-  const session = await load('dsh-session/lib/index.js')
-  const storeRel = 'dsh-session-store/lib/index.js'
-  const store = existsSync(`${base}/${storeRel}`) ? await load(storeRel) : {}
-  const dataRel = 'dsh-session-data/lib/index.js'
-  const sessionData = existsSync(`${base}/${dataRel}`) ? await load(dataRel) : {}
-  const { sessionFormatCatalog } = await load('dsh-session-format-catalog/lib/index.js')
-  const { restoreReleasedV4Artifact, assertV4RowAdmission } = await load('dsh-session-format-v3-to-v4/lib/index.js')
-  return {
-    sessionFormatCatalog,
-    restoreReleasedV4Artifact,
-    assertV4RowAdmission,
-    KNOWN_SESSION_EVENT_TYPES: session.KNOWN_SESSION_EVENT_TYPES,
-    adoptSessionEvent: session.adoptSessionEvent,
-    foldSurface: store.foldSurface ?? session.foldSurface,
-    Session: store.Session ?? session.Session,
-    checkSessionLog: session.checkSessionLog,
-    ArraySessionData: sessionData.ArraySessionData,
-  }
-}
-
-/** 构造 detached 的恢复态 Session（0.3+ 用 fromData，旧宿主回退 fromRestore）。 */
-function restoreDetachedSession(host, header, events, inheritedEventCount = 0) {
-  if (typeof host.Session.fromRestore === 'function') {
-    return host.Session.fromRestore(header.id, events, header, inheritedEventCount, 'detached')
-  }
-  const log = host.checkSessionLog(header.id, header, events, inheritedEventCount, 'snapshot')
-  const data = new host.ArraySessionData(log, undefined)
-  return host.Session.fromData(data, { mode: 'restore' })
-}
+const HOST_INFO = findHost()
+const HOST = HOST_INFO.root
+const hostSkip =
+  HOST && existsSync(`${HOST}/node_modules/@deepseek-ai/dsh-session/lib/index.js`)
+    ? false
+    : `host checkout not found: ${HOST ?? 'null'} (set DSH_HOST)`
 
 const HEADER = { type: 'session', version: 4, id: 'host-gate-edit', createdAt: 1, isSeeded: false, delegationDepth: 0 }
 const TEXT = 'You are a helpful assistant.'
@@ -194,17 +152,7 @@ function assertEditMarkerPasses(host) {
   assert.throws(() => validate(host, synthetic([bad])), /protected system head/)
 }
 
-const primarySkip = hostReady(PRIMARY) ? false : `host checkout not found: ${PRIMARY} (set DSH_HOST)`
-test('host gate: edit marker 通过宿主 0.3+ 格式/运行时/模型三层校验', { skip: primarySkip }, async () => {
-  const host = await loadHost(PRIMARY)
-  assertEditMarkerPasses(host)
-})
-
-const altSkip =
-  !hostReady(ALT) || ALT === PRIMARY
-    ? `optional 0.4.0-alpha.1 host not available: ${ALT}`
-    : false
-test('host gate: edit marker 同样通过 0.4.0-alpha.1 校验（若已安装）', { skip: altSkip }, async () => {
-  const host = await loadHost(ALT)
+test('host gate: edit marker 通过当前宿主 0.3+ 格式/运行时/模型三层校验', { skip: hostSkip }, async () => {
+  const host = await loadHostModules(HOST)
   assertEditMarkerPasses(host)
 })

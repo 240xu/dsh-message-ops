@@ -1554,7 +1554,7 @@
       }, ToastHost))
     }
 
-    return { apply, inject: ['slots'] }
+    return { apply, inject: ['slots'], __test: { Dialog } }
     })()
 
     // ── merged delete client plugin ──

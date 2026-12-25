@@ -31,8 +31,8 @@ if (process.env.SESSIONFIX_CONTRACT === '1') {
 // 0.33.6：没有 sessionfix 时改用安装版宿主的格式/运行时闸 + UI 层校验。
 if (!officialValidate) {
   const HOST_INFO = findHost()
-  const HOST = HOST_INFO.root ?? (process.env.DSH_HOST || '/opt/dsh-0222')
-  const HOST_PRESENT = existsSync(`${HOST}/node_modules/@deepseek-ai/dsh-session/lib/index.js`)
+  const HOST = HOST_INFO.root
+  const HOST_PRESENT = !!HOST && existsSync(`${HOST}/node_modules/@deepseek-ai/dsh-session/lib/index.js`)
   if (HOST_PRESENT) {
     const { sessionFormatCatalog, restoreReleasedV4Artifact, assertV4RowAdmission, KNOWN_SESSION_EVENT_TYPES, adoptSessionEvent } = await loadHostModules(HOST)
     officialValidate = packed => {

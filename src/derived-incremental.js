@@ -30,9 +30,10 @@
  * @module dsh-message-ops/derived-incremental
  */
 
-import { MAX_SPAN, buildRestoreIndex, expandSourceSeqs, restoreProgressFromIndex } from './ops-core.js'
+import { MAX_SPAN, buildRestoreIndex, restoreProgressFromIndex } from './ops-core.js'
 import {
   computeShadowAttribution,
+  expandEditSourceSeqs,
   listMessages,
   looksLikeEditMarker,
   looksLikeOwnMarker,
@@ -320,6 +321,7 @@ function applyInternal(derived, batch, ctx) {
   let foldNodes = null
   const takeNodes = () => foldNodes ?? (foldNodes = state.foldNodes.slice())
   const markerFoldShadowed = new Map() // marker seq → fold 命中时的遮蔽节点数组；null = 折叠未命中（走凭据/数值回退）
+  const foldExpansionBudget = { used: Number.isSafeInteger(state.foldExpansionUsed) ? state.foldExpansionUsed : 0 }
   for (const e of batch) {
     if (!e || typeof e.seq !== 'number' || !Number.isSafeInteger(e.seq)) continue
     const range = readReplaceOp(e)
@@ -327,20 +329,30 @@ function applyInternal(derived, batch, ctx) {
       const nodes = takeNodes()
       const startIdx = nodes.indexOf(range.startSeq)
       const endIdx = nodes.indexOf(range.endSeq)
+      // 反向区间与 foldSurfaceNodes 同步：先用读侧统一展开口径消费凭据（pair/去重/
+      // 单事件与全事件预算），再决定是否节点序切片/回退。
+      let credential = null
+      if (range.startSeq > range.endSeq) {
+        try {
+          credential = expandEditSourceSeqs(e.sourceEventSeqs, foldExpansionBudget)
+        } catch (error) {
+          throw new NotIncrementalError('marker sourceEventSeqs cannot be expanded', { cause: error, details: { seq: e.seq } })
+        }
+      }
       if (startIdx !== -1 && endIdx !== -1 && startIdx <= endIdx) {
         markerFoldShadowed.set(e.seq, nodes.slice(startIdx, endIdx + 1))
         nodes.splice(startIdx, endIdx - startIdx + 1, e.seq)
       } else {
         // 端点不在节点表上：与 foldSurfaceNodes 同款回退（forward 按数值剔除，
-        // reverse 按 sourceEventSeqs 剔除），绝不 throw。
+        // reverse 按展开后的 sourceEventSeqs 剔除），绝不 throw。
         if (range.startSeq <= range.endSeq) {
           const kept = nodes.filter(q => q < range.startSeq || q > range.endSeq)
           kept.push(e.seq)
           nodes.length = 0
           nodes.push(...kept)
         } else {
-          const src = Array.isArray(e.sourceEventSeqs) ? e.sourceEventSeqs : []
-          const removed = new Set(src.filter(q => Number.isSafeInteger(q)))
+          const removed = new Set()
+          for (const s of credential || []) if (s < e.seq) removed.add(s)
           const kept = nodes.filter(q => !removed.has(q))
           kept.push(e.seq)
           nodes.length = 0
@@ -369,21 +381,20 @@ function applyInternal(derived, batch, ctx) {
     const range = readReplaceOp(e)
     let shadowedList = Array.isArray(markerFoldShadowed.get(e.seq)) ? markerFoldShadowed.get(e.seq) : null
     if (!shadowedList) {
-      // markerShadowedSeqs 的第二/第三优先级：sourceEventSeqs 凭据 → 数值区间。
-      let src = null
-      if (Array.isArray(e.sourceEventSeqs)) {
-        try {
-          src = expandSourceSeqs(e.sourceEventSeqs)
-        } catch (error) {
-          throw new NotIncrementalError('marker sourceEventSeqs cannot be expanded', { cause: error, details: { seq: e.seq } })
-        }
-      }
-      if (src && src.length > 0) {
-        shadowedList = src.filter(q => q < e.seq)
-      } else if (range.startSeq <= range.endSeq) {
+      // 与 markerShadowedSeqs 同口径：正向按数值区间（凭据不得缩小/扩大），反向按
+      // sourceEventSeqs 读侧宽松展开（pair/去重/预算；畸形条目忽略）。
+      if (range.startSeq <= range.endSeq) {
         if (range.endSeq - range.startSeq > MAX_SPAN) fail('marker range exceeds MAX_SPAN', { seq: e.seq })
         shadowedList = []
         for (let q = range.startSeq; q <= range.endSeq; q += 1) shadowedList.push(q)
+      } else if (Array.isArray(e.sourceEventSeqs)) {
+        let src = null
+        try {
+          src = expandEditSourceSeqs(e.sourceEventSeqs)
+        } catch (error) {
+          throw new NotIncrementalError('marker sourceEventSeqs cannot be expanded', { cause: error, details: { seq: e.seq } })
+        }
+        if (src.length > 0) shadowedList = src.filter(q => q < e.seq)
       }
     }
     // restoreProgressFromIndex 的候选集口径：遮蔽集优先，判定不了才退回数值区间；
@@ -564,6 +575,7 @@ function applyInternal(derived, batch, ctx) {
     syntheticTurns: finalSyntheticTurns,
     candidates,
     foldNodes: foldNodes ?? state.foldNodes,
+    foldExpansionUsed: foldExpansionBudget.used,
     markers: noticesByMarker.size > 0 || newMarkers.length > 0 ? markerProgress : state.markers,
     markerRowSeqs: newMarkerSeqs.size ? new Set([...state.markerRowSeqs, ...newMarkerSeqs]) : state.markerRowSeqs,
     editShadowed: nextEditShadowed,
@@ -669,6 +681,7 @@ function buildState(derived, events) {
     syntheticTurns,
     candidates: index.candidates,
     foldNodes: index.fold.nodes,
+    foldExpansionUsed: Number.isSafeInteger(index.fold.expansionUsed) ? index.fold.expansionUsed : 0,
     markers,
     markerRowSeqs,
     editShadowed: attribution.editShadowed,

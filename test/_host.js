@@ -1,20 +1,36 @@
 /**
  * 定位安装版 DSH 宿主（校验器来源）。
  *
- * 0.37.1：宿主升级会换目录（/opt/dsh-0222 → /opt/dsh-0233 → /opt/dsh-0300rc …），
- * 写死路径会让「用真实宿主校验器」的测试悄悄变成 skip。这里按 env → 最新
- * /opt/dsh-<ver>（数字前缀越大越新，同数字按 mtime/名字）→ 已知旧路径的顺序探测。
+ * 0.37.1：宿主升级会换目录，写死路径会让「用真实宿主校验器」的测试悄悄变成 skip。
+ * 这里按 env（DSH_HOST）→ /opt/dsh-*（数字前缀越大越新，同数字按 mtime/名字）的顺序探测。
  */
 import fs from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-function versionOf(dir) {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(`${dir}/node_modules/@deepseek-ai/dsh/package.json`, 'utf8'))
-    return String(pkg.version || '')
-  } catch {
-    return ''
+/**
+ * 读取宿主版本。
+ *
+ * 完整安装可从 `@deepseek-ai/dsh/package.json` 读到；CI 只安装契约测试需要的
+ * 子包集合（约 35MB，完整 `@deepseek-ai/dsh` 约 860MB），没有 `dsh` 顶层包时
+ * 回退到同一版本线的 `dsh-session` / `dsh-session-format-v3-to-v4`。
+ * @param {string|null} root 宿主安装前缀
+ * @returns {string} 版本号或空串
+ */
+export function hostVersion(root) {
+  if (!root) return ''
+  for (const rel of [
+    'node_modules/@deepseek-ai/dsh/package.json',
+    'node_modules/@deepseek-ai/dsh-session/package.json',
+    'node_modules/@deepseek-ai/dsh-session-format-v3-to-v4/package.json',
+  ]) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(`${root}/${rel}`, 'utf8'))
+      if (pkg.version) return String(pkg.version)
+    } catch {
+      /* 尝试下一个候选包 */
+    }
   }
+  return ''
 }
 
 function candidates() {
@@ -43,12 +59,9 @@ function candidates() {
     })
     .filter(Boolean)
   dirs.sort((a, b) => b.code - a.code || b.mtime - a.mtime || (a.name < b.name ? 1 : a.name > b.name ? -1 : 0))
-  const seen = new Set()
   for (const d of dirs) {
-    seen.add(d.full)
     out.push(d.full)
   }
-  if (!seen.has('/opt/dsh-0222')) out.push('/opt/dsh-0222')
   return out
 }
 
@@ -59,9 +72,13 @@ function candidates() {
 export function findHost() {
   for (const root of candidates()) {
     if (!root) continue
-    const validators = `${root}/node_modules/@deepseek-ai/dsh-session-format-v3-to-v4/lib/index.js`
-    if (!fs.existsSync(validators)) continue
-    return { root, version: versionOf(root), hasValidators: true }
+    const base = `${root}/node_modules/@deepseek-ai`
+    const ready =
+      fs.existsSync(`${base}/dsh-session/lib/index.js`) &&
+      fs.existsSync(`${base}/dsh-session-format-catalog/lib/index.js`) &&
+      fs.existsSync(`${base}/dsh-session-format-v3-to-v4/lib/index.js`)
+    if (!ready) continue
+    return { root, version: hostVersion(root), hasValidators: true }
   }
   return { root: null, version: '', hasValidators: false }
 }

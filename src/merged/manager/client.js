@@ -1566,6 +1566,6 @@ window.__ModuleLoader__.load({
       }, ToastHost))
     }
 
-    return { apply, inject: ['slots'] }
+    return { apply, inject: ['slots'], __test: { Dialog } }
   },
 })

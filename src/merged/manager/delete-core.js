@@ -167,6 +167,58 @@ function errorText(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
+function isOwnedError(error) {
+  return Boolean(error && (error.name === 'SessionAlreadyOwnedError' || error.code === 'SESSION_ALREADY_OWNED'))
+}
+
+function writerHeldError(detached) {
+  return new OpsError(
+    detached
+      ? 'session is held by an active writer; the live session view was detached to release its writer and the session files were left in place — stop the other writer (another host or reservation) and retry'
+      : 'session is held by an active writer; stop it and retry',
+    409,
+    'session-writer-held',
+  )
+}
+
+/** 已永久删除子代理的不可逆部分成功说明。 */
+function deletedChildrenNote(deletedChildren) {
+  return deletedChildren.length > 0
+    ? `; previously deleted subagent session(s) were permanently removed: ${deletedChildren.join(', ')}`
+    : ''
+}
+
+/**
+ * Non-mutating check whether a live session can be detached before any
+ * subagent is permanently removed. Mirrors `detachLive`'s feature detection.
+ * @param ctx - plugin context.
+ * @param id - session id.
+ * @returns `{live, canDetach}`.
+ */
+function liveDetachState(ctx, id) {
+  const sessions = serviceOf(ctx, 'sessions')
+  if (sessions === undefined || typeof sessions.get !== 'function') return { live: false, canDetach: false }
+  let live = false
+  for (const variant of variantsOf(id)) {
+    let session
+    try {
+      session = sessions.get(variant)
+    } catch {
+      continue
+    }
+    if (session === undefined || session === null) continue
+    live = true
+    if (typeof sessions.liveEntryFor !== 'function' || typeof sessions.detachEntered !== 'function') continue
+    try {
+      const entry = sessions.liveEntryFor(session)
+      if (entry !== undefined && entry !== null) return { live: true, canDetach: true }
+    } catch {
+      // The other spelling may still own a live entry.
+    }
+  }
+  return { live, canDetach: false }
+}
+
 /**
  * Delete stored history through 0.4's `sessionPersistence.reserveDeletion`
  * when the service exposes it. Returns the reserved id, or `null` on a 0.3
@@ -175,9 +227,11 @@ function errorText(error) {
  * @param ctx - plugin context.
  * @param id - session id.
  * @param signal - optional cancellation for the reservation.
+ * @param retryOwnClose - retry a transient `SessionAlreadyOwnedError` left by
+ *   the just-detached live writer's asynchronous close (0.4 JSONL backend).
  * @returns the reserved id, or `null` when the host has no `reserveDeletion`.
  */
-async function deleteStoredViaReservation(ctx, id, signal) {
+async function deleteStoredViaReservation(ctx, id, signal, retryOwnClose = false) {
   const persistence = serviceOf(ctx, 'sessionPersistence')
   if (persistence === undefined || typeof persistence.reserveDeletion !== 'function') return null
   let target = id
@@ -194,25 +248,29 @@ async function deleteStoredViaReservation(ctx, id, signal) {
     }
   }
   let reservation
-  try {
-    reservation = await persistence.reserveDeletion(target, signal !== undefined ? { signal } : undefined)
-  } catch (error) {
-    if (error && (error.code === 'SESSION_DELETE_UNSUPPORTED' || /SESSION_DELETE_UNSUPPORTED/.test(errorText(error)))) {
-      throw new OpsError('this session store does not support deletion', 501, 'delete-unsupported')
+  const attempts = retryOwnClose ? 10 : 1
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      reservation = await persistence.reserveDeletion(target, signal !== undefined ? { signal } : undefined)
+      break
+    } catch (error) {
+      if (isOwnedError(error) && attempt + 1 < attempts && !(signal && signal.aborted)) {
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 25))
+        continue
+      }
+      if (error && (error.code === 'SESSION_DELETE_UNSUPPORTED' || /SESSION_DELETE_UNSUPPORTED/.test(errorText(error)))) {
+        throw new OpsError('this session store does not support deletion', 501, 'delete-unsupported')
+      }
+      if (isOwnedError(error)) throw writerHeldError(retryOwnClose)
+      throw new OpsError(`session deletion could not be reserved: ${errorText(error)}`, 500, 'delete-reserve-failed')
     }
-    if (error && (error.name === 'SessionAlreadyOwnedError' || error.code === 'SESSION_ALREADY_OWNED')) {
-      throw new OpsError('session is held by an active writer; stop it and retry', 409, 'session-writer-held')
-    }
-    throw new OpsError(`session deletion could not be reserved: ${errorText(error)}`, 500, 'delete-reserve-failed')
   }
   let deleted = false
   try {
     await reservation.delete()
     deleted = true
   } catch (error) {
-    if (error && (error.name === 'SessionAlreadyOwnedError' || error.code === 'SESSION_ALREADY_OWNED')) {
-      throw new OpsError('session is held by an active writer; stop it and retry', 409, 'session-writer-held')
-    }
+    if (isOwnedError(error)) throw writerHeldError(retryOwnClose)
     throw new OpsError(`session deletion failed: ${errorText(error)}`, 500, 'delete-failed')
   } finally {
     if (!deleted && reservation && typeof reservation.release === 'function') {
@@ -372,6 +430,27 @@ export async function deleteSession(ctx, rawId, opts) {
 export async function deleteSessionUnderLock(ctx, rawId, opts) {
   const id = assertSessionId(rawId)
   if (!(await sessionExists(ctx, id))) throw new OpsError('session not found', 404, 'session-not-found')
+  // Preflight the root's live-detach capability before removing any subagent:
+  // a root that stays loaded cannot lose its hidden subagents irreversibly.
+  const liveState = liveDetachState(ctx, id)
+  if (liveState.live && !liveState.canDetach) {
+    const stopped = await stopAgent(ctx, id)
+    const flushed = await flushLive(ctx, id)
+    return {
+      sessionId: id,
+      stopped,
+      flushed,
+      detached: false,
+      dirRemoved: false,
+      projRemoved: false,
+      workspaceRemoved: false,
+      dirs: [],
+      degraded: 'detach-unavailable',
+      warnings: [
+        'this host keeps the session loaded in memory and exposes no working detach primitive; its files were left in place',
+      ],
+    }
+  }
   // 0.78.0: subagent descendants are part of the session tree. Deleting a parent
   // must not leave hidden subagent sessions orphaned on disk. Descendants go
   // first (deepest first); if one fails the parent stays so the user can retry.
@@ -386,7 +465,7 @@ export async function deleteSessionUnderLock(ctx, rawId, opts) {
       })
       if (child && child.degraded) {
         throw new OpsError(
-          `subagent session ${childId} is still loaded by the host and could not be detached; the parent session was left in place`,
+          `subagent session ${childId} is still loaded by the host and could not be detached; the parent session was left in place${deletedChildrenNote(cascaded)}`,
           409,
           'delete-cascade-degraded',
         )
@@ -397,56 +476,72 @@ export async function deleteSessionUnderLock(ctx, rawId, opts) {
       if (error instanceof OpsError && error.code === 'delete-cascade-degraded') throw error
       const status = error && Number.isSafeInteger(error.status) ? error.status : 500
       const message = error && error.message ? error.message : String(error)
-      throw new OpsError(`failed to delete subagent session ${childId}: ${message}`, status, 'delete-cascade-failed')
+      throw new OpsError(
+        `failed to delete subagent session ${childId}: ${message}${deletedChildrenNote(cascaded)}`,
+        status,
+        'delete-cascade-failed',
+      )
     }
   }
-  const stopped = await stopAgent(ctx, id)
-  const flushed = await flushLive(ctx, id)
-  const { live, detached } = detachLive(ctx, id)
-  if (live && !detached) {
+  try {
+    const stopped = await stopAgent(ctx, id)
+    const flushed = await flushLive(ctx, id)
+    const { live, detached } = detachLive(ctx, id)
+    if (live && !detached) {
+      return {
+        sessionId: id,
+        stopped,
+        flushed,
+        detached: false,
+        dirRemoved: false,
+        projRemoved: false,
+        workspaceRemoved: false,
+        dirs: [],
+        degraded: 'detach-unavailable',
+        warnings: [
+          'this host keeps the session loaded in memory and exposes no working detach primitive; its files were left in place',
+          ...(cascaded.length > 0
+            ? [`subagent session(s) were permanently deleted before the root deletion degraded: ${cascaded.join(', ')}`]
+            : []),
+        ],
+        ...(cascaded.length > 0 ? { cascaded } : {}),
+      }
+    }
+    // A live detach makes the persistence writer close asynchronously; retry
+    // the request briefly so that close does not surface as a writer conflict.
+    const reservedId = await deleteStoredViaReservation(ctx, id, opts && opts.signal, detached)
+    const firstPass = await removeDirs(id)
+    const projRemoved = await stripProjection(ctx, id)
+    // The store's dispose path can materialize the log again after the first
+    // removal; sweep twice more and then verify before touching accounting.
+    const secondPass = await removeDirs(id)
+    await new Promise((resolveTurn) => setImmediate(resolveTurn))
+    const thirdPass = await removeDirs(id)
+    const remaining = await findSessionDirs(id)
+    if (remaining.length > 0) {
+      throw new OpsError(`session files could not be fully removed: ${remaining.join(', ')}`, 500, 'remove-failed')
+    }
+    const workspaceRemoved = await stripWorkspaceAccounting(ctx, id)
+    const dirRemoved = firstPass.removed || secondPass.removed || thirdPass.removed || reservedId !== null
+    if (!dirRemoved && !projRemoved && !detached && !workspaceRemoved) {
+      throw new OpsError('session not found', 404, 'session-not-found')
+    }
     return {
       sessionId: id,
       stopped,
       flushed,
-      detached: false,
-      dirRemoved: false,
-      projRemoved: false,
-      workspaceRemoved: false,
-      dirs: [],
-      degraded: 'detach-unavailable',
-      warnings: [
-        'this host keeps the session loaded in memory and exposes no working detach primitive; its files were left in place',
-      ],
+      detached,
+      dirRemoved,
+      projRemoved,
+      workspaceRemoved,
+      dirs: firstPass.dirs,
       ...(cascaded.length > 0 ? { cascaded } : {}),
     }
-  }
-  const reservedId = await deleteStoredViaReservation(ctx, id, opts && opts.signal)
-  const firstPass = await removeDirs(id)
-  const projRemoved = await stripProjection(ctx, id)
-  // The store's dispose path can materialize the log again after the first
-  // removal; sweep twice more and then verify before touching accounting.
-  const secondPass = await removeDirs(id)
-  await new Promise((resolveTurn) => setImmediate(resolveTurn))
-  const thirdPass = await removeDirs(id)
-  const remaining = await findSessionDirs(id)
-  if (remaining.length > 0) {
-    throw new OpsError(`session files could not be fully removed: ${remaining.join(', ')}`, 500, 'remove-failed')
-  }
-  const workspaceRemoved = await stripWorkspaceAccounting(ctx, id)
-  const dirRemoved = firstPass.removed || secondPass.removed || thirdPass.removed || reservedId !== null
-  if (!dirRemoved && !projRemoved && !detached && !workspaceRemoved) {
-    throw new OpsError('session not found', 404, 'session-not-found')
-  }
-  return {
-    sessionId: id,
-    stopped,
-    flushed,
-    detached,
-    dirRemoved,
-    projRemoved,
-    workspaceRemoved,
-    dirs: firstPass.dirs,
-    ...(cascaded.length > 0 ? { cascaded } : {}),
+  } catch (error) {
+    if (cascaded.length > 0 && error instanceof Error) {
+      error.message = `${error.message}${deletedChildrenNote(cascaded)}`
+    }
+    throw error
   }
 }
 /**
