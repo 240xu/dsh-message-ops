@@ -165,7 +165,8 @@ test('合并路由 CLI 改坏必红：删掉 README `/session-manager/api` 行 �
   const readmeFile = path.join(root, 'README.md')
   const original = fs.readFileSync(readmeFile, 'utf8')
   const lines = original.split('\n')
-  const index = lines.findIndex(line => line.includes('`/session-manager/api`'))
+  // 只认端点表行（README 正文/变更摘要也可能提到 `/session-manager/api`）。
+  const index = lines.findIndex(line => line.trim().startsWith('|') && line.includes('`/session-manager/api`'))
   assert.ok(index >= 0, 'fixture drifted: README 里找不到 `/session-manager/api` 端点行')
 
   const clean = runGate(root)
