@@ -60,7 +60,8 @@ export function normalizeBatchItems(raw) {
  *
  * @param {object} ctx 插件 ctx
  * @param {{items: Array<{sessionId: string, expectedTitle: string}>, cascade?: boolean, opId?: string}} body 归一化后的请求体
- * @param {{signal?: AbortSignal}} [opts] 透传给写路径（断连取消排队）
+ * @param {{signal?: AbortSignal, maxSessions?: number}} [opts] 透传给写路径（断连取消排队）；
+ *   `maxSessions` 可注入谱系扫描上限（测试/嵌入用，默认 `MAX_SCAN_SESSIONS`）
  * 汇总字段口径（每个请求项只归入一个终态，`deleted + failed + skipped + degraded = total`）：
  *   · `total`           请求的根 items 数（去重后）；
  *   · `deleted`         请求项中成功删除的数量（含经级联被删的请求项与 deferred 项），
@@ -68,6 +69,7 @@ export function normalizeBatchItems(raw) {
  *   · `deferred`        请求项中进入延后删除（pending-move）的数量（`deleted` 的子集）；
  *   · `failed`          请求项中失败的数量（同一请求项根+子代理链路失败只计一次）；
  *   · `skipped`         请求项中未独立处理（已随其它请求项级联、或已不存在）的数量；
+ *                       根失败后被恢复的请求子代理会按自身请求重新执行，不再归入 skipped；
  *   · `cascaded`        本次真正删除的 descendant 行数（含同时属于请求项的 descendant）；
  *   · `forks` / `rewinds` / `sides` 未连带删除的独立会话数量，按 origin 分类；
  *   · `degraded`        请求项中因 live 无法摘除而未改动文件的数量；
@@ -80,10 +82,13 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
   const mode = body && body.mode === 'purge' ? 'purge' : 'trash'
   // 一次请求只建一次谱系索引：枚举要扫整个 sessions 根（读 headers，不解压正文），
   // 逐条重建会把 200 条的开销乘 200。
-  const index = cascade ? buildLineageIndex() : null
+  const maxSessions =
+    opts && Number.isSafeInteger(opts.maxSessions) && opts.maxSessions > 0 ? opts.maxSessions : undefined
+  const index = cascade ? buildLineageIndex(maxSessions === undefined ? undefined : { maxSessions }) : null
   const results = []
   const deleted = new Set()
   const checked = new Set()
+  const requested = new Set(items.map(item => item.sessionId))
   /** @type {Map<string, {state:'deleted'|'failed'|'skipped'|'degraded', deferred?:boolean}>} */
   const outcomes = new Map()
 
@@ -171,7 +176,15 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
           row.restored = true
           delete row.trashId
         }
-        outcomes.set(item.sessionId, { state: 'skipped' })
+        if (requested.has(item.sessionId)) {
+          // 该子代理同时也是用户显式请求的条目：恢复回磁盘后必须按它自己的请求
+          // 重新执行，不能因为曾被级联处理过（checked/deleted）就静默 skipped。
+          deleted.delete(item.sessionId)
+          checked.delete(item.sessionId)
+          outcomes.delete(item.sessionId)
+        } else {
+          outcomes.set(item.sessionId, { state: 'skipped' })
+        }
       } catch {
         failures.push(item.sessionId)
       }
@@ -330,7 +343,6 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
     if (row.kind === 'warning') continue
     if (row.ok === true && row.role === 'descendant') summary.cascaded += 1
   }
-  const requested = new Set(items.map(item => item.sessionId))
   for (const sessionId of requested) {
     const outcome = outcomes.get(sessionId)
     if (!outcome) {

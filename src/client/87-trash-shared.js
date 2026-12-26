@@ -89,12 +89,19 @@
           })
         }
         void refresh()
-        const onChanged = () => refresh()
+        // 只有偏好变化（或无 kind 的旧事件）才重读 /prefs；删会话/回滚等广播
+        // 由各自的订阅者处理，这里重读只会多打一发 GET。
+        const onChanged = event => {
+          const detail = event && event.detail
+          if (detail && detail.kind && detail.kind !== 'prefs') return
+          refresh()
+        }
         window.addEventListener(CHANGED_EVENT, onChanged)
         // 只在「偏好变化」的广播上重读：回收站的增删由 `useTrashEntries` 订阅并重读，
         // 两处都订阅会让一次广播变成两次防抖投递（胶囊测试实测 2 ≠ 1）。
         const offXtab = subscribeXtabChanges(change => {
-          if (change && change.kind === 'prefs') refresh()
+          if (change && change.kind && change.kind !== 'prefs') return
+          refresh()
         })
         return () => {
           alive = false

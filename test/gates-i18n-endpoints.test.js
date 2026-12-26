@@ -61,6 +61,10 @@ function makeSandbox(t) {
     if (name.endsWith('.js')) fs.copyFileSync(path.join(clientDir, name), path.join(root, 'src', 'client', name))
   }
   fs.copyFileSync(path.join(ROOT, 'src', 'index.js'), path.join(root, 'src', 'index.js'))
+  fs.mkdirSync(path.join(root, 'src', 'merged', 'manager'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'src', 'merged', 'delete'), { recursive: true })
+  fs.copyFileSync(path.join(ROOT, 'src', 'merged', 'manager', 'index.js'), path.join(root, 'src', 'merged', 'manager', 'index.js'))
+  fs.copyFileSync(path.join(ROOT, 'src', 'merged', 'delete', 'index.js'), path.join(root, 'src', 'merged', 'delete', 'index.js'))
   fs.copyFileSync(path.join(ROOT, 'README.md'), path.join(root, 'README.md'))
   return root
 }

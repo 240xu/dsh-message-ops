@@ -50,11 +50,13 @@ export function isDeletionResidue(name) {
  * 扫一遍 sessions 根，建立「会话 id → 头部信息」与「父 id → 子 id[]」两张表。
  *
  * 只读 header（不解压事件），单个会话读失败就跳过（不阻断整次枚举）。
- * @param {{root?: string}} [options] 可注入 sessions 根（测试用）
- * @returns {{byId: Map<string, {id:string, parentSession:string|null, origin:string|null, dir:string}>, childrenOf: Map<string, string[]>, scanned: number, failed: number}}
+ * @param {{root?: string, maxSessions?: number}} [options] 可注入 sessions 根与扫描上限（测试用）
+ * @returns {{byId: Map<string, {id:string, parentSession:string|null, origin:string|null, dir:string}>, childrenOf: Map<string, string[]>, scanned: number, failed: number, truncated: boolean}}
  */
 export function buildLineageIndex(options = {}) {
   const root = options.root || sessionsRoot()
+  const maxSessions =
+    Number.isSafeInteger(options.maxSessions) && options.maxSessions > 0 ? options.maxSessions : MAX_SCAN_SESSIONS
   const byId = new Map()
   const childrenOf = new Map()
   let scanned = 0
@@ -63,7 +65,7 @@ export function buildLineageIndex(options = {}) {
   try {
     slugs = fs.readdirSync(root, { withFileTypes: true })
   } catch {
-    return { byId, childrenOf, scanned, failed }
+    return { byId, childrenOf, scanned, failed, truncated: false }
   }
   for (const slug of slugs) {
     if (!slug.isDirectory()) continue
@@ -79,9 +81,9 @@ export function buildLineageIndex(options = {}) {
       // 0.4 删除残留（`<id>~deleting-<hex>`）已不是会话：残留目录里通常还能读到
       // 旧 header，若把它当真实子代理，父会话删除会去找一个不存在的目录并 404。
       if (isDeletionResidue(name.name)) continue
-      if (scanned >= MAX_SCAN_SESSIONS) {
+      if (scanned >= maxSessions) {
         console.warn('[message-ops] lineage scan hit the session cap; cascade may be incomplete')
-        return { byId, childrenOf, scanned, failed }
+        return { byId, childrenOf, scanned, failed, truncated: true }
       }
       const dir = path.join(slugDir, name.name)
       let logPath = null
@@ -128,7 +130,7 @@ export function buildLineageIndex(options = {}) {
       }
     }
   }
-  return { byId, childrenOf, scanned, failed }
+  return { byId, childrenOf, scanned, failed, truncated: false }
 }
 
 /**
@@ -138,7 +140,7 @@ export function buildLineageIndex(options = {}) {
  * @param {string} rootId 根会话 id
  * @param {{includeFork?: boolean, maxDepth?: number}} [options] `includeFork` 默认 false
  * @returns {{descendants: string[], forks: string[], rewinds: string[], sides: string[], truncated: boolean}}
- *   后代、被排除的 fork / rewind / side、是否超深
+ *   后代、被排除的 fork / rewind / side、是否超深或索引扫描被上限截断
  */
 export function normCascadeId(id) {
   const text = typeof id === 'string' ? id : ''
@@ -166,7 +168,7 @@ export function subagentDescendantsOf(index, rootId, options = {}) {
     childrenByNorm.set(parentNorm, list)
   }
   const seen = new Set([normCascadeId(rootId)])
-  let truncated = false
+  let truncated = index && index.truncated === true
   const walk = (id, depth) => {
     if (depth > maxDepth) {
       truncated = true
@@ -204,6 +206,11 @@ export function subagentDescendantsOf(index, rootId, options = {}) {
  *   descendants in deepest-first order, plus the non-cascaded related sessions grouped by origin.
  */
 export function cascadeDescendantsOf(rootId, options = {}) {
-  const index = options.index || buildLineageIndex({ root: options.root })
+  const index =
+    options.index ||
+    buildLineageIndex({
+      root: options.root,
+      ...(options.maxSessions !== undefined ? { maxSessions: options.maxSessions } : {}),
+    })
   return subagentDescendantsOf(index, rootId, options)
 }

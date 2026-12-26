@@ -1581,6 +1581,9 @@
     const OVERLAY_SLOT = 'shell.overlay'
     const ARCHIVE_API = '/session-manager/api/archive'
     const DELETE_API = '/session-manager/api/delete'
+    const CHANGED_EVENT = 'dsh-message-ops:changed'
+    const REQUEST_TIMEOUT_MS = 15_000
+    let requestTimeoutMs = REQUEST_TIMEOUT_MS
 
     // --- locale -----------------------------------------------------------------
     const zh = {
@@ -1789,6 +1792,60 @@
       }
     }
 
+    /**
+     * POST one JSON request with a timeout. The timeout error is localized; hosts
+     * without AbortController fall back to a promise race so tests and old
+     * environments still surface the timeout instead of hanging forever.
+     * @param endpoint - archive or delete API path.
+     * @param payload - JSON body.
+     * @returns the fetch response.
+     */
+    async function postJson(endpoint, payload) {
+      const controller = typeof AbortController === 'function' ? new AbortController() : null
+      let timedOut = false
+      let timer = null
+      const timeoutMs = requestTimeoutMs
+      const timeoutError = () => new Error(translate('timeout'))
+      const request = fetch(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+        ...(controller ? { signal: controller.signal } : {}),
+      })
+      let timeoutPromise = null
+      if (timeoutMs > 0) {
+        timeoutPromise = new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true
+            if (controller) {
+              try {
+                controller.abort()
+              } catch {
+                /* abort 失败时仍由 race 拒绝 */
+              }
+            }
+            reject(timeoutError())
+          }, timeoutMs)
+        })
+      }
+      try {
+        return timeoutPromise ? await Promise.race([request, timeoutPromise]) : await request
+      } catch (error) {
+        if (timedOut || (error && error.name === 'AbortError')) throw timeoutError()
+        throw error
+      } finally {
+        if (timer !== null) clearTimeout(timer)
+        // race 已拒绝时请求本身稍后也可能拒绝；挂一个空 catch 避免未处理拒绝。
+        if (timeoutPromise && timedOut) {
+          try {
+            Promise.resolve(request).catch(() => {})
+          } catch {
+            /* noop */
+          }
+        }
+      }
+    }
+
     // --- sidebar menu item -------------------------------------------------------
     /**
      * Session-row "..." menu entry. The slot hands the row identity directly,
@@ -1971,11 +2028,7 @@
         try {
           // 勾选 = 永久删除；不勾选 = 归档（可恢复）。
           const endpoint = ack ? DELETE_API : ARCHIVE_API
-          const response = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ sessionId: target.sessionId }),
-          })
+          const response = await postJson(endpoint, { sessionId: target.sessionId })
           let body = null
           try {
             body = await response.json()
@@ -1992,6 +2045,15 @@
           setTarget(null)
           setAck(false)
           setNotFound(false)
+          try {
+            window.dispatchEvent(
+              new CustomEvent(CHANGED_EVENT, {
+                detail: { sessionId: target.sessionId, kind: 'session-delete' },
+              }),
+            )
+          } catch {
+            // 没有 window/CustomEvent 的组合下广播失败不影响已完成的删除。
+          }
           await refreshSessions()
         } catch (reason) {
           if (reason && reason.code === 'session-active') setError(translate('dialog.archiveActive'))
@@ -2075,6 +2137,14 @@
      * @returns nothing.
      */
     function apply(ctx) {
+      try {
+        const cfg = ctx && ctx.config
+        if (cfg && Number.isSafeInteger(cfg.deleteTimeoutMs) && cfg.deleteTimeoutMs > 0) {
+          requestTimeoutMs = cfg.deleteTimeoutMs
+        }
+      } catch {
+        // 配置不可读时保持默认 15s 超时。
+      }
       try {
         localeService = typeof ctx.get === 'function' ? ctx.get('locale') : null
       } catch {

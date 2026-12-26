@@ -104,6 +104,8 @@
       'chip.trash': '回收站 · {n}',
       'chip.trashHint': '打开回收站（可恢复或永久删除已删除的会话）',
       'panel.searchFail': '搜索失败：',
+      'panel.searchDegraded':
+        '部分结果：会话日志派生降级，只搜索了每条消息的前 160 字摘要，已回滚/隐藏状态不可用，全文或较早内容可能搜不到。',
       'panel.empty': '没有可显示的消息。',
       'panel.noMatch': '没有匹配结果。',
       'panel.selectHint': '选择一条消息，查看全文和操作。',
@@ -316,6 +318,8 @@
       'chip.trash': 'Trash · {n}',
       'chip.trashHint': 'Open the trash to restore or permanently delete deleted sessions',
       'panel.searchFail': 'Search failed: ',
+      'panel.searchDegraded':
+        'Partial results: session derivation degraded; only the first 160 characters of each message snippet were searched and shadow state is unavailable, so full text or older content may be missing.',
       'panel.empty': 'No messages to show.',
       'panel.noMatch': 'No matches.',
       'panel.selectHint': 'Pick a message to see its full text and actions.',

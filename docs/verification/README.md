@@ -18,7 +18,8 @@
 > 注：CI 的 `test` job 不安装 DSH 宿主（只跑 Node 语法/构建同步/测试/闸/perf）；独立 `host-contract`
 > job（0.80.4 起）分别安装 DSH 0.3.0-rc.3 与 0.4.0-alpha.1 的最小子包集合（`DSH_HOST`），运行
 > 7 个核心宿主契约测试 + `host-gate-edit-marker`（两腿各 75/75，skip=0）与 0.4 兼容闸
-> `package-compat-range`（4/4，skip=0），TAP 校验拒绝任何 skip。本地 `/opt/dsh-0300rc` +
+> `package-compat-range`（4/4，skip=0），TAP 校验拒绝任何 skip。端点文档闸（0.80.5 起）同时
+> 扫描 `/api/message-ops/*` 与合并的 `/session-manager/api` 方法白名单。本地 `/opt/dsh-0300rc` +
 > `/tmp/dsh-0400a1` 的完整宿主验证结果仍记录在各报告中。
 
 约定：报告只写**可复核**的结论与数字；判定用 PASS/FAIL；证据文件放在报告里的路径下
@@ -28,6 +29,7 @@
 
 | 日期 | 版本 | 主题 | 报告 |
 | --- | --- | --- | --- |
+| 2026-12-25 | 0.80.5 | 对齐关闭：fold 预算/正向 span、stage 幂等指纹、客户端补漏、批量恢复重执行/谱系截断/manifest 加固、端点闸覆盖合并路由、0.4 真机复核 | [2026-12-25-0.80.5-align-closure.md](2026-12-25-0.80.5-align-closure.md) |
 | 2026-12-25 | 0.80.4 | 收尾：服务端反向凭据全路径统一、客户端 4 项回归、存储 purge/预检/预留重试、CI host-contract 双宿主契约 | [2026-12-25-0.80.4-final-cleanup-ci-host.md](2026-12-25-0.80.4-final-cleanup-ci-host.md) |
 | 2026-12-25 | 0.80.3 | 剩余 P2 清理：服务端展开预算/尾窗降级/反向 pair、客户端贴条/搜索/生命周期/合并弹窗、存储回收站/管理端 | [2026-12-25-0.80.3-remaining-p2.md](2026-12-25-0.80.3-remaining-p2.md) |
 | 2026-12-25 | 0.80.2 | 工作组缺陷挖掘修复：编辑失败独立重试、面板/缓存/并发竞态、服务端 P0/P1、0.4 生命周期与工作区兼容、GitHub CI 修复 | [2026-12-25-0.80.2-bugfix-round.md](2026-12-25-0.80.2-bugfix-round.md) |

@@ -25,6 +25,48 @@ export const OPID_TTL_MS = 10 * 60 * 1000
 export const OPID_MAX_LENGTH = 128
 
 /**
+ * 深拷贝幂等结果，避免调用方修改嵌套字段污染缓存或下一次命中。
+ * 结果应是可 JSON 序列化的普通对象；遇到不可克隆值（函数/循环）时退回 JSON 往返。
+ * @param {any} value 待隔离的值
+ * @returns {any} 独立副本
+ */
+export function cloneIdempotentResult(value) {
+  if (value === null || typeof value !== 'object') return value
+  try {
+    return structuredClone(value)
+  } catch {
+    try {
+      return JSON.parse(JSON.stringify(value))
+    } catch {
+      return value
+    }
+  }
+}
+
+/**
+ * 两个幂等指纹是否匹配。
+ *
+ * 0.80.5：stage/commit 把 stage 代际作为 `|stage:<identity>` 后缀纳入指纹。
+ * 同 stage 期间两侧都有后缀，身份不同即冲突；stage 提交后文件被清掉（无后缀），
+ * 旧 opId 的重试仍能命中首次结果。
+ * @param {string} stored 已缓存/在途指纹
+ * @param {string|null} incoming 本次请求指纹
+ * @returns {boolean} 是否视为同一动作
+ */
+function fingerprintMatches(stored, incoming) {
+  if (incoming === null) return true
+  if (stored === incoming) return true
+  const split = value => {
+    const at = value.lastIndexOf('|stage:')
+    return at === -1 ? { base: value, stage: null } : { base: value.slice(0, at), stage: value.slice(at + '|stage:'.length) }
+  }
+  const a = split(stored)
+  const b = split(incoming)
+  if (a.base !== b.base) return false
+  return a.stage === null || b.stage === null
+}
+
+/**
  * 同一 opId 被用于**不同请求**（路由 / 会话 / 参数不同）时抛出。
  *
  * 这不是「重试」：重试必须复用同一动作的同一组参数。静默返回首次结果会让一个
@@ -83,7 +125,7 @@ export class OpIdStore {
     this.entries.delete(opId)
     this.entries.set(opId, hit)
     this.hits += 1
-    return hit.result
+    return cloneIdempotentResult(hit.result)
   }
 
   /**
@@ -95,7 +137,7 @@ export class OpIdStore {
   set(opId, result) {
     if (!OpIdStore.isValid(opId)) return
     this.entries.delete(opId)
-    this.entries.set(opId, { at: this.now(), result })
+    this.entries.set(opId, { at: this.now(), result: cloneIdempotentResult(result) })
     this.trim()
   }
 
@@ -121,23 +163,23 @@ export class OpIdStore {
       if (this.now() - hit.at > this.ttlMs) {
         this.entries.delete(opId)
       } else {
-        if (typeof hit.fingerprint === 'string' && fp !== null && hit.fingerprint !== fp) {
+        if (typeof hit.fingerprint === 'string' && !fingerprintMatches(hit.fingerprint, fp)) {
           throw new OpIdConflictError(opId)
         }
         this.entries.delete(opId)
         this.entries.set(opId, hit)
         this.hits += 1
-        return { result: hit.result, idempotent: true }
+        return { result: cloneIdempotentResult(hit.result), idempotent: true }
       }
     }
     const pending = this.inFlight.get(opId)
     if (pending) {
-      if (typeof pending.fingerprint === 'string' && fp !== null && pending.fingerprint !== fp) {
+      if (typeof pending.fingerprint === 'string' && !fingerprintMatches(pending.fingerprint, fp)) {
         throw new OpIdConflictError(opId)
       }
       this.hits += 1
       const result = await pending.promise
-      return { result, idempotent: true }
+      return { result: cloneIdempotentResult(result), idempotent: true }
     }
     const generation = this.generation
     const promise = Promise.resolve().then(task)
@@ -148,10 +190,10 @@ export class OpIdStore {
       if (this.inFlight.get(opId) === entry) this.inFlight.delete(opId)
       if (this.generation === generation) {
         this.entries.delete(opId)
-        this.entries.set(opId, { at: this.now(), result, ...(fp === null ? {} : { fingerprint: fp }) })
+        this.entries.set(opId, { at: this.now(), result: cloneIdempotentResult(result), ...(fp === null ? {} : { fingerprint: fp }) })
         this.trim()
       }
-      return { result, idempotent: false }
+      return { result: cloneIdempotentResult(result), idempotent: false }
     } catch (error) {
       if (this.inFlight.get(opId) === entry) this.inFlight.delete(opId)
       throw error

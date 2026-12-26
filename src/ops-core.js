@@ -30,6 +30,8 @@ import {
   looksLikeEditMarker,
   MAX_EVENT_SOURCE_EXPANSION,
   expandEditSourceSeqs,
+  createExpansionBudget,
+  chargeForwardShadowRange,
   MARKER_TEXT_PREFIXES,
   EDIT_MARKER_PREFIX,
   EDIT_OPS_MARKER,
@@ -697,13 +699,29 @@ export function planRestore(events, restoreSeq, upToSeq, excludeSeqs) {
       409,
     )
   }
+  // 0.80.5：fold 现在对正向超 span marker 抛 OpsError(404)（与 computeShadowed
+  // 同判）；read/restore 直接调用沿用历史 409 + 可操作文案，先于 fold 收敛。
+  {
+    const earlyRange = readReplaceOp(ev)
+    if (earlyRange && earlyRange.startSeq <= earlyRange.endSeq && earlyRange.endSeq - earlyRange.startSeq > MAX_SPAN) {
+      throw corruptReplaceSpanError(`[${earlyRange.startSeq}..${earlyRange.endSeq}]`)
+    }
+  }
   // 0.27.0：已被后续回撤取代的 marker **不再是可恢复对象**。
   //
   // 真机复现：回撤到第二条（M1）→ 再回撤到第一条（M2，区间覆盖 M1）→ dock 里
   // M1 仍在待恢复列表；点恢复把「第二条/第三条」重放回末尾，而这三条正是用户
   // 刚刚回撤掉的。语义上 M1 已被 M2 取代，恢复它等于绕过 M2。
   // 判据见 supersededByMarker（排除了只覆盖 marker 自己的「自噬」记录）。
-  const fold = foldSurfaceNodes(events)
+  let fold
+  try {
+    fold = foldSurfaceNodes(events)
+  } catch (error) {
+    if (error instanceof OpsError && error.status === 404 && /exceeds MAX_SPAN/.test(String(error.message))) {
+      throw corruptReplaceSpanError(error.message)
+    }
+    throw error
+  }
   const superseder = supersededByMarker(fold, restoreSeq)
   if (superseder !== null) {
     const supersederEvent = events.find(e => e && e.seq === superseder)
@@ -997,7 +1015,18 @@ export function restoreProgress(events, markerSeq) {
   // 不产生「待恢复轮」，否则 dock 会列出压缩前的整段历史并可点恢复。
   if (!isOwnMarkerEvent(marker)) return null
   const { startSeq, endSeq } = range
-  const candidates = restoreCandidates(list, marker, range)
+  if (startSeq <= endSeq && endSeq - startSeq > MAX_SPAN) {
+    throw corruptReplaceSpanError(`[${startSeq}..${endSeq}]`)
+  }
+  let candidates
+  try {
+    candidates = restoreCandidates(list, marker, range)
+  } catch (error) {
+    if (error instanceof OpsError && error.status === 404 && /exceeds MAX_SPAN/.test(String(error.message))) {
+      throw corruptReplaceSpanError(error.message)
+    }
+    throw error
+  }
   const notices = list.filter(e => e && e.data && e.data.restoresSeq === markerSeq)
   const restored = new Set()
   let legacy = false
@@ -1250,25 +1279,32 @@ export function foldSurfaceNodes(events) {
   const shadowedByMarker = new Map()
   const bySeq = new Map()
   let fallbacks = 0
-  const expansionBudget = { used: 0 }
+  // 0.80.5：与 computeShadowed / computeShadowAttribution 同一全事件预算，正向区间
+  // 宽度与反向凭据展开量都计入（按事件顺序、每事件去重规则同 expandEditSourceSeqs）；
+  // 正向超 span 同样抛 404（与 hidden 同判、HTTP 409）。
+  const expansionBudget = createExpansionBudget()
   const list = Array.isArray(events) ? events : []
   for (const e of list) if (e && Number.isSafeInteger(e.seq)) bySeq.set(e.seq, e)
   for (const e of list) {
     if (!e || !Number.isSafeInteger(e.seq)) continue
-    if (!isSurfaceType(e.type)) continue
     const range = readReplaceOp(e)
+    let credential = null
+    if (range) {
+      if (range.startSeq <= range.endSeq) {
+        chargeForwardShadowRange(range.startSeq, range.endSeq, expansionBudget)
+      } else {
+        // 反向区间在节点序实现下恒走凭据回退；先按读侧统一口径展开（pair/去重/单事件与
+        // 全事件预算），使预算错误与 hidden 集（computeShadowAttribution）同判同码。
+        credential = expandEditSourceSeqs(e.sourceEventSeqs, expansionBudget)
+      }
+    }
+    if (!isSurfaceType(e.type)) continue
     if (!range) {
       nodes.push(e.seq)
       continue
     }
     const startIdx = nodes.indexOf(range.startSeq)
     const endIdx = nodes.indexOf(range.endSeq)
-    // 反向区间在节点序实现下恒走凭据回退；先按读侧统一口径展开（pair/去重/单事件与
-    // 全事件预算），使预算错误与 hidden 集（computeShadowAttribution）同判同码。
-    let credential = null
-    if (range.startSeq > range.endSeq) {
-      credential = expandEditSourceSeqs(e.sourceEventSeqs, expansionBudget)
-    }
     if (startIdx !== -1 && endIdx !== -1 && startIdx <= endIdx) {
       const shadowed = nodes.slice(startIdx, endIdx + 1)
       shadowedByMarker.set(e.seq, shadowed)

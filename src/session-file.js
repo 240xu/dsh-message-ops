@@ -694,7 +694,7 @@ function replaceSpanTooLargeError(startSeq, endSeq) {
 }
 
 /** 一次全事件扫描的累计展开预算（每个推导函数各自新建）。 */
-function createExpansionBudget() {
+export function createExpansionBudget() {
   return { used: 0 }
 }
 
@@ -753,14 +753,26 @@ export function expandEditSourceSeqs(value, budget = null) {
   return out
 }
 
-/** 正向区间展开：超长按历史 404 护栏，计入全事件预算后再逐项入集合。 */
-function addForwardShadowRange(startSeq, endSeq, budget, add) {
+/**
+ * 校验并计入正向区间的宽度预算（与反向凭据展开量共用全事件上限）。
+ * 超 span 抛历史 404 护栏；累计超限抛 409 展开预算错误。
+ * @param {number} startSeq 区间起点（含）
+ * @param {number} endSeq 区间终点（含）
+ * @param {{used:number}} budget 全事件预算
+ * @returns {void}
+ */
+export function chargeForwardShadowRange(startSeq, endSeq, budget) {
   if (endSeq - startSeq > MAX_SPAN) throw replaceSpanTooLargeError(startSeq, endSeq)
   const width = endSeq - startSeq + 1
   if (width > MAX_EVENT_SOURCE_EXPANSION) {
     throw sourceExpansionBudgetError(`event ${width} > ${MAX_EVENT_SOURCE_EXPANSION} ([${startSeq}..${endSeq}])`)
   }
   chargeExpansionBudget(budget, width, `range [${startSeq}..${endSeq}]`)
+}
+
+/** 正向区间展开：超长按历史 404 护栏，计入全事件预算后再逐项入集合。 */
+function addForwardShadowRange(startSeq, endSeq, budget, add) {
+  chargeForwardShadowRange(startSeq, endSeq, budget)
   for (let s = startSeq; s <= endSeq; s++) add(s)
 }
 
@@ -839,12 +851,11 @@ export function computeEditShadowed(events) {
  * @param {Array<object>} events 事件流
  * @returns {{shadowed:Set<number>, ownShadowed:Set<number>, editShadowed:Set<number>, hostShadowed:Set<number>}} 三分归属
  */
-export function computeShadowAttribution(events) {
+export function computeShadowAttribution(events, budget = createExpansionBudget()) {
   const shadowed = new Set()
   const ownShadowed = new Set()
   const editShadowed = new Set()
   const hostShadowed = new Set()
-  const budget = createExpansionBudget()
   for (const e of events) {
     const range = readReplaceOp(e)
     if (!range) continue
@@ -865,7 +876,7 @@ export function computeShadowAttribution(events) {
       bucket.add(s)
     })
   }
-  return { shadowed, ownShadowed, editShadowed, hostShadowed }
+  return { shadowed, ownShadowed, editShadowed, hostShadowed, expansionUsed: budget.used }
 }
 
 /** 已告警过撕裂尾的文件（0.40.4）：读盘是热路径，同一文件只 warn 一次。 */

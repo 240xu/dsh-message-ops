@@ -67,6 +67,7 @@ function cloneJson(value) {
 function findAllSessionDirs(sessionId) {
   const root = sessionsRoot()
   const variants = sessionIdVariants(sessionId)
+  if (!isRealDirectory(root)) return []
   let slugs = []
   try {
     slugs = fs.readdirSync(root, { withFileTypes: true })
@@ -75,7 +76,8 @@ function findAllSessionDirs(sessionId) {
   }
   const found = []
   for (const slug of slugs) {
-    if (!slug.isDirectory()) continue
+    if (!slug.isDirectory() || slug.isSymbolicLink()) continue
+    if (!isRealDirectory(path.join(root, slug.name))) continue
     for (const variant of variants) {
       const dir = path.join(root, slug.name, variant)
       try {
@@ -90,6 +92,30 @@ function findAllSessionDirs(sessionId) {
     }
   }
   return found
+}
+
+/** lstat 判真目录（拒绝 symlink；不抛错）。 */
+function isRealDirectory(target) {
+  try {
+    const st = fs.lstatSync(target)
+    return st.isDirectory() && !st.isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+/** 清单 <project> / <session> 段长度与控制字符校验。 */
+function manifestSegmentProblem(part, kind) {
+  if (typeof part !== 'string' || part.length === 0 || part === '.' || part === '..') {
+    return `its directory entry has an invalid ${kind} segment`
+  }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(part)) {
+    return `its directory entry has an invalid ${kind} segment (control characters are not allowed)`
+  }
+  if (Buffer.byteLength(part, 'utf8') > 255) {
+    return `its directory entry has an invalid ${kind} segment (longer than 255 bytes)`
+  }
+  return null
 }
 
 function titleOfRow(row) {
@@ -917,6 +943,8 @@ function assertTrashId(trashId) {
  * `{ corrupt: true }` 分支处理损坏条目（按目录名可见 / 可清）。
  * 可解析但缺少必需字段（sessionId / 单目录 rel 等）的清单同样归入 corrupt，
  * 避免 `{}` 之类的对象渗入 `withSessionLock(undefined)` 或恢复/清理路径。
+ * 条目根与 manifest 均用 lstat 校验：symlink 条目根视为不存在（404），
+ * manifest 非普通文件按损坏处理（不跟随链接读取）。
  * @param {string} trashId 回收站条目名（必须匹配 TRASH_ID_RE）
  * @returns {{manifest: object} | {corrupt: true, reason?: string}} 清单，或「清单不可用」标记
  * @throws {OpsError} 条目目录不存在时 404
@@ -924,17 +952,20 @@ function assertTrashId(trashId) {
 function readManifestEntry(trashId) {
   assertTrashId(trashId)
   const root = path.join(trashRoot(), trashId)
+  let rootStat
+  try {
+    rootStat = fs.lstatSync(root)
+  } catch {
+    throw new OpsError('trash entry not found', 404)
+  }
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw new OpsError('trash entry not found', 404)
   let raw
   try {
-    raw = fs.readFileSync(path.join(root, 'manifest.json'), 'utf8')
+    const manifestPath = path.join(root, 'manifest.json')
+    const manifestStat = fs.lstatSync(manifestPath)
+    if (!manifestStat.isFile() || manifestStat.isSymbolicLink()) return { corrupt: true }
+    raw = fs.readFileSync(manifestPath, 'utf8')
   } catch {
-    let dirPresent = false
-    try {
-      dirPresent = fs.lstatSync(root).isDirectory()
-    } catch {
-      dirPresent = false
-    }
-    if (!dirPresent) throw new OpsError('trash entry not found', 404)
     return { corrupt: true }
   }
   try {
@@ -978,6 +1009,10 @@ function manifestTargetProblem(manifest) {
   if (parts.length !== 2 || parts.some(part => !part || part === '.' || part === '..')) {
     return 'its directory entry is not <project>/<session>'
   }
+  const projectProblem = manifestSegmentProblem(parts[0], 'project')
+  if (projectProblem) return projectProblem
+  const sessionProblem = manifestSegmentProblem(parts[1], 'session')
+  if (sessionProblem) return sessionProblem
   if (!sessionIdVariants(manifest.sessionId).includes(parts[1])) {
     return 'its directory entry does not match its sessionId'
   }
@@ -1710,6 +1745,20 @@ async function purgeExpiredEntry(ctx, sessionId, trashId, now) {
  */
 export async function listTrash(ctx, { purgeExpired = false, now = Date.now() } = {}) {
   const root = trashRoot()
+  let rootStat
+  try {
+    rootStat = fs.lstatSync(root)
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return []
+    throw storageError('list trash', 'the trash directory', err)
+  }
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+    const err = Object.assign(
+      new Error(rootStat.isSymbolicLink() ? 'the trash directory is a symbolic link' : 'the trash directory is not a directory'),
+      { code: rootStat.isSymbolicLink() ? 'ELOOP' : 'ENOTDIR' },
+    )
+    throw storageError('list trash', 'the trash directory', err)
+  }
   let names
   try {
     names = fs.readdirSync(root, { withFileTypes: true })
@@ -1724,7 +1773,7 @@ export async function listTrash(ctx, { purgeExpired = false, now = Date.now() } 
   }
   const entries = []
   for (const name of names) {
-    if (!name.isDirectory() || !TRASH_ID_RE.test(name.name)) continue
+    if (!name.isDirectory() || name.isSymbolicLink() || !TRASH_ID_RE.test(name.name)) continue
     const entryPath = path.join(root, name.name)
     let peek
     try {
@@ -1736,12 +1785,14 @@ export async function listTrash(ctx, { purgeExpired = false, now = Date.now() } 
     if (peek.corrupt) {
       const timing = corruptEntryTiming(name.name)
       if (purgeExpired && timing.expiresAt !== null && timing.expiresAt <= now) {
+        let removed = false
         try {
           await purgeCorruptEntry(ctx, name.name)
+          removed = true
         } catch (error) {
           console.warn('[message-ops] corrupt trash entry auto-cleanup failed:', name.name, String((error && error.message) || error))
         }
-        continue
+        if (removed) continue
       }
       entries.push({
         trashId: name.name,
@@ -1960,9 +2011,16 @@ function recoverCorruptEntryInfo(trashId) {
   let workspaceIds = []
   let title = null
   let manifestDirSessionId = null
+  let state = null
+  let problem = null
+  if (!isRealDirectory(entryRoot)) return { sessionId, workspaceIds, title, state, problem }
   try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(entryRoot, 'manifest.json'), 'utf8'))
+    const manifestPath = path.join(entryRoot, 'manifest.json')
+    const manifestStat = fs.lstatSync(manifestPath)
+    if (!manifestStat.isFile() || manifestStat.isSymbolicLink()) throw new Error('manifest is not a regular file')
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if (typeof parsed.state === 'string' && parsed.state) state = parsed.state
       if (isSessionId(parsed.sessionId)) sessionId = parsed.sessionId
       if (Array.isArray(parsed.workspaceIds)) {
         workspaceIds = parsed.workspaceIds.filter(id => typeof id === 'string' && id !== '')
@@ -1976,6 +2034,7 @@ function recoverCorruptEntryInfo(trashId) {
           if (isSessionId(candidate)) manifestDirSessionId = candidate
         }
       }
+      if (state === 'pending-move') problem = manifestTargetProblem(parsed)
     }
   } catch {
     /* 清单不可读：继续尝试载荷 */
@@ -1986,13 +2045,14 @@ function recoverCorruptEntryInfo(trashId) {
     let headerCandidate = null
     let slugs = []
     try {
-      slugs = fs.readdirSync(dataRoot, { withFileTypes: true })
+      slugs = isRealDirectory(dataRoot) ? fs.readdirSync(dataRoot, { withFileTypes: true }) : []
     } catch {
       /* 没有载荷目录 */
     }
     for (const slug of slugs) {
-      if (!slug.isDirectory()) continue
+      if (!slug.isDirectory() || slug.isSymbolicLink()) continue
       const slugDir = path.join(dataRoot, slug.name)
+      if (!isRealDirectory(slugDir)) continue
       let entries = []
       try {
         entries = fs.readdirSync(slugDir, { withFileTypes: true })
@@ -2000,7 +2060,7 @@ function recoverCorruptEntryInfo(trashId) {
         continue
       }
       for (const entry of entries) {
-        if (!entry.isDirectory()) continue
+        if (!entry.isDirectory() || entry.isSymbolicLink()) continue
         if (!pathCandidate && isSessionId(entry.name)) pathCandidate = entry.name
         if (headerCandidate) continue
         const sessionDir = path.join(slugDir, entry.name)
@@ -2022,7 +2082,7 @@ function recoverCorruptEntryInfo(trashId) {
     }
     sessionId = headerCandidate || pathCandidate || manifestDirSessionId
   }
-  return { sessionId, workspaceIds, title }
+  return { sessionId, workspaceIds, title, state, problem }
 }
 
 /**
@@ -2034,12 +2094,25 @@ function recoverCorruptEntryInfo(trashId) {
  */
 async function purgeCorruptEntryUnderLock(ctx, trashId, info) {
   const entryRoot = path.join(trashRoot(), trashId)
+  if (info && info.state === 'pending-move') {
+    throw new OpsError(
+      `trash entry is corrupt (${info.problem || 'unreadable manifest'}); this pending-move entry's session files were never moved into the trash, ` +
+        'so purge refuses to guess and left the entry and the session files in place — fix or remove the manifest, or delete the session from the host, then retry',
+      409,
+    )
+  }
+  const warnings = []
+  if (!isRealDirectory(path.join(entryRoot, 'data'))) {
+    const message =
+      'no session payload was stored inside this corrupt trash entry (it may be a pending-move entry); any session files under the sessions directory were left in place'
+    warnings.push(message)
+    console.warn('[message-ops] corrupt trash entry purged without a payload:', trashId, message)
+  }
   try {
     fs.rmSync(entryRoot, { recursive: true, force: true })
   } catch (error) {
     throw storageError('purge trash entry', 'the trash entry', error)
   }
-  const warnings = []
   if (info && info.sessionId) {
     try {
       const metaWarnings = await purgeHostMetadata(ctx, {
@@ -2232,6 +2305,27 @@ async function restoreTrashUnderLock(ctx, trashId, peek) {
   }
 
   const { rel, target } = restoreTarget(manifest)
+  const relParts = rel.split(/[\\/]+/)
+  let payloadChain = path.join(root, 'data')
+  try {
+    const firstStat = fs.lstatSync(payloadChain)
+    if (!firstStat.isDirectory() || firstStat.isSymbolicLink()) {
+      throw corruptPayloadError('its payload path contains a symbolic link')
+    }
+  } catch (error) {
+    if (error instanceof OpsError) throw error
+    throw corruptPayloadError('its payload directory is missing')
+  }
+  for (const part of relParts.slice(0, -1)) {
+    payloadChain = path.join(payloadChain, part)
+    let st
+    try {
+      st = fs.lstatSync(payloadChain)
+    } catch {
+      throw corruptPayloadError('its payload directory is missing')
+    }
+    if (!st.isDirectory() || st.isSymbolicLink()) throw corruptPayloadError('its payload path contains a symbolic link')
+  }
   if (fs.existsSync(target)) {
     throw new OpsError(
       'session directory already exists; refusing to overwrite — move or rename the existing directory, then retry the restore',

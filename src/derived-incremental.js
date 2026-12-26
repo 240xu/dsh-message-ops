@@ -34,6 +34,7 @@ import { MAX_SPAN, buildRestoreIndex, restoreProgressFromIndex } from './ops-cor
 import {
   computeShadowAttribution,
   expandEditSourceSeqs,
+  chargeForwardShadowRange,
   listMessages,
   looksLikeEditMarker,
   looksLikeOwnMarker,
@@ -322,6 +323,7 @@ function applyInternal(derived, batch, ctx) {
   const takeNodes = () => foldNodes ?? (foldNodes = state.foldNodes.slice())
   const markerFoldShadowed = new Map() // marker seq → fold 命中时的遮蔽节点数组；null = 折叠未命中（走凭据/数值回退）
   const foldExpansionBudget = { used: Number.isSafeInteger(state.foldExpansionUsed) ? state.foldExpansionUsed : 0 }
+  const shadowExpansionBudget = { used: Number.isSafeInteger(state.shadowExpansionUsed) ? state.shadowExpansionUsed : 0 }
   for (const e of batch) {
     if (!e || typeof e.seq !== 'number' || !Number.isSafeInteger(e.seq)) continue
     const range = readReplaceOp(e)
@@ -332,7 +334,13 @@ function applyInternal(derived, batch, ctx) {
       // 反向区间与 foldSurfaceNodes 同步：先用读侧统一展开口径消费凭据（pair/去重/
       // 单事件与全事件预算），再决定是否节点序切片/回退。
       let credential = null
-      if (range.startSeq > range.endSeq) {
+      if (range.startSeq <= range.endSeq) {
+        try {
+          chargeForwardShadowRange(range.startSeq, range.endSeq, foldExpansionBudget)
+        } catch (error) {
+          throw new NotIncrementalError('marker replace span exceeds fold budget', { cause: error, details: { seq: e.seq } })
+        }
+      } else {
         try {
           credential = expandEditSourceSeqs(e.sourceEventSeqs, foldExpansionBudget)
         } catch (error) {
@@ -366,7 +374,7 @@ function applyInternal(derived, batch, ctx) {
   }
   const batchCandidates = buildRestoreIndex(batch).candidates
   const candidates = batchCandidates.length ? state.candidates.concat(batchCandidates) : state.candidates
-  const batchAttr = computeShadowAttribution(batch)
+  const batchAttr = computeShadowAttribution(batch, shadowExpansionBudget)
 
   // ── 6. 待恢复 seq 分组用的行序列 + 每个 marker 的待恢复 seq ──
   // 行按 seq 严格递增（见 buildState 的校验），分组用二分查行，不建 seq→row 索引表。
@@ -576,6 +584,7 @@ function applyInternal(derived, batch, ctx) {
     candidates,
     foldNodes: foldNodes ?? state.foldNodes,
     foldExpansionUsed: foldExpansionBudget.used,
+    shadowExpansionUsed: shadowExpansionBudget.used,
     markers: noticesByMarker.size > 0 || newMarkers.length > 0 ? markerProgress : state.markers,
     markerRowSeqs: newMarkerSeqs.size ? new Set([...state.markerRowSeqs, ...newMarkerSeqs]) : state.markerRowSeqs,
     editShadowed: nextEditShadowed,
@@ -673,6 +682,10 @@ function buildState(derived, events) {
     markers.set(seq, { pending: progress.pendingSeqs, legacy: progress.legacy, discarded: progress.discarded })
     markerRowSeqs.add(seq)
   }
+  const foldUsed = index.fold && index.fold.expansionUsed
+  const shadowUsed = attribution.expansionUsed
+  if (!Number.isSafeInteger(foldUsed) || foldUsed < 0) fail('fold expansion budget state is invalid')
+  if (!Number.isSafeInteger(shadowUsed) || shadowUsed < 0) fail('shadow expansion budget state is invalid')
   return {
     maxSeq,
     maxTurn,
@@ -681,7 +694,8 @@ function buildState(derived, events) {
     syntheticTurns,
     candidates: index.candidates,
     foldNodes: index.fold.nodes,
-    foldExpansionUsed: Number.isSafeInteger(index.fold.expansionUsed) ? index.fold.expansionUsed : 0,
+    foldExpansionUsed: foldUsed,
+    shadowExpansionUsed: shadowUsed,
     markers,
     markerRowSeqs,
     editShadowed: attribution.editShadowed,

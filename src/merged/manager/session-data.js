@@ -99,6 +99,12 @@ export async function findSessionDirs(id) {
   const root = sessionsRoot()
   const variants = variantsOf(id)
   const found = []
+  try {
+    const rootStat = await lstat(root)
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return found
+  } catch {
+    return found
+  }
   let entries
   try {
     entries = await readdir(root, { withFileTypes: true })
@@ -106,7 +112,13 @@ export async function findSessionDirs(id) {
     return found
   }
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue
+    try {
+      const slugStat = await lstat(join(root, entry.name))
+      if (!slugStat.isDirectory() || slugStat.isSymbolicLink()) continue
+    } catch {
+      continue
+    }
     for (const variant of variants) {
       const candidate = join(root, entry.name, variant)
       try {

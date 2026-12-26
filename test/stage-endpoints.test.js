@@ -211,7 +211,7 @@ test('无 stage 提交 → 404；非法 kind/seq → 400 且不写文件', async
 })
 
 test('定时自动提交：stageCommitDelayMs > 0 时到点自动落盘并清 stage', async () => {
-  const { captureTimers } = await import('./_timers.js')
+  const { captureTimers, waitFor } = await import('./_timers.js')
   const timers = captureTimers({ minDelay: 60, maxDelay: 5000 })
   _internals.setStageCommitDelayMsForTests(120)
   try {
@@ -220,8 +220,8 @@ test('定时自动提交：stageCommitDelayMs > 0 时到点自动落盘并清 st
     assert.equal(staged.status, 200)
     assert.ok(timers.live.length >= 1, '必须排了一个自动提交定时器（而不是靠 sleep 赌时序）')
     await timers.flush()
-    // flush 只推了定时器，提交本身是异步的：等它把 stage 清掉（事件驱动，不是固定 sleep）
-    for (let i = 0; i < 50 && _internals.readStage(SID); i++) await new Promise(r => setTimeout(r, 0))
+    // flush 只推了定时器，提交本身是异步的：等待 stage 被清掉（事件驱动，带超时，不是固定 sleep）
+    await waitFor(() => !_internals.readStage(SID), { timeoutMs: 3000, stepMs: 10 })
     assert.equal(_internals.readStage(SID), null, '到点后 stage 必须被提交并清掉')
     const rows = await get(`/api/message-ops/messages?sessionId=${SID}`)
     assert.equal(rows.body.messages.find(m => m.seq === assistantSeq).shadowed, true)

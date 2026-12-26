@@ -127,7 +127,7 @@ import {
 // deleteSessionToTrash 单条实现，不另写一套删除流水线）。
 import { deleteSessionsBatch } from './session-batch.js'
 // 0.68.2（幂等）：写操作可以安全重试 —— 「已成功但响应丢了」的重试直接返回首次结果。
-import { OpIdStore, OpIdConflictError } from './opid-store.js'
+import { OpIdStore, OpIdConflictError, cloneIdempotentResult } from './opid-store.js'
 // 0.57.0（error-surface）：错误映射与文案单点在 errors.js —— 这里不再自己写一套，
 // 否则同一个原因在回收站/写路径/工具面上会长出不同的状态码与措辞。
 import {
@@ -4564,10 +4564,16 @@ export function apply(ctx, config) {
             }
             const disconnect = disconnectSignalOf(req, res)
             try {
+              // 0.80.5：stage 代际纳入幂等指纹；读取失败/不存在时为 null（重试已提交动作仍可命中）。
+              const stage = readStage(body.sessionId)
+              const stageIdentity = stage
+                ? `${stage.kind}|${stage.seq}|${stage.upToSeq === null ? 'null' : stage.upToSeq}|${stage.createdAt}|${stage.opId || ''}`
+                : null
               const out = await withOpId(
                 body,
                 () => commitStage(targetCtx, body.sessionId, { signal: disconnect.signal }),
                 '/api/message-ops/stage/commit',
+                stageIdentity,
               )
               return sendJson(res, 200, out)
             } catch (err) {
@@ -4675,13 +4681,17 @@ export function apply(ctx, config) {
       return String(route) + '|' + canonical(params)
     }
 
-    const withOpId = async (body, run, route) => {
+    const withOpId = async (body, run, route, stageIdentity = null) => {
       const opId = body && body.opId
       if (!OpIdStore.isValid(opId)) return run()
-      const fingerprint = opIdFingerprint(route || '', body)
+      const base = opIdFingerprint(route || '', body)
+      const fingerprint = stageIdentity ? `${base}|stage:${stageIdentity}` : base
       try {
         const { result, idempotent } = await opIdStore.run(opId, fingerprint, run)
-        return idempotent ? { ...result, idempotent: true } : result
+        if (!idempotent) return result
+        return result && typeof result === 'object' && !Array.isArray(result)
+          ? { ...cloneIdempotentResult(result), idempotent: true }
+          : result
       } catch (error) {
         if (error instanceof OpIdConflictError) throw new OpsError(error.message, 409)
         throw error

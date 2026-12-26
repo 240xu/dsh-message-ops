@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.4
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.5
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,16 +50,16 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.4**：收尾 0.80.3 报告剩余项并把宿主契约测试接入 CI——反向凭据折叠/恢复候选
-> 全路径统一、`markerShadowedSeqs` 正向与 hidden 同源、畸形凭据读路径不 500；客户端 RevertDock
-> 确认状态重置/搜索 xtab 失败重跑/回收站共享 store 强制刷新/seqOfBlock 严格整数；存储 legacy
-> pending-move 清理、purge 部分成功如实报告、管理端根预检与 0.4 `reserveDeletion` 自身关闭竞态重试；
-> 新增 CI `host-contract` job 分别安装 0.3.0-rc.3 / 0.4.0-alpha.1 最小宿主子包并断言 0 skip。
-> 详见 [验证报告](docs/verification/2026-12-25-0.80.4-final-cleanup-ci-host.md)。
+> **最新版本 0.80.5**：对齐并关闭 0.80.4 报告遗留——服务端 fold 全事件预算/正向 span 与 hidden
+> 同口径、`/stage/commit` 幂等指纹含 stage 代际、幂等结果深拷贝隔离；客户端 prefs 事件过滤、
+> partial 横幅复位、合并删除超时+成功广播、`derive-degraded` 搜索文案、重复 apply 清理归属；
+> 存储批量恢复请求子项重执行、谱系扫描截断告警、manifest 路径与 symlink 加固；端点闸覆盖合并
+> `/session-manager/api`；0.4 隔离真机浏览器复核。详见
+> [验证报告](docs/verification/2026-12-25-0.80.5-align-closure.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.4 验证报告](docs/verification/2026-12-25-0.80.4-final-cleanup-ci-host.md)。
-> 版本摘要按版本倒序 → [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.5 验证报告](docs/verification/2026-12-25-0.80.5-align-closure.md)。
+> 版本摘要按版本倒序 → [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -205,7 +205,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.4
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.5
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -279,7 +279,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.4
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.5
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -361,8 +361,9 @@ dsh plugin --profile web add @240xu/dsh-message-ops@0.80.4
 | POST | `/api/message-ops/session/restore` | `{trashId}` 从回收站恢复目录与投影/工作区元数据 |
 | POST | `/api/message-ops/session/purge-all` | `{confirm: true, force?}` **一键清空回收站**：`confirm` 必须为 `true`（缺 → 400）；逐条部分成功，返回 `{total, purged[], deferred[], forced[], failed[]}`；`deferred` = 会话仍被宿主加载、重启后自动删；`force:true` 连这些也立即删；超过 500 条 → 413 |
 | POST | `/api/message-ops/session/restore-batch` | `{trashIds: [...]}` **批量还原**：按 `cascadeOf` 把「根在前、后代在后」排序后逐条恢复，逐条部分成功（缺失/损坏条目只进 `failed`），上限 500 → 413 |
-| POST | `/api/message-ops/session/delete-batch` | `{items: [{sessionId, expectedTitle}], cascade?}` **批量删除**：逐条串行、部分成功（单条失败不影响其它），返回 `{results[], summary}`；`summary` 按**请求项终态**计数：`total`、`deleted`（含经级联被删/延后的请求项）、`deferred`（`deleted` 子集）、`failed`（每请求项最多一次）、`skipped`、`degraded`（单列且不计 `deleted`，满足 `deleted + failed + skipped + degraded = total`），后代单列 `cascaded`/`descendantFailed`/`forks`/`rewinds`/`sides`；`cascade`（默认 true）连带 `origin='subagent'` 后代（深先），非 subagent 子会话不连带（`origin:'rewind'/'side'` 分别归 `rewinds`/`sides`，不再算 fork）；`kind:'note'` 行带 `rewinds`/`sides`，`kind:'warning'` 可含 `lineage-depth-truncated`/`subagent-already-gone`/`subagent-restored-after-root-failure`/`subagent-restore-failed`，结果行可带 `warnings`；`mode:'purge'` 时逐条永久删除（级联子会话同模式），根失败/降级会在错误/警告列出已永久删除子代理；上限 200 条 → 413 |
-| POST | `/api/message-ops/session/purge` | `{trashId}` 永久删除（唯一 destructive 操作）；旧版 `state:'pending-move'` 清单（省略 `dirs`）按合法 `sessionId` 从 sessions 根定位，多目录歧义仍 409；损坏条目尽量恢复 sessionId 后清理宿主元数据并保留 warning |
+| POST | `/api/message-ops/session/delete-batch` | `{items: [{sessionId, expectedTitle}], cascade?}` **批量删除**：逐条串行、部分成功（单条失败不影响其它），返回 `{results[], summary}`；`summary` 按**请求项终态**计数：`total`、`deleted`（含经级联被删/延后的请求项）、`deferred`（`deleted` 子集）、`failed`（每请求项最多一次）、`skipped`、`degraded`（单列且不计 `deleted`，满足 `deleted + failed + skipped + degraded = total`），后代单列 `cascaded`/`descendantFailed`/`forks`/`rewinds`/`sides`；`cascade`（默认 true）连带 `origin='subagent'` 后代（深先），非 subagent 子会话不连带（`origin:'rewind'/'side'` 分别归 `rewinds`/`sides`，不再算 fork）；`kind:'note'` 行带 `rewinds`/`sides`，`kind:'warning'` 可含 `lineage-depth-truncated`（含谱系深度与 `MAX_SCAN_SESSIONS=5000` 扫描上限截断）/`subagent-already-gone`/`subagent-restored-after-root-failure`/`subagent-restore-failed`，结果行可带 `warnings`；根失败恢复的请求子代理不再计 `skipped`，按自身 `expectedTitle` 重新执行并计入 `deleted` 或 `failed`（其警告行保留）；`mode:'purge'` 时逐条永久删除（级联子会话同模式），根失败/降级会在错误/警告列出已永久删除子代理；上限 200 条 → 413 |
+| POST | `/api/message-ops/session/purge` | `{trashId}` 永久删除（唯一 destructive 操作）；旧版 `state:'pending-move'` 清单（省略 `dirs`）按合法 `sessionId` 从 sessions 根定位，多目录歧义仍 409；损坏条目尽量恢复 sessionId 后清理宿主元数据并保留 warning；corrupt `pending-move` 条目 purge 返回 409 并保留条目/文件（说明文件未搬入回收站）；无载荷 corrupt 条目 purge 在 warnings 说明 sessions 文件保留；回收站 manifest 的 `<project>`/session 段须非空、非 `.`/`..`、无 NUL/控制字符、≤255 bytes，非法归 corrupt |
+| POST | `/session-manager/api` | 合并的会话管理器端点（原 `dsh-session-manager`）：方法写在路径末尾 `/session-manager/api/<method>`，按 `API_METHODS` 白名单分发（非 POST → 405，未知方法 → 404），请求体为 JSON。方法：`list`（全部会话行）、`details`（单会话快照）、`archive`/`unarchive`（工作区归档集）、`delete`（共享删除实现）、`delete-file`（删除一个产出文件）、`open-folder`（在系统文件管理器打开记录目录）、`folder-path`（记录目录路径）、`session-file-path`（日志文件精确路径）、`agent-tools`（可选 agent 工具开关状态）、`set-agent-tool`（启用/禁用一个可选 agent 工具） |
 
 ### 0.11.5 · restore 进度落盘 + `turnAligned` 可观测
 
@@ -2345,6 +2346,33 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.5 变更摘要
+
+- **服务端**：新增 `createExpansionBudget`/`chargeForwardShadowRange`，`foldSurfaceNodes` 按事件顺序对
+  正向区间宽度与反向凭据展开量共用全事件 4,000,000 上限、单事件 1,000,001；正向 `span > MAX_SPAN`
+  在 fold 抛 404（HTTP 409）与 hidden 同判；`derived-incremental`/`log-index-cache` 持久化并校验
+  `foldExpansionUsed`/`shadowExpansionUsed`/`expansionUsed`，超限或超 span 丢弃索引回退全量；
+  `/stage/commit` 幂等指纹纳入 stage 代际（kind/seq/upToSeq/createdAt/opId），不同 stage 复用 opId 409、
+  同 stage 重试仍幂等；幂等结果 `structuredClone` 深拷贝隔离（`set`/`get`/`run`/命中）。
+- **客户端**：`useUiPrefs` 仅对 `kind==='prefs'` 或无 kind 事件重读 `/prefs`；面板 `partialInfo`/新增
+  `searchPartial` 在切会话/关闭/失败时复位；合并 DeleteSessionDialog 增加 15s 超时（`ctx.config.deleteTimeoutMs`
+  可配）成功后广播 `dsh-message-ops:changed` `{kind:'session-delete'}`；`partialReason:'derive-degraded'`
+  专属提示 `panel.searchDegraded`（zh/en 同序 180 键）；`90-apply.js` active token 集合，仅最后一个 apply
+  释放共享注入器/xtab/草稿（HMR 身份比对保留）。
+- **存储/管理端**：批量回收根失败恢复的请求子代理不再计 skipped，按自身 expectedTitle 重新执行
+  （deleted/failed，保持 `deleted+failed+skipped+degraded=total`）；`buildLineageIndex` 新增可选
+  `maxSessions` 与 `truncated`，批量结果发出 `lineage-depth-truncated`（含 5000 扫描上限截断）；
+  manifest `<project>`/session 段校验（非空、非 `.`/`..`、无 NUL/控制字符、≤255 bytes）；corrupt
+  pending-move purge 返回 409 保留条目/文件并说明原因；无载荷 corrupt 条目 purge 的 warnings 明示
+  sessions 文件保留；sessions/trash 根与条目/子目录/恢复链统一 lstat 拒绝 symlink；产出的 symlink→目录
+  保持 403 `not-a-file` fail-closed（测试锁定）。
+- **CI/文档闸/测试**：`verify-endpoint-docs.mjs` 新增扫描 `src/merged/**` 的 `/session-manager/api` 方法与
+  白名单，README 补齐合并端点行，新增 `test/gates-endpoint-merged.test.js`（7 条，负控必红）；
+  `test/audit-lv2.test.js` 宿主交叉校验改 `findHost()` + 显式 skip；0.4 隔离真机（Chrome MCP）面板
+  6 条消息/0 rolled back、console 0 error/0 warn。
+- 验证：全量 `npm test`（带 `DSH_040_HOST`）1668 pass / 0 fail / 0 skip；三闸 PASS；`bench:gate` 14/14；
+  宿主契约三模式与 CI host-contract 见报告。
 
 ## 0.80.4 变更摘要
 

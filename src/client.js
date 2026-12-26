@@ -966,6 +966,8 @@ window.__ModuleLoader__.load({
       'chip.trash': '回收站 · {n}',
       'chip.trashHint': '打开回收站（可恢复或永久删除已删除的会话）',
       'panel.searchFail': '搜索失败：',
+      'panel.searchDegraded':
+        '部分结果：会话日志派生降级，只搜索了每条消息的前 160 字摘要，已回滚/隐藏状态不可用，全文或较早内容可能搜不到。',
       'panel.empty': '没有可显示的消息。',
       'panel.noMatch': '没有匹配结果。',
       'panel.selectHint': '选择一条消息，查看全文和操作。',
@@ -1178,6 +1180,8 @@ window.__ModuleLoader__.load({
       'chip.trash': 'Trash · {n}',
       'chip.trashHint': 'Open the trash to restore or permanently delete deleted sessions',
       'panel.searchFail': 'Search failed: ',
+      'panel.searchDegraded':
+        'Partial results: session derivation degraded; only the first 160 characters of each message snippet were searched and shadow state is unavailable, so full text or older content may be missing.',
       'panel.empty': 'No messages to show.',
       'panel.noMatch': 'No matches.',
       'panel.selectHint': 'Pick a message to see its full text and actions.',
@@ -1897,6 +1901,9 @@ window.__ModuleLoader__.load({
       const [hits, setHits] = useState(null)
       const [searching, setSearching] = useState(false)
       const [searchError, setSearchError] = useState(null)
+      // 0.80.5：搜索响应 partialReason（如 derive-degraded）专用提示；与消息列表的
+      // partialInfo 分开管理，避免互相覆盖。
+      const [searchPartial, setSearchPartial] = useState(null)
       const [searchEpoch, setSearchEpoch] = useState(0)
       const [trash, setTrash] = useState([])
       const [trashState, setTrashState] = useState('idle')
@@ -1969,6 +1976,7 @@ window.__ModuleLoader__.load({
         if (!queryRef.current.trim() || tabRef.current !== 'messages') return
         setHits(null)
         setSearchError(null)
+        setSearchPartial(null)
         setSearching(true)
       }, [])
       /** 数据发生变化：立即清掉当前查询的旧 hits 并重跑当前查询。 */
@@ -1976,6 +1984,7 @@ window.__ModuleLoader__.load({
         if (!queryRef.current.trim() || tabRef.current !== 'messages') return
         setHits(null)
         setSearchError(null)
+        setSearchPartial(null)
         setSearching(true)
         setSearchEpoch(n => n + 1)
       }, [])
@@ -2004,9 +2013,11 @@ window.__ModuleLoader__.load({
             setTab('trash')
             setState('idle')
             setMessages([])
+            setPartialInfo(null)
             setHits(null)
             setSearching(false)
             setSearchError(null)
+            setSearchPartial(null)
             setPicked(null)
             setDetail('')
             setDetailState('idle')
@@ -2039,9 +2050,11 @@ window.__ModuleLoader__.load({
           setState('loading')
           setLoadError(null)
           setMessages([])
+          setPartialInfo(null)
           setHits(null)
           setSearching(false)
           setSearchError(null)
+          setSearchPartial(null)
           setQuery('')
           setRole('all')
           setIncludeShadowed(false)
@@ -2091,6 +2104,8 @@ window.__ModuleLoader__.load({
             setHits(null)
             setSearching(false)
             setSearchError(null)
+            setSearchPartial(null)
+            setPartialInfo(null)
           }
         }
         window.addEventListener(SESSION_EVENT, onSession)
@@ -2228,6 +2243,7 @@ window.__ModuleLoader__.load({
             invalidateSearchHits()
           } catch (reason) {
             if (requestId !== loadSeqRef.current) return
+            setPartialInfo(null)
             const message = timeoutText(reason, t('panel.loadFail'))
             if (quiet) setError(message)
             else {
@@ -2268,12 +2284,14 @@ window.__ModuleLoader__.load({
           setHits(null)
           setSearching(false)
           setSearchError(null)
+          setSearchPartial(null)
           return
         }
         // 0.80.3（P2-5）：query/role 变化立即清空旧 hits 并标记加载，不等防抖/响应。
         setHits(null)
         setSearching(true)
         setSearchError(null)
+        setSearchPartial(null)
         let cancelled = false
         const timer = setTimeout(() => {
           const url =
@@ -2291,12 +2309,20 @@ window.__ModuleLoader__.load({
               if (!r.ok) throw opsError(r.status, r.data)
               setHits(Array.isArray(r.data.results) ? r.data.results : [])
               setSearchError(null)
+              setSearchPartial(
+                r.data.partial === true
+                  ? typeof r.data.partialReason === 'string' && r.data.partialReason
+                    ? r.data.partialReason
+                    : 'partial'
+                  : null,
+              )
             })
             .catch(reason => {
               if (cancelled || stamp !== searchSeqRef.current) return
               // 错误态不保留旧结果：清空 hits 再报错。
               setHits(null)
               setSearchError(errText(reason, t('panel.searchFail')))
+              setSearchPartial(null)
             })
             .finally(() => {
               if (!cancelled && stamp === searchSeqRef.current) setSearching(false)
@@ -2394,6 +2420,8 @@ window.__ModuleLoader__.load({
         setHits(null)
         setSearching(false)
         setSearchError(null)
+        setSearchPartial(null)
+        setPartialInfo(null)
         setDeleteError(null)
         setLoadError(null)
         setTrashError(null)
@@ -3631,6 +3659,7 @@ window.__ModuleLoader__.load({
                         // 0.80.3（P2-5）：立即清掉旧 hits 并标记加载，不等防抖/响应。
                         setHits(null)
                         setSearchError(null)
+                        setSearchPartial(null)
                         setSearching(nextQuery.trim().length > 0)
                         clearPick()
                         setScrollTop(0)
@@ -3652,6 +3681,7 @@ window.__ModuleLoader__.load({
                             setRole(key)
                             setHits(null)
                             setSearchError(null)
+                            setSearchPartial(null)
                             setSearching(query.trim().length > 0)
                             clearPick()
                             setScrollTop(0)
@@ -3689,6 +3719,13 @@ window.__ModuleLoader__.load({
                               n: partialInfo.rows,
                             })
                           : t('panel.partialUnknown'),
+                      )
+                    : null,
+                  searchPartial === 'derive-degraded'
+                    ? React.createElement(
+                        'div',
+                        { className: 'mopsPartial', role: 'status', 'aria-live': 'polite' },
+                        t('panel.searchDegraded'),
                       )
                     : null,
                   React.createElement(
@@ -10488,6 +10525,9 @@ window.__ModuleLoader__.load({
     const OVERLAY_SLOT = 'shell.overlay'
     const ARCHIVE_API = '/session-manager/api/archive'
     const DELETE_API = '/session-manager/api/delete'
+    const CHANGED_EVENT = 'dsh-message-ops:changed'
+    const REQUEST_TIMEOUT_MS = 15_000
+    let requestTimeoutMs = REQUEST_TIMEOUT_MS
 
     // --- locale -----------------------------------------------------------------
     const zh = {
@@ -10696,6 +10736,60 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * POST one JSON request with a timeout. The timeout error is localized; hosts
+     * without AbortController fall back to a promise race so tests and old
+     * environments still surface the timeout instead of hanging forever.
+     * @param endpoint - archive or delete API path.
+     * @param payload - JSON body.
+     * @returns the fetch response.
+     */
+    async function postJson(endpoint, payload) {
+      const controller = typeof AbortController === 'function' ? new AbortController() : null
+      let timedOut = false
+      let timer = null
+      const timeoutMs = requestTimeoutMs
+      const timeoutError = () => new Error(translate('timeout'))
+      const request = fetch(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+        ...(controller ? { signal: controller.signal } : {}),
+      })
+      let timeoutPromise = null
+      if (timeoutMs > 0) {
+        timeoutPromise = new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true
+            if (controller) {
+              try {
+                controller.abort()
+              } catch {
+                /* abort 失败时仍由 race 拒绝 */
+              }
+            }
+            reject(timeoutError())
+          }, timeoutMs)
+        })
+      }
+      try {
+        return timeoutPromise ? await Promise.race([request, timeoutPromise]) : await request
+      } catch (error) {
+        if (timedOut || (error && error.name === 'AbortError')) throw timeoutError()
+        throw error
+      } finally {
+        if (timer !== null) clearTimeout(timer)
+        // race 已拒绝时请求本身稍后也可能拒绝；挂一个空 catch 避免未处理拒绝。
+        if (timeoutPromise && timedOut) {
+          try {
+            Promise.resolve(request).catch(() => {})
+          } catch {
+            /* noop */
+          }
+        }
+      }
+    }
+
     // --- sidebar menu item -------------------------------------------------------
     /**
      * Session-row "..." menu entry. The slot hands the row identity directly,
@@ -10878,11 +10972,7 @@ window.__ModuleLoader__.load({
         try {
           // 勾选 = 永久删除；不勾选 = 归档（可恢复）。
           const endpoint = ack ? DELETE_API : ARCHIVE_API
-          const response = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ sessionId: target.sessionId }),
-          })
+          const response = await postJson(endpoint, { sessionId: target.sessionId })
           let body = null
           try {
             body = await response.json()
@@ -10899,6 +10989,15 @@ window.__ModuleLoader__.load({
           setTarget(null)
           setAck(false)
           setNotFound(false)
+          try {
+            window.dispatchEvent(
+              new CustomEvent(CHANGED_EVENT, {
+                detail: { sessionId: target.sessionId, kind: 'session-delete' },
+              }),
+            )
+          } catch {
+            // 没有 window/CustomEvent 的组合下广播失败不影响已完成的删除。
+          }
           await refreshSessions()
         } catch (reason) {
           if (reason && reason.code === 'session-active') setError(translate('dialog.archiveActive'))
@@ -10982,6 +11081,14 @@ window.__ModuleLoader__.load({
      * @returns nothing.
      */
     function apply(ctx) {
+      try {
+        const cfg = ctx && ctx.config
+        if (cfg && Number.isSafeInteger(cfg.deleteTimeoutMs) && cfg.deleteTimeoutMs > 0) {
+          requestTimeoutMs = cfg.deleteTimeoutMs
+        }
+      } catch {
+        // 配置不可读时保持默认 15s 超时。
+      }
       try {
         localeService = typeof ctx.get === 'function' ? ctx.get('locale') : null
       } catch {
@@ -11121,12 +11228,19 @@ window.__ModuleLoader__.load({
           })
         }
         void refresh()
-        const onChanged = () => refresh()
+        // 只有偏好变化（或无 kind 的旧事件）才重读 /prefs；删会话/回滚等广播
+        // 由各自的订阅者处理，这里重读只会多打一发 GET。
+        const onChanged = event => {
+          const detail = event && event.detail
+          if (detail && detail.kind && detail.kind !== 'prefs') return
+          refresh()
+        }
         window.addEventListener(CHANGED_EVENT, onChanged)
         // 只在「偏好变化」的广播上重读：回收站的增删由 `useTrashEntries` 订阅并重读，
         // 两处都订阅会让一次广播变成两次防抖投递（胶囊测试实测 2 ≠ 1）。
         const offXtab = subscribeXtabChanges(change => {
-          if (change && change.kind === 'prefs') refresh()
+          if (change && change.kind && change.kind !== 'prefs') return
+          refresh()
         })
         return () => {
           alive = false
@@ -11497,6 +11611,11 @@ window.__ModuleLoader__.load({
     }
 
     // ══ 90-apply · 插件装配（apply / 槽注册 / __test） ══
+    // 0.80.5：同模块重复 apply 共享注入器 / 跨页发送端 / 草稿表。按 active apply
+    // 计数，只有最后一个 active apply 卸载时才释放这些共享资源；单 ctx 卸载不
+    // 误杀仍在运行的实例。HMR 旧模块清理仍以 window.__MOPS_USER_REVERT_INSTALLED
+    // 身份比对为准，不会 dispose 新模块的注入器。
+    var __activeApplyTokens = new Set()
     function apply(ctx) {
       // 同模块重新 apply（重新启用/测试重复调用）时允许重新建立跨页发送端。
       reopenXtabSender()
@@ -11606,10 +11725,18 @@ window.__ModuleLoader__.load({
       // 0.80.3（P2-8）：插件卸载（无新模块接管）时释放注入器的 DOM 监听 /
       // MutationObserver / 定时器 / 跨页通道 / 草稿追踪。HMR 接管时新模块已把
       // window 标记换成自己的 install：旧清理只认自己这一份，绝不误杀新实例。
+      // 0.80.5：同模块可能有多个 active apply 共享这些资源，仅在最后一个卸载时释放。
+      let applyToken = null
       if (ctx && typeof ctx.effect === 'function') {
+        applyToken = { active: true }
+        __activeApplyTokens.add(applyToken)
         try {
           ctx.effect(
             () => () => {
+              if (!applyToken.active) return
+              applyToken.active = false
+              __activeApplyTokens.delete(applyToken)
+              if (__activeApplyTokens.size > 0) return
               try {
                 const current = window.__MOPS_USER_REVERT_INSTALLED
                 if (injectorInstall && current === injectorInstall && typeof injectorInstall.dispose === 'function') {
@@ -11632,6 +11759,10 @@ window.__ModuleLoader__.load({
             'dsh-message-ops: client lifecycle',
           )
         } catch {
+          if (applyToken.active) {
+            applyToken.active = false
+            __activeApplyTokens.delete(applyToken)
+          }
           /* 极简宿主没有 effect 时仍可运行（只是没有卸载清理） */
         }
       }

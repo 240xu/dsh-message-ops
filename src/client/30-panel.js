@@ -180,6 +180,9 @@
       const [hits, setHits] = useState(null)
       const [searching, setSearching] = useState(false)
       const [searchError, setSearchError] = useState(null)
+      // 0.80.5：搜索响应 partialReason（如 derive-degraded）专用提示；与消息列表的
+      // partialInfo 分开管理，避免互相覆盖。
+      const [searchPartial, setSearchPartial] = useState(null)
       const [searchEpoch, setSearchEpoch] = useState(0)
       const [trash, setTrash] = useState([])
       const [trashState, setTrashState] = useState('idle')
@@ -252,6 +255,7 @@
         if (!queryRef.current.trim() || tabRef.current !== 'messages') return
         setHits(null)
         setSearchError(null)
+        setSearchPartial(null)
         setSearching(true)
       }, [])
       /** 数据发生变化：立即清掉当前查询的旧 hits 并重跑当前查询。 */
@@ -259,6 +263,7 @@
         if (!queryRef.current.trim() || tabRef.current !== 'messages') return
         setHits(null)
         setSearchError(null)
+        setSearchPartial(null)
         setSearching(true)
         setSearchEpoch(n => n + 1)
       }, [])
@@ -287,9 +292,11 @@
             setTab('trash')
             setState('idle')
             setMessages([])
+            setPartialInfo(null)
             setHits(null)
             setSearching(false)
             setSearchError(null)
+            setSearchPartial(null)
             setPicked(null)
             setDetail('')
             setDetailState('idle')
@@ -322,9 +329,11 @@
           setState('loading')
           setLoadError(null)
           setMessages([])
+          setPartialInfo(null)
           setHits(null)
           setSearching(false)
           setSearchError(null)
+          setSearchPartial(null)
           setQuery('')
           setRole('all')
           setIncludeShadowed(false)
@@ -374,6 +383,8 @@
             setHits(null)
             setSearching(false)
             setSearchError(null)
+            setSearchPartial(null)
+            setPartialInfo(null)
           }
         }
         window.addEventListener(SESSION_EVENT, onSession)
@@ -511,6 +522,7 @@
             invalidateSearchHits()
           } catch (reason) {
             if (requestId !== loadSeqRef.current) return
+            setPartialInfo(null)
             const message = timeoutText(reason, t('panel.loadFail'))
             if (quiet) setError(message)
             else {
@@ -551,12 +563,14 @@
           setHits(null)
           setSearching(false)
           setSearchError(null)
+          setSearchPartial(null)
           return
         }
         // 0.80.3（P2-5）：query/role 变化立即清空旧 hits 并标记加载，不等防抖/响应。
         setHits(null)
         setSearching(true)
         setSearchError(null)
+        setSearchPartial(null)
         let cancelled = false
         const timer = setTimeout(() => {
           const url =
@@ -574,12 +588,20 @@
               if (!r.ok) throw opsError(r.status, r.data)
               setHits(Array.isArray(r.data.results) ? r.data.results : [])
               setSearchError(null)
+              setSearchPartial(
+                r.data.partial === true
+                  ? typeof r.data.partialReason === 'string' && r.data.partialReason
+                    ? r.data.partialReason
+                    : 'partial'
+                  : null,
+              )
             })
             .catch(reason => {
               if (cancelled || stamp !== searchSeqRef.current) return
               // 错误态不保留旧结果：清空 hits 再报错。
               setHits(null)
               setSearchError(errText(reason, t('panel.searchFail')))
+              setSearchPartial(null)
             })
             .finally(() => {
               if (!cancelled && stamp === searchSeqRef.current) setSearching(false)
@@ -677,6 +699,8 @@
         setHits(null)
         setSearching(false)
         setSearchError(null)
+        setSearchPartial(null)
+        setPartialInfo(null)
         setDeleteError(null)
         setLoadError(null)
         setTrashError(null)
@@ -1914,6 +1938,7 @@
                         // 0.80.3（P2-5）：立即清掉旧 hits 并标记加载，不等防抖/响应。
                         setHits(null)
                         setSearchError(null)
+                        setSearchPartial(null)
                         setSearching(nextQuery.trim().length > 0)
                         clearPick()
                         setScrollTop(0)
@@ -1935,6 +1960,7 @@
                             setRole(key)
                             setHits(null)
                             setSearchError(null)
+                            setSearchPartial(null)
                             setSearching(query.trim().length > 0)
                             clearPick()
                             setScrollTop(0)
@@ -1972,6 +1998,13 @@
                               n: partialInfo.rows,
                             })
                           : t('panel.partialUnknown'),
+                      )
+                    : null,
+                  searchPartial === 'derive-degraded'
+                    ? React.createElement(
+                        'div',
+                        { className: 'mopsPartial', role: 'status', 'aria-live': 'polite' },
+                        t('panel.searchDegraded'),
                       )
                     : null,
                   React.createElement(

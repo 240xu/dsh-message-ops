@@ -8,12 +8,27 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { readSource, blockAt, flat } from './_source.js'
+import { findHost } from './_host.js'
 
 const client = readSource('../src/client.js')
 const readIndex = () => readSource('../src/index.js')
 /** 剥掉注释后的代码（形态断言一律用它）。 */
 const code = src => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+
+// 宿主哈希交叉验证用 `test/_host.js` 的可移植探测（DSH_HOST → /opt/dsh-*），
+// 不写死 Termux 路径；宿主缺失或最小宿主子集未装 UI 包时显式 skip。
+const HOST_INFO = findHost()
+const HOST_ROOT = HOST_INFO.root
+const HOST_CHAT_CLIENT = HOST_ROOT
+  ? `${HOST_ROOT}/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js`
+  : null
+const hostSkip = HOST_ROOT
+  ? existsSync(HOST_CHAT_CLIENT)
+    ? false
+    : `host ${HOST_ROOT} 未安装 @deepseek-ai/dsh-client-ui-chat（最小契约宿主子集不含 UI 包；完整宿主请设 DSH_HOST）`
+  : `host checkout not found: ${HOST_ROOT ?? 'null'} (set DSH_HOST)`
 
 // ═══════════════════════════════════════════════════════════════════════════
 // §1.6 + §2.2 · `__resolveSource` 纯写不读 → 改成「原因随 diag 进错误消息」
@@ -262,19 +277,13 @@ test('§3.1 宿主 hash 只在 HOST_CLS 定义一次，其余全部消费常量'
   // 消费点真的存在（不是抽了常量却没人用）
   const uses = (c.match(/HOST_CLS\.(actions|userRow|userStack|flowItem)/g) || []).length
   assert.ok(uses >= 4, `HOST_CLS 只有 ${uses} 处消费，抽常量等于没抽`)
-  // 与宿主安装版交叉验证（宿主目录可能不存在 → skip，不当失败）
-  const host =
-    '/data/data/com.termux/files/usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js'
-  let hostSrc = null
-  try {
-    hostSrc = readSource(host)
-  } catch {
-    /* 宿主路径不存在（非本机/不同版本）→ 跳过交叉验证 */
-  }
-  if (hostSrc) {
-    assert.match(hostSrc, /xzv4MW_actions/, 'HOST_CLS.actions 必须仍存在于当前安装版宿主（hash 漂了就要跟着改）')
-    assert.match(hostSrc, /Sixlwa_userRow/, 'HOST_CLS.userRow 必须仍存在于当前安装版宿主')
-  }
+})
+
+test('§3.1 宿主 hash 与安装版宿主交叉验证', { skip: hostSkip }, () => {
+  assert.ok(HOST_CHAT_CLIENT && existsSync(HOST_CHAT_CLIENT), `宿主 chat 客户端不存在：${HOST_CHAT_CLIENT}`)
+  const hostSrc = readSource(HOST_CHAT_CLIENT)
+  assert.match(hostSrc, /xzv4MW_actions/, 'HOST_CLS.actions 必须仍存在于当前安装版宿主（hash 漂了就要跟着改）')
+  assert.match(hostSrc, /Sixlwa_userRow/, 'HOST_CLS.userRow 必须仍存在于当前安装版宿主')
 })
 
 // ═══════════════════════════════════════════════════════════════════════════

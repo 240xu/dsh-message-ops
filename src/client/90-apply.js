@@ -1,4 +1,9 @@
     // ══ 90-apply · 插件装配（apply / 槽注册 / __test） ══
+    // 0.80.5：同模块重复 apply 共享注入器 / 跨页发送端 / 草稿表。按 active apply
+    // 计数，只有最后一个 active apply 卸载时才释放这些共享资源；单 ctx 卸载不
+    // 误杀仍在运行的实例。HMR 旧模块清理仍以 window.__MOPS_USER_REVERT_INSTALLED
+    // 身份比对为准，不会 dispose 新模块的注入器。
+    var __activeApplyTokens = new Set()
     function apply(ctx) {
       // 同模块重新 apply（重新启用/测试重复调用）时允许重新建立跨页发送端。
       reopenXtabSender()
@@ -108,10 +113,18 @@
       // 0.80.3（P2-8）：插件卸载（无新模块接管）时释放注入器的 DOM 监听 /
       // MutationObserver / 定时器 / 跨页通道 / 草稿追踪。HMR 接管时新模块已把
       // window 标记换成自己的 install：旧清理只认自己这一份，绝不误杀新实例。
+      // 0.80.5：同模块可能有多个 active apply 共享这些资源，仅在最后一个卸载时释放。
+      let applyToken = null
       if (ctx && typeof ctx.effect === 'function') {
+        applyToken = { active: true }
+        __activeApplyTokens.add(applyToken)
         try {
           ctx.effect(
             () => () => {
+              if (!applyToken.active) return
+              applyToken.active = false
+              __activeApplyTokens.delete(applyToken)
+              if (__activeApplyTokens.size > 0) return
               try {
                 const current = window.__MOPS_USER_REVERT_INSTALLED
                 if (injectorInstall && current === injectorInstall && typeof injectorInstall.dispose === 'function') {
@@ -134,6 +147,10 @@
             'dsh-message-ops: client lifecycle',
           )
         } catch {
+          if (applyToken.active) {
+            applyToken.active = false
+            __activeApplyTokens.delete(applyToken)
+          }
           /* 极简宿主没有 effect 时仍可运行（只是没有卸载清理） */
         }
       }

@@ -63,7 +63,14 @@
 
 import fs from 'node:fs'
 import { zstdDecompressSync } from 'node:zlib'
-import { OpsError, expandEditSourceSeqs, readReplaceOp, scanZstdFrames } from './session-file.js'
+import {
+  OpsError,
+  expandEditSourceSeqs,
+  chargeForwardShadowRange,
+  MAX_TOTAL_SOURCE_EXPANSION,
+  readReplaceOp,
+  scanZstdFrames,
+} from './session-file.js'
 import { foldSurfaceNodes, planNoticeWindow } from './ops-core.js'
 
 /** 单条索引的字节上限（types + nodes + replaces + header）。 */
@@ -337,7 +344,9 @@ function mergeEntry(entry, events, stat) {
     openStep: entry.window.openStep,
     maxTurn: entry.window.maxTurn,
   }
-  const expansionBudget = { used: Number.isSafeInteger(entry.expansionUsed) ? entry.expansionUsed : 0 }
+  const baseUsed = Number.isSafeInteger(entry.expansionUsed) && entry.expansionUsed >= 0 ? entry.expansionUsed : NaN
+  if (!Number.isSafeInteger(baseUsed) || baseUsed > MAX_TOTAL_SOURCE_EXPANSION) return null
+  const expansionBudget = { used: baseUsed }
   for (let i = 0; i < extra; i += 1) {
     const event = events[i]
     const seq = entry.count + i
@@ -349,7 +358,23 @@ function mergeEntry(entry, events, stat) {
     // 替换区间对**所有**类型都要记（任何类型都可能是被规划的 target），
     // 但 foldSurfaceNodes 只在 surface 类型上折叠 —— 两件事分开。
     const range = readReplaceOp(event)
-    if (range) replaces.set(seq, { startSeq: range.startSeq, endSeq: range.endSeq })
+    let credential = null
+    if (range) {
+      replaces.set(seq, { startSeq: range.startSeq, endSeq: range.endSeq })
+      if (range.startSeq <= range.endSeq) {
+        try {
+          chargeForwardShadowRange(range.startSeq, range.endSeq, expansionBudget)
+        } catch {
+          return null
+        }
+      } else {
+        try {
+          credential = expandEditSourceSeqs(event.sourceEventSeqs, expansionBudget)
+        } catch {
+          return null
+        }
+      }
+    }
     if (!SURFACE_CODES.has(code)) continue
     if (!range) {
       nodes.push(seq)
@@ -358,14 +383,6 @@ function mergeEntry(entry, events, stat) {
     // 与 foldSurfaceNodes 的分支逐条对齐（节点序语义；端点找不到才回落）。
     const startIdx = nodes.indexOf(range.startSeq)
     const endIdx = nodes.indexOf(range.endSeq)
-    let credential = null
-    if (range.startSeq > range.endSeq) {
-      try {
-        credential = expandEditSourceSeqs(event.sourceEventSeqs, expansionBudget)
-      } catch {
-        return null
-      }
-    }
     if (startIdx !== -1 && endIdx !== -1 && startIdx <= endIdx) {
       nodes.splice(startIdx, endIdx - startIdx + 1, seq)
       continue
@@ -456,6 +473,8 @@ export function buildEntry({ stat, header, events, window: plannedWindow = null 
   }
   const nodes = folded && folded.nodes
   if (!Array.isArray(nodes)) return null
+  const expansionUsed = folded && folded.expansionUsed
+  if (!Number.isSafeInteger(expansionUsed) || expansionUsed < 0 || expansionUsed > MAX_TOTAL_SOURCE_EXPANSION) return null
   const entry = {
     logPath: null,
     dev: stat.dev,
@@ -470,7 +489,7 @@ export function buildEntry({ stat, header, events, window: plannedWindow = null 
     nodes,
     replaces,
     window,
-    expansionUsed: Number.isSafeInteger(folded.expansionUsed) ? folded.expansionUsed : 0,
+    expansionUsed,
     count,
     bytes: 0,
   }
@@ -510,6 +529,14 @@ export async function readFromIndex(logPath, stat) {
   }
   const entry = cache.get(logPath)
   if (!entry) return null
+  if (
+    !Number.isSafeInteger(entry.expansionUsed) ||
+    entry.expansionUsed < 0 ||
+    entry.expansionUsed > MAX_TOTAL_SOURCE_EXPANSION
+  ) {
+    dropEntry(logPath)
+    return null
+  }
   if (!stat || !Number.isSafeInteger(stat.size)) {
     dropEntry(logPath)
     return null
