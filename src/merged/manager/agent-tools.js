@@ -132,8 +132,16 @@ export async function setAgentTool(ctx, id, enabled) {
       [target.configKey]: enabled,
     }))
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    throw new OpsError(`保存 ${target.tool} 开关失败：${message}`, 409, 'config-write-failed')
+    // 宿主原始错误可能带 profile 绝对路径/内部细节：只进服务端日志，响应体给可操作文案。
+    console.warn(
+      '[message-ops] set-agent-tool config write failed:',
+      error instanceof Error ? error.message : String(error),
+    )
+    throw new OpsError(
+      `保存 ${target.tool} 开关失败：宿主拒绝写入插件配置，请查看 dsh 服务日志后重试`,
+      409,
+      'config-write-failed',
+    )
   }
   return agentToolsState(ctx)
 }

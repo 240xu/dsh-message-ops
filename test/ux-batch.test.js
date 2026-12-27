@@ -35,9 +35,12 @@ test('贴条：restoring 只在 finally 复位（重拉窗口内不能重复点�
   const start = src.indexOf('const restoreRow = row =>')
   assert.ok(start > 0, '找不到 restoreRow')
   const body = src.slice(start, start + 4200)
-  const thenPart = body.slice(0, body.indexOf('.finally('))
-  assert.doesNotMatch(thenPart, /setRestoring\(null\)/, '.then 里提前复位 → 连点会重复重放')
-  assert.match(body.slice(body.indexOf('.finally(')), /setRestoring\(null\)/, 'finally 仍必须复位')
+  const finallyAt = body.indexOf('.finally(')
+  const thenPart = body.slice(0, finallyAt)
+  const finallyPart = body.slice(finallyAt)
+  assert.doesNotMatch(thenPart, /setRestoring\((null|prev)/, '.then 里提前复位 → 连点会重复重放')
+  assert.match(finallyPart, /RESTORE_IN_FLIGHT\.delete\(key\)/, 'finally 必须释放防重集合')
+  assert.match(finallyPart, /setRestoring\(prev =>/, 'finally 仍必须复位（仅当前会话/当前行）')
 })
 
 test('贴条：409 有本地化说明，不是静默摘行', () => {

@@ -34,10 +34,14 @@ export function prefsPath() {
  */
 export function readPrefs() {
   const file = prefsPath()
+  let info
   try {
-    const info = fs.statSync(file)
-    if (!info.isFile() || info.size > MAX_PREFS_BYTES) {
-      console.warn('[message-ops] prefs file is invalid or too large, using defaults:', info.isFile() ? `${info.size} bytes` : 'not a regular file')
+    info = fs.lstatSync(file)
+    if (info.isSymbolicLink() || !info.isFile() || info.size > MAX_PREFS_BYTES) {
+      console.warn(
+        '[message-ops] prefs file is invalid or too large, using defaults:',
+        info.isSymbolicLink() ? 'symbolic link' : info.isFile() ? `${info.size} bytes` : 'not a regular file',
+      )
       return { ...DEFAULT_PREFS }
     }
   } catch (err) {
@@ -46,12 +50,28 @@ export function readPrefs() {
     return { ...DEFAULT_PREFS }
   }
   let raw
+  let fd
   try {
-    raw = fs.readFileSync(file, 'utf8')
+    // O_NOFOLLOW 封住 lstat 与 open 之间的 symlink 替换窗口。
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
+    const opened = fs.fstatSync(fd)
+    if (!opened.isFile() || opened.size > MAX_PREFS_BYTES) {
+      console.warn('[message-ops] prefs file is invalid or too large, using defaults:', `${opened.size} bytes`)
+      return { ...DEFAULT_PREFS }
+    }
+    raw = fs.readFileSync(fd, 'utf8')
   } catch (err) {
     if (err && err.code === 'ENOENT') return { ...DEFAULT_PREFS }
     console.warn('[message-ops] prefs read failed:', String((err && err.message) || err))
     return { ...DEFAULT_PREFS }
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd)
+      } catch {
+        /* best effort */
+      }
+    }
   }
   try {
     const parsed = JSON.parse(raw)

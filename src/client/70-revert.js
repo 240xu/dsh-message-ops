@@ -190,6 +190,10 @@
       // 0.33.3（ui-live P2-5）：会话已被删除时不要在坏 id 上反复重拉（实测 80s 9 次 404）。
       const goneRef = useRef(null)
       const sessRef = useRef(sessionId) // 真正的「切了会话」判据（R1 回归修复）
+      // 0.80.8：异步结算时判断「组件是否仍停在发起请求的会话」。sessionId 是
+      // render 闭包值，切会话后旧闭包仍持有旧值；sidRef 永远指向最新渲染的会话。
+      const sidRef = useRef(sessionId)
+      sidRef.current = sessionId
       const landedSeqRef = useRef(0) // 已成功落地的最大请求序号（R2：失败不回滚）
       const [open, setOpen] = useState(false)
       const [markers, setMarkers] = useState(null) // 活跃回撤标记（已恢复的自动消失）
@@ -400,7 +404,8 @@
             })
             .catch(reason => {
               // 0.80.7：卸载/切会话或已有更新的成功落地后，旧请求的错误不得覆盖当前态。
-              if (!alive || reqSeq < landedSeqRef.current) return
+              // 0.80.8：旧请求失败不得覆盖当前态（含新请求在途时的短暂错误）。
+              if (!alive || reqSeq < landedSeqRef.current || reqSeq !== reqSeqRef.current) return
               // 0.39.1：判据可以用 `reason.status` 了（0.38.0 起 opsError 会挂 status）。
               // 真实服务端 404 的文案是 `session log not found`（不含「404」），只按文案
               // 匹配会让闸门恒 false → 会话被删/移走后每次 CHANGED/activity 都重打一次
@@ -536,6 +541,10 @@
         if (restoring != null || running || loadError) return
         const targets = [...new Set((markers || []).map(m => m.seq))]
         if (!targets.length) return
+        const stillCurrent = () => bareSessionId(sidRef.current) === bareSessionId(sessionId)
+        const inFlightKey = bareSessionId(sessionId) + ':discard'
+        if (RESTORE_IN_FLIGHT.has(inFlightKey)) return
+        RESTORE_IN_FLIGHT.add(inFlightKey)
         discardFocusIntentRef.current = 'head'
         setConfirmDiscard(false)
         setRestoring('discard')
@@ -557,6 +566,7 @@
           })
           .then(() => {
             notifyDone(doneText)
+            if (!stillCurrent()) return
             setNote(doneText)
             setMarkers([])
             setShadowCount(0)
@@ -569,6 +579,7 @@
             const isGone = status === 404
             const text = status === 409 ? t('dock.stale') : errText(reason, t('errorPrefix'))
             notifyDone(text, 'error')
+            if (!stillCurrent()) return
             setNote(text)
             if (isGone) {
               setMarkers([])
@@ -577,15 +588,22 @@
             }
             if (isGone || status === 409) emitChanged()
           })
-          .finally(() => setRestoring(null))
+          .finally(() => {
+            RESTORE_IN_FLIGHT.delete(inFlightKey)
+            if (stillCurrent()) setRestoring(prev => (prev === 'discard' ? null : prev))
+          })
       }
 
       const restoreRow = row => {
         if (restoring != null || running || loadError) return
-        const key = rowKey(row)
+        const stillCurrent = () => bareSessionId(sidRef.current) === bareSessionId(sessionId)
+        const displayKey = rowKey(row)
+        // 0.80.8：防重集合必须按会话隔离 —— 旧 key 只有 seq:upTo，跨会话同 key
+        // 在途时另一个会话的恢复会被静默跳过。
+        const key = bareSessionId(sessionId) + ':' + displayKey
         if (RESTORE_IN_FLIGHT.has(key)) return
         RESTORE_IN_FLIGHT.add(key)
-        setRestoring(key)
+        setRestoring(displayKey)
         const opId = newOpId()
         Promise.resolve()
           .then(() =>
@@ -605,6 +623,7 @@
               s: String(data.skipped != null ? data.skipped : 0),
             })
             notifyDone(doneText)
+            if (!stillCurrent()) return
             setNote(doneText)
             // 0.30.0：复位只留在 finally —— 重拉（约 30–150ms）窗口内按钮不能再次可点，
             // 否则连点会重复重放同一批消息。
@@ -612,7 +631,7 @@
             // 0.26.0：统一走 safeOpenSession（失败 warn —— 审计 §2.3 指出的 6 处吞错之一）
             // F2：POST 期间用户可能已切到别的会话（组件不取消在途 promise）。
             // 切走了就别 openSession 把人拽回 A —— 反馈照常给，视图不动。
-            if (bareSessionId(__currentSessionId) !== bareSessionId(sessionId)) {
+            if (!stillCurrent() || bareSessionId(__currentSessionId) !== bareSessionId(sessionId)) {
               setNote(doneText)
               return
             }
@@ -628,7 +647,7 @@
             setMarkers(prev => (prev ? prev.filter(m => m.seq !== row.seq) : prev))
             const fresh = await fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sessionId)).catch(() => null)
             // 0.80.6：等待期间用户可能已切到别的会话；旧会话的 marker 不得写进新会话视图。
-            if (bareSessionId(__currentSessionId) !== bareSessionId(sessionId)) return
+            if (!stillCurrent() || bareSessionId(__currentSessionId) !== bareSessionId(sessionId)) return
             if (fresh && fresh.ok) setMarkers(activeMarkers(fresh.messages || []))
             else loadRef.current()
           })
@@ -638,6 +657,7 @@
             const isGone = status === 404
             const text = isStale ? t('dock.stale') : errText(reason, t('errorPrefix'))
             notifyDone(text, 'error')
+            if (!stillCurrent()) return
             setNote(text)
             // 409（标记已被后续回撤取代 / 已恢复）时这一行已经失效：重拉列表把它摘掉，
             // 否则用户会对着一个点了就报错的死按钮继续点。
@@ -652,7 +672,7 @@
           })
           .finally(() => {
             RESTORE_IN_FLIGHT.delete(key)
-            setRestoring(null)
+            if (stillCurrent()) setRestoring(prev => (prev === displayKey ? null : prev))
           })
       }
 

@@ -679,6 +679,19 @@ test('E1 编辑框是原生 textarea + aria-label；错误区是 role=alert 的�
   }
 })
 
+test('E1b 编辑框有稳定的 id/name，Chrome 表单字段可访问性检查不把它报成缺名', () => {
+  const h = createEditor()
+  try {
+    const ta = h.ta()
+    const id = String(ta.getAttribute('id') || '').trim()
+    const name = String(ta.getAttribute('name') || '').trim()
+    assert.ok(id !== '' && name !== '', 'textarea 必须带 id 与 name（真实 Chrome 会对无名表单字段报 issue）')
+    assert.match(id, /^mops-ie-text-\d+$/, 'id 必须按 seq 唯一，避免多条编辑框冲突')
+  } finally {
+    h.dispose()
+  }
+})
+
 test('E2 铅笔按钮 aria-expanded / aria-controls 指向编辑区，关闭后复位', () => {
   const h = createEditor()
   try {

@@ -172,10 +172,10 @@ const captured = new Map()
  */
 export function serviceOf(ctx, name) {
   const hit = captured.get(name)
-  if (hit !== undefined) return hit
+  if (hit !== undefined && hit !== null) return hit
   try {
     const svc = ctx?.get?.(name)
-    if (svc !== undefined) {
+    if (svc !== undefined && svc !== null) {
       captured.set(name, svc)
       return svc
     }
@@ -184,7 +184,7 @@ export function serviceOf(ctx, name) {
   }
   try {
     const svc = ctx?.[name]
-    if (svc !== undefined) return svc
+    if (svc !== undefined && svc !== null) return svc
   } catch {
     // Service getter threw: treat as absent.
   }

@@ -373,12 +373,27 @@
      * @param payload - JSON body.
      * @returns the `value` of the success envelope.
      */
-    async function api(method, payload) {
+    async function api(method, payload, options) {
       // 0.80.6：旧环境没有 AbortController 时仍须有超时（Promise.race 兜底），
       // 不能因为构造器缺失让所有 manager API 直接抛错。
+      // 0.80.8：可选的调用方 AbortSignal（重发/收起/卸载时取消旧连接），
+      // 无 AbortController 环境退化为只丢弃旧响应（代次守卫仍在）。
+      const external = options && options.signal && typeof options.signal === 'object' ? options.signal : null
       const controller = typeof AbortController === 'function' ? new AbortController() : null
       let timedOut = false
+      let aborted = false
       let timer = null
+      let externalListener = null
+      const cleanupExternal = () => {
+        if (external && externalListener && typeof external.removeEventListener === 'function') {
+          try {
+            external.removeEventListener('abort', externalListener)
+          } catch {
+            /* noop */
+          }
+        }
+        externalListener = null
+      }
       const timeoutPromise = new Promise((_, reject) => {
         timer = setTimeout(() => {
           timedOut = true
@@ -394,6 +409,33 @@
           reject(error)
         }, API_TIMEOUT_MS)
       })
+      let abortPromise = null
+      if (external) {
+        abortPromise = new Promise((_, reject) => {
+          const onAbort = () => {
+            aborted = true
+            if (controller) {
+              try {
+                controller.abort()
+              } catch {
+                /* abort 失败仍由 race 拒绝 */
+              }
+            }
+            const error = new Error('request aborted')
+            error.name = 'AbortError'
+            error.code = 'ABORT_ERR'
+            reject(error)
+          }
+          if (external.aborted) {
+            onAbort()
+            return
+          }
+          if (typeof external.addEventListener === 'function') {
+            externalListener = onAbort
+            external.addEventListener('abort', onAbort, { once: true })
+          }
+        })
+      }
       let request = null
       try {
         const init = {
@@ -402,8 +444,11 @@
           body: JSON.stringify(payload ?? {}),
         }
         if (controller) init.signal = controller.signal
+        else if (external) init.signal = external
         request = Promise.resolve(fetch(API_BASE + method, init))
-        const response = await Promise.race([request, timeoutPromise])
+        const races = [request, timeoutPromise]
+        if (abortPromise) races.push(abortPromise)
+        const response = await Promise.race(races)
         let body = null
         try {
           body = await response.json()
@@ -420,12 +465,33 @@
         }
         return body.value
       } catch (error) {
-        if (error && error.name === 'AbortError') throw new Error(translate('errorTimeout'))
+        if (error && error.name === 'AbortError') {
+          if (aborted) throw error
+          throw new Error(translate('errorTimeout'))
+        }
         throw error
       } finally {
+        cleanupExternal()
         if (timer !== null) clearTimeout(timer)
         if (timedOut && request) request.catch(() => {})
       }
+    }
+
+    /**
+     * 校验并清洗一条会话列表行（0.80.8）：畸形网络字段（对象 title/cwd、非有限时间/
+     * 大小、非布尔 archived/running）直接渲染会让 React 抛错或产生 NaN 标签。
+     */
+    function normalizeSessionRow(row) {
+      const clean = { ...row }
+      for (const key of ['title', 'displayTitle', 'cwd', 'origin', 'parentId']) {
+        if (clean[key] !== undefined && typeof clean[key] !== 'string') delete clean[key]
+      }
+      if (!Number.isFinite(clean.createdAt)) clean.createdAt = 0
+      if (!Number.isFinite(clean.updatedAt)) clean.updatedAt = 0
+      if (!Number.isFinite(clean.sizeBytes)) clean.sizeBytes = 0
+      clean.archived = clean.archived === true
+      clean.running = clean.running === true
+      return clean
     }
 
     /** 校验并清洗 `agent-tools` 响应（0.80.6）：缺 tools 数组视为不可用而非渲染崩溃。 */
@@ -858,7 +924,12 @@
       ]
       const toolEntries = Object.entries(stats.toolCounts ?? {}).sort((a, b) => b[1] - a[1])
       const fetches = Array.isArray(stats.fetches)
-        ? stats.fetches.filter(fetch => fetch && typeof fetch === 'object')
+        ? stats.fetches
+            .filter(fetch => fetch && typeof fetch === 'object' && !Array.isArray(fetch))
+            .map(fetch => ({
+              tool: typeof fetch.tool === 'string' ? fetch.tool : '',
+              query: typeof fetch.query === 'string' ? fetch.query : '',
+            }))
         : []
       const files = Array.isArray(details.files)
         ? details.files.filter(file => file && typeof file === 'object' && typeof file.path === 'string' && file.path !== '')
@@ -909,10 +980,10 @@
         , React.createElement('div', { className: 'ssm-detailGrid' },
           React.createElement('div', { className: 'ssm-detailItem' },
             React.createElement('span', { className: 'ssm-detailLabel' }, translate('children')),
-            React.createElement('span', { className: 'ssm-detailValue' }, String((lineage.children ?? []).length))),
+            React.createElement('span', { className: 'ssm-detailValue' }, String(Array.isArray(lineage.children) ? lineage.children.length : 0))),
           React.createElement('div', { className: 'ssm-detailItem' },
             React.createElement('span', { className: 'ssm-detailLabel' }, translate('subagents')),
-            React.createElement('span', { className: 'ssm-detailValue' }, String((lineage.subagents ?? []).length)))))
+            React.createElement('span', { className: 'ssm-detailValue' }, String(Array.isArray(lineage.subagents) ? lineage.subagents.length : 0)))))
         , React.createElement('div', null,
           React.createElement('div', { className: 'ssm-toolbar' },
             React.createElement('div', { className: 'ssm-sectionLabel' }, translate('files')),
@@ -1033,6 +1104,10 @@
       const reloadSeqRef = useRef(0)
       const detailsSeqRef = useRef(0)
       const detailsReqRef = useRef(new Map())
+      // 0.80.8：可选 AbortController —— 重发 reload / 收起或重开详情 / 卸载时
+      // 取消旧连接（无 AbortController 宿主退化为只靠上面的代次守卫丢结果）。
+      const reloadAbortRef = useRef(null)
+      const detailsAbortRef = useRef(new Map())
       const expandedRef = useRef(expanded)
       expandedRef.current = expanded
       const detailsRef = useRef(details)
@@ -1068,6 +1143,18 @@
           mountedRef.current = false
           reloadSeqRef.current += 1
           detailsSeqRef.current += 1
+          const abortWith = controller => {
+            if (!controller || typeof controller.abort !== 'function') return
+            try {
+              controller.abort()
+            } catch {
+              /* noop */
+            }
+          }
+          abortWith(reloadAbortRef.current)
+          reloadAbortRef.current = null
+          for (const controller of detailsAbortRef.current.values()) abortWith(controller)
+          detailsAbortRef.current.clear()
           detailsReqRef.current.clear()
         }
       }, [])
@@ -1095,7 +1182,7 @@
         if (typeof cwd !== 'string' || cwd === '') return translate('groupUngrouped')
         for (const item of workspaceItems) {
           if (typeof item?.path === 'string' && item.path.replace(/[\\/]+$/, '') === cwd.replace(/[\\/]+$/, '')) {
-            return item.title ?? item.path
+            return typeof item.title === 'string' && item.title !== '' ? item.title : item.path
           }
         }
         const parts = cwd.split(/[\\/]/).filter(Boolean)
@@ -1103,24 +1190,36 @@
       }, [workspaceItems])
 
       const reload = useCallback(async () => {
+        const previousAbort = reloadAbortRef.current
+        if (previousAbort && typeof previousAbort.abort === 'function') {
+          try {
+            previousAbort.abort()
+          } catch {
+            /* 旧连接取消失败仍由代次守卫丢弃结果 */
+          }
+        }
+        const controller = typeof AbortController === 'function' ? new AbortController() : null
+        reloadAbortRef.current = controller
         const seq = ++reloadSeqRef.current
         setPhase('loading')
         setError(null)
         try {
-          const value = await api('list')
+          const value = await api('list', undefined, controller ? { signal: controller.signal } : undefined)
           if (!mountedRef.current || seq !== reloadSeqRef.current) return
           if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.sessions)) {
             throw new Error('invalid session list response')
           }
-          const list = value.sessions.filter(
-            row => row && typeof row === 'object' && !Array.isArray(row) && typeof row.id === 'string' && row.id !== '',
-          )
+          const list = value.sessions
+            .filter(row => row && typeof row === 'object' && !Array.isArray(row) && typeof row.id === 'string' && row.id !== '')
+            .map(normalizeSessionRow)
           setRows(list)
           setPhase('ready')
         } catch (reason) {
           if (!mountedRef.current || seq !== reloadSeqRef.current) return
           setError(reason instanceof Error ? reason.message : String(reason))
           setPhase('error')
+        } finally {
+          if (reloadAbortRef.current === controller) reloadAbortRef.current = null
         }
       }, [])
 
@@ -1251,8 +1350,20 @@
         else nextExpanded.add(id)
         expandedRef.current = nextExpanded
         setExpanded(nextExpanded)
+        const abortDetail = target => {
+          const pending = detailsAbortRef.current.get(target)
+          if (!pending) return
+          detailsAbortRef.current.delete(target)
+          if (typeof pending.abort !== 'function') return
+          try {
+            pending.abort()
+          } catch {
+            /* 旧连接取消失败仍由 token 丢弃结果 */
+          }
+        }
         if (wasOpen) {
           // 收起时作废该行在途请求并清掉 loading/error；已缓存的详情保留。
+          abortDetail(id)
           detailsReqRef.current.set(id, ++detailsSeqRef.current)
           if (detailStateRef.current.has(id)) {
             const nextState = new Map(detailStateRef.current)
@@ -1263,14 +1374,19 @@
           return
         }
         if (detailsRef.current.has(id) || detailStateRef.current.get(id) === 'loading') return
+        // 同一条目已有在途请求（异常路径/同步重入）先取消旧连接。
+        abortDetail(id)
         const token = ++detailsSeqRef.current
         detailsReqRef.current.set(id, token)
+        const controller = typeof AbortController === 'function' ? new AbortController() : null
+        if (controller) detailsAbortRef.current.set(id, controller)
         const loadingState = new Map(detailStateRef.current).set(id, 'loading')
         detailStateRef.current = loadingState
         setDetailState(loadingState)
         try {
-          const value = await api('details', { sessionId: id })
+          const value = await api('details', { sessionId: id }, controller ? { signal: controller.signal } : undefined)
           if (!mountedRef.current || detailsReqRef.current.get(id) !== token) return
+          if (controller && detailsAbortRef.current.get(id) === controller) detailsAbortRef.current.delete(id)
           const nextDetails = new Map(detailsRef.current).set(id, value)
           detailsRef.current = nextDetails
           setDetails(nextDetails)
@@ -1279,6 +1395,7 @@
           detailStateRef.current = nextState
           setDetailState(nextState)
         } catch (reason) {
+          if (controller && detailsAbortRef.current.get(id) === controller) detailsAbortRef.current.delete(id)
           if (!mountedRef.current || detailsReqRef.current.get(id) !== token) return
           const nextState = new Map(detailStateRef.current).set(
             id,
@@ -1493,7 +1610,8 @@
                   : null
                 , group.entries.filter((entry) => !treeIndex.hidden(entry)).map(({ row, depth }) => {
                   const summary = summaryOf(row.id)
-                  const title = row.title ?? summary?.title ?? summary?.displayTitle ?? row.displayTitle ?? row.id
+                  const rawTitle = row.title ?? summary?.title ?? summary?.displayTitle ?? row.displayTitle ?? row.id
+                  const title = typeof rawTitle === 'string' || typeof rawTitle === 'number' ? String(rawTitle) : String(row.id)
                   const running = summary?.running ?? row.running
                   const isCurrent = normId(row.id) === currentId
                   const isSelected = selected.has(row.id)

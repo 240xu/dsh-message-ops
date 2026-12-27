@@ -127,14 +127,28 @@
      */
     function normalizeTrashEntries(entries) {
       if (!Array.isArray(entries)) return []
-      return entries.filter(
-        item =>
-          item &&
-          typeof item === 'object' &&
-          !Array.isArray(item) &&
-          ((typeof item.trashId === 'string' && item.trashId !== '') ||
-            (typeof item.trashId === 'number' && Number.isFinite(item.trashId))),
-      )
+      const out = []
+      for (const item of entries) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+        const id = item.trashId
+        if (!((typeof id === 'string' && id !== '') || (typeof id === 'number' && Number.isFinite(id)))) continue
+        // 0.80.8：标题/会话 id/状态/到期时间等字段也必须可渲染 —— 对象值直接交给
+        // React 会抛「Objects are not valid as a React child」，非法 expiresAt 会
+        // 让 new Date(...).toLocaleDateString() 抛错。统一收敛为安全标量。
+        const text = value => (typeof value === 'string' ? value : undefined)
+        out.push({
+          ...item,
+          trashId: id,
+          title: text(item.title),
+          sessionId: text(item.sessionId),
+          state: text(item.state),
+          expiresAt: typeof item.expiresAt === 'number' && Number.isFinite(item.expiresAt) ? item.expiresAt : undefined,
+          cascadeOf: text(item.cascadeOf),
+          corrupt: item.corrupt === true,
+          purgePending: item.purgePending === true,
+        })
+      }
+      return out
     }
 
     /** POST restore；返回 readOpsJson 结果（调用方判 `ok`）。 */

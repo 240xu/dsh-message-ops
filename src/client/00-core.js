@@ -439,8 +439,47 @@
     /** 插件卸载后置 true：旧闭包迟到的写操作不再重新打开已关闭的通道。 */
     var __xtabSenderClosed = false
     /** 插件重新 apply 时允许重新建立发送端（同模块复用/重新启用）。 */
+    var __sessionDeleteListener = null
+    /**
+     * 0.80.8：监听本页直接派发的 CHANGED_EVENT（合并删除客户端绕过 emitChanged
+     * 直接 dispatch），session-delete 时清理 per-session 提示/读缓存。
+     */
+    const installSessionDeleteListener = () => {
+      if (__sessionDeleteListener) return
+      if (typeof window === 'undefined' || !window || typeof window.addEventListener !== 'function') return
+      const listener = event => {
+        try {
+          cleanupSessionDeleteDetail(event && event.detail)
+        } catch {
+          /* 清理失败不得影响事件其它订阅者 */
+        }
+      }
+      __sessionDeleteListener = listener
+      try {
+        const prev = window.__MOPS_SESSION_DELETE_LISTENER
+        if (prev && prev !== listener && typeof window.removeEventListener === 'function') {
+          window.removeEventListener(CHANGED_EVENT, prev)
+        }
+        window.__MOPS_SESSION_DELETE_LISTENER = listener
+        window.addEventListener(CHANGED_EVENT, listener)
+      } catch {
+        __sessionDeleteListener = null
+      }
+    }
+    const removeSessionDeleteListener = () => {
+      const listener = __sessionDeleteListener
+      __sessionDeleteListener = null
+      if (!listener || typeof window === 'undefined' || !window || typeof window.removeEventListener !== 'function') return
+      try {
+        window.removeEventListener(CHANGED_EVENT, listener)
+        if (window.__MOPS_SESSION_DELETE_LISTENER === listener) window.__MOPS_SESSION_DELETE_LISTENER = null
+      } catch {
+        /* noop */
+      }
+    }
     var reopenXtabSender = () => {
       __xtabSenderClosed = false
+      installSessionDeleteListener()
     }
     /**
      * 关闭并置空发送端 BroadcastChannel（插件卸载 / HMR 清理）。
@@ -448,6 +487,7 @@
      */
     var closeXtabSender = () => {
       __xtabSenderClosed = true
+      removeSessionDeleteListener()
       const channel = __xtabSender
       __xtabSender = null
       if (!channel) return
@@ -552,6 +592,13 @@
         const change = pending
         pending = null
         try {
+          if (change && change.kind === 'session-delete' && typeof cleanupSessionDeleteDetail === 'function') {
+            cleanupSessionDeleteDetail(change)
+          }
+        } catch {
+          /* 清理失败不阻止刷新回调 */
+        }
+        try {
           handler(change)
         } catch {
           /* 刷新回调自身的异常不能污染通道 */
@@ -631,8 +678,9 @@
       // 面板行缓存 → 下一次加载是不带 since 的全量（服务端同样会因前缀摘要变化
       // 回 full:true，这里只是少一次白跑的增量请求）。
       dropPanelMessages()
-      if (detail && detail.kind === 'session-delete' && detail.sessionId && typeof clearLogBytesForSession === 'function') {
-        clearLogBytesForSession(detail.sessionId)
+      if (detail && detail.kind === 'session-delete') {
+        if (typeof cleanupSessionDeleteDetail === 'function') cleanupSessionDeleteDetail(detail)
+        else if (detail.sessionId && typeof clearLogBytesForSession === 'function') clearLogBytesForSession(detail.sessionId)
       }
       if (__peekRowsCache) {
         const c = __peekRowsCache()
@@ -746,6 +794,56 @@
      * @returns {object|null} 缓存条目；无则 null
      */
     var peekPanelMessages = (rawSid, view = 'compact') => __panelMessages.get(panelMessagesKey(view, rawSid)) || null
+    /**
+     * 0.80.8：会话删除（本页/跨标签页/合并删除客户端）时清理所有按会话保存的
+     * 客户端缓存。无 id（旧事件/未知）时保守清空全部；多 id（`sessionIds`）逐个清。
+     * 只涉及提示与读缓存，清空不会影响写操作语义。
+     * @param {*} detail CHANGED_EVENT / xtab 的 detail
+     */
+    var cleanupSessionDeleteDetail = detail => {
+      if (!detail || typeof detail !== 'object' || detail.kind !== 'session-delete') return
+      const ids = []
+      if (typeof detail.sessionId === 'string' && detail.sessionId) ids.push(detail.sessionId)
+      if (Array.isArray(detail.sessionIds)) {
+        for (const raw of detail.sessionIds) if (typeof raw === 'string' && raw) ids.push(raw)
+      }
+      if (typeof clearLogBytesByDeleteDetail === 'function') clearLogBytesByDeleteDetail(detail)
+      else if (typeof clearLogBytesForSession === 'function') {
+        if (ids.length === 0) {
+          if (typeof __logBytesBySession !== 'undefined' && __logBytesBySession && typeof __logBytesBySession.clear === 'function') {
+            __logBytesBySession.clear()
+          }
+        } else for (const id of ids) clearLogBytesForSession(id)
+      }
+      const clearTextFor = rawSid => {
+        const bare = barePanelSid(rawSid)
+        if (!bare) return
+        // 全文缓存键由调用方传入的原始 sessionId 拼成（两种拼写都可能出现）。
+        const prefixes = new Set([bare + '|', 'session-' + bare + '|', String(rawSid) + '|'])
+        const hit = key => {
+          const text = String(key)
+          for (const prefix of prefixes) if (text.startsWith(prefix)) return true
+          return false
+        }
+        for (const key of Array.from(__panelTextCache.keys())) {
+          if (hit(key)) __panelTextCache.delete(key)
+        }
+        for (const key of Array.from(__panelTextMeta.keys())) {
+          if (hit(key)) __panelTextMeta.delete(key)
+        }
+      }
+      if (ids.length === 0) {
+        clearPanelTextCache()
+        dropPanelMessages()
+        invalidateMessagesMemo()
+        return
+      }
+      for (const id of ids) {
+        clearTextFor(id)
+        dropPanelMessages(id)
+      }
+      invalidateMessagesMemo()
+    }
     /**
      * 更新某会话所有面板读缓存条目的 stage 摘要（不丢行表/游标）。
      *

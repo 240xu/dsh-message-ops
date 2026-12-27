@@ -295,6 +295,8 @@
       const [viewport, setViewport] = useState(480)
       const listRef = useRef(null)
       const scrollRaf = useRef(null)
+      const scrollRafCancelRef = useRef(null)
+      const panelTimersRef = useRef(new Set())
       // 0.80.7：同帧多次 scroll 只排一次 rAF，但必须使用最后一次滚动位置。
       const scrollTopLatestRef = useRef(0)
       const searchRef = useRef(null)
@@ -334,6 +336,32 @@
         for (const timer of runningRecheckRef.current) clearTimeout(timer)
         runningRecheckRef.current = []
       }, [])
+      /** 0.80.8：取消已排程的滚动合批帧（rAF 或老宿主 setTimeout 兜底）。 */
+      const cancelScrollFrame = useCallback(() => {
+        const cancel = scrollRafCancelRef.current
+        scrollRafCancelRef.current = null
+        scrollRaf.current = null
+        if (typeof cancel !== 'function') return
+        try {
+          cancel()
+        } catch {
+          /* 取消失败不影响后续状态 */
+        }
+      }, [])
+      /** 0.80.8：面板内短延时定时器登记；关闭/切会话/卸载时统一清理，且关闭后不再执行。 */
+      const schedulePanelTimer = useCallback((fn, ms) => {
+        const id = setTimeout(() => {
+          panelTimersRef.current.delete(id)
+          if (!openRef.current) return
+          fn()
+        }, ms)
+        panelTimersRef.current.add(id)
+        return id
+      }, [])
+      const clearPanelTimers = useCallback(() => {
+        for (const timer of panelTimersRef.current) clearTimeout(timer)
+        panelTimersRef.current.clear()
+      }, [])
       /** 当前查询的 hits 已失效但不需要立刻重跑（等待随后的 loadMessages 成功再 bump epoch）。 */
       const markSearchStale = useCallback(() => {
         if (!queryRef.current.trim() || tabRef.current !== 'messages') return
@@ -355,8 +383,10 @@
       useEffect(
         () => () => {
           clearRunningRechecks()
+          clearPanelTimers()
+          cancelScrollFrame()
         },
-        [clearRunningRechecks],
+        [clearRunningRechecks, clearPanelTimers, cancelScrollFrame],
       )
 
       useEffect(() => {
@@ -371,6 +401,8 @@
             detailReq.current += 1
             searchSeqRef.current += 1
             clearRunningRechecks()
+            clearPanelTimers()
+            cancelScrollFrame()
             setTarget(null)
             setOpen(true)
             setTab('trash')
@@ -409,6 +441,8 @@
           detailReq.current += 1
           searchSeqRef.current += 1
           clearRunningRechecks()
+          clearPanelTimers()
+          cancelScrollFrame()
           setTarget({
             sessionId: d.sessionId,
             title: typeof d.title === 'string' ? d.title : null,
@@ -452,7 +486,7 @@
         }
         window.addEventListener(EVENT, handler)
         return () => window.removeEventListener(EVENT, handler)
-      }, [clearRunningRechecks])
+      }, [clearRunningRechecks, clearPanelTimers, cancelScrollFrame])
 
       // 0.33.3（ui-live P1-2）：面板是独立 slot，拿不到 sessionId；会话切换由 dock
       // 广播。继续开着等于「界面已是 B、面板还对 A 执行 revert/delete」——直接关闭。
@@ -463,6 +497,8 @@
           if (!next || !cur) return
           if (bareSessionId(next) !== bareSessionId(cur)) {
             clearRunningRechecks()
+            clearPanelTimers()
+            cancelScrollFrame()
             searchSeqRef.current += 1
             setOpen(false)
             setTarget(null)
@@ -479,7 +515,7 @@
         }
         window.addEventListener(SESSION_EVENT, onSession)
         return () => window.removeEventListener(SESSION_EVENT, onSession)
-      }, [clearRunningRechecks])
+      }, [clearRunningRechecks, clearPanelTimers, cancelScrollFrame])
 
       const sid = target && target.sessionId
       // PA-1：409 会把 target.running 锁成 true；面板没有轮询 → 用户停掉会话后按钮仍全灰。
@@ -790,6 +826,8 @@
         detailReq.current += 1
         searchSeqRef.current += 1
         clearRunningRechecks()
+        clearPanelTimers()
+        cancelScrollFrame()
         setOpen(false)
         setTarget(null)
         setPicked(null)
@@ -807,7 +845,7 @@
         setDeleteError(null)
         setLoadError(null)
         setTrashError(null)
-      }, [busy, clearRunningRechecks])
+      }, [busy, clearRunningRechecks, clearPanelTimers, cancelScrollFrame])
       closeRef.current = close
 
       const closeConfirm = useCallback(() => {
@@ -815,23 +853,23 @@
         setConfirmDelete(false)
         setConfirmTitle('')
         setDeleteError(null)
-        setTimeout(() => {
+        schedulePanelTimer(() => {
           const el = deleteBtnRef.current
           if (el && !el.disabled) el.focus()
           else if (panelRef.current) panelRef.current.focus()
         }, 0)
-      }, [busy])
+      }, [busy, schedulePanelTimer])
 
       const cancelAction = useCallback(() => {
         if (busy) return
         const mode = confirmAction
         setConfirmAction(null)
-        setTimeout(() => {
+        schedulePanelTimer(() => {
           const targetRef = mode === 'revert' ? revertBtnRef.current : deleteOneBtnRef.current
           if (targetRef && !targetRef.disabled) targetRef.focus()
           else if (panelRef.current) panelRef.current.focus()
         }, 0)
-      }, [busy, confirmAction])
+      }, [busy, confirmAction, schedulePanelTimer])
 
       useEffect(() => {
         if (!open) return undefined
@@ -1337,7 +1375,7 @@
             // 0.48.3：面板是**打开的浮层**（自有焦点陷阱 + 键盘导航），写成功后
             // 焦点留在列表，不抢给 composer —— 否则 Tab/Esc 会跳出面板、
             // 用户还在确认目标时被踢到输入框。行内按钮路径（无浮层）才回填焦点。
-            setTimeout(() => {
+            schedulePanelTimer(() => {
               if (listRef.current) listRef.current.focus()
             }, 0)
             notifyDone(msg)
@@ -1352,7 +1390,7 @@
             if (exact && exact.length > 0) {
               setMessages(prev => prev.slice())
             } else {
-              setTimeout(() => {
+              schedulePanelTimer(() => {
                 loadMessages(true).catch(() => {})
               }, 650)
             }
@@ -1364,7 +1402,7 @@
             setBusy('')
           }
         },
-        [target, picked, busy, t, loadMessages],
+        [target, picked, busy, t, loadMessages, schedulePanelTimer],
       )
 
       // 0.66.0：提交 / 撤销待提交动作（提交才真正写日志；撤销是免费的 redo）。
@@ -2133,14 +2171,28 @@
                         // 0.33.4：滚动按帧合批，避免每个 scroll 事件都重渲染。
                         // 0.80.7：位置不能捕获首个事件 —— 同帧后续 scroll 必须更新最新值，
                         // rAF 回调只读最新位置（快速滚动/滚动条跳转不再落后一帧）。
+                        // 0.80.8：排程句柄可取消；关闭/切会话/卸载时清掉，避免迟到帧写状态。
                         scrollTopLatestRef.current = e.currentTarget.scrollTop
                         if (scrollRaf.current != null) return
-                        const raf =
-                          typeof requestAnimationFrame === 'function' ? requestAnimationFrame : cb => setTimeout(cb, 16)
-                        scrollRaf.current = raf(() => {
+                        const token = {}
+                        const flush = () => {
+                          if (scrollRaf.current !== token) return
                           scrollRaf.current = null
+                          scrollRafCancelRef.current = null
+                          if (!openRef.current) return
                           setScrollTop(scrollTopLatestRef.current)
-                        })
+                        }
+                        if (typeof requestAnimationFrame === 'function') {
+                          const id = requestAnimationFrame(flush)
+                          scrollRaf.current = token
+                          scrollRafCancelRef.current = () => {
+                            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id)
+                          }
+                        } else {
+                          const id = setTimeout(flush, 16)
+                          scrollRaf.current = token
+                          scrollRafCancelRef.current = () => clearTimeout(id)
+                        }
                       },
                     },
                     state === 'loading' || state === 'idle'
@@ -2157,7 +2209,7 @@
                                 className: 'mopsAction',
                                 onClick: () => {
                                   loadMessages(false)
-                                  setTimeout(() => {
+                                  schedulePanelTimer(() => {
                                     if (searchRef.current) searchRef.current.focus()
                                   }, 0)
                                 },
@@ -2473,7 +2525,7 @@
                               className: 'mopsAction',
                               onClick: () => {
                                 loadTrash()
-                                setTimeout(() => {
+                                schedulePanelTimer(() => {
                                   if (panelRef.current) panelRef.current.focus()
                                 }, 0)
                               },

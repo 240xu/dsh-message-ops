@@ -1140,6 +1140,14 @@ async function quietArchiveVariant(ctx, registry, variant) {
   const perform = async () => {
     const state = registry.requireState()
     if (state.archivedSessionIds.includes(variant)) return
+    // 与官方 archiveSession 一致：只接受宿主认识的 id 拼写。缺少这一步时裸 uuid
+    // 会写进归档集，但 0.4 workspace feed 的 sessionIds 是 `session-<uuid>`，
+    // 会话不会被隐藏、清 pin 也对不上；抛错让 archiveByVariant 尝试另一拼写。
+    if (typeof registry.sessionKnown === 'function' && !(await registry.sessionKnown(variant))) {
+      const err = new Error(`cannot archive session '${variant}': unknown session`)
+      err.name = 'WorkspaceUnknownSessionError'
+      throw err
+    }
     if (ctx && typeof ctx.waterfall === 'function') {
       const activity = await ctx.waterfall('workspace/session-activity', { sessionId: variant }, () => Promise.resolve([]))
       if (Array.isArray(activity) && activity.length > 0) {

@@ -452,8 +452,47 @@ window.__ModuleLoader__.load({
     /** 插件卸载后置 true：旧闭包迟到的写操作不再重新打开已关闭的通道。 */
     var __xtabSenderClosed = false
     /** 插件重新 apply 时允许重新建立发送端（同模块复用/重新启用）。 */
+    var __sessionDeleteListener = null
+    /**
+     * 0.80.8：监听本页直接派发的 CHANGED_EVENT（合并删除客户端绕过 emitChanged
+     * 直接 dispatch），session-delete 时清理 per-session 提示/读缓存。
+     */
+    const installSessionDeleteListener = () => {
+      if (__sessionDeleteListener) return
+      if (typeof window === 'undefined' || !window || typeof window.addEventListener !== 'function') return
+      const listener = event => {
+        try {
+          cleanupSessionDeleteDetail(event && event.detail)
+        } catch {
+          /* 清理失败不得影响事件其它订阅者 */
+        }
+      }
+      __sessionDeleteListener = listener
+      try {
+        const prev = window.__MOPS_SESSION_DELETE_LISTENER
+        if (prev && prev !== listener && typeof window.removeEventListener === 'function') {
+          window.removeEventListener(CHANGED_EVENT, prev)
+        }
+        window.__MOPS_SESSION_DELETE_LISTENER = listener
+        window.addEventListener(CHANGED_EVENT, listener)
+      } catch {
+        __sessionDeleteListener = null
+      }
+    }
+    const removeSessionDeleteListener = () => {
+      const listener = __sessionDeleteListener
+      __sessionDeleteListener = null
+      if (!listener || typeof window === 'undefined' || !window || typeof window.removeEventListener !== 'function') return
+      try {
+        window.removeEventListener(CHANGED_EVENT, listener)
+        if (window.__MOPS_SESSION_DELETE_LISTENER === listener) window.__MOPS_SESSION_DELETE_LISTENER = null
+      } catch {
+        /* noop */
+      }
+    }
     var reopenXtabSender = () => {
       __xtabSenderClosed = false
+      installSessionDeleteListener()
     }
     /**
      * 关闭并置空发送端 BroadcastChannel（插件卸载 / HMR 清理）。
@@ -461,6 +500,7 @@ window.__ModuleLoader__.load({
      */
     var closeXtabSender = () => {
       __xtabSenderClosed = true
+      removeSessionDeleteListener()
       const channel = __xtabSender
       __xtabSender = null
       if (!channel) return
@@ -565,6 +605,13 @@ window.__ModuleLoader__.load({
         const change = pending
         pending = null
         try {
+          if (change && change.kind === 'session-delete' && typeof cleanupSessionDeleteDetail === 'function') {
+            cleanupSessionDeleteDetail(change)
+          }
+        } catch {
+          /* 清理失败不阻止刷新回调 */
+        }
+        try {
           handler(change)
         } catch {
           /* 刷新回调自身的异常不能污染通道 */
@@ -644,8 +691,9 @@ window.__ModuleLoader__.load({
       // 面板行缓存 → 下一次加载是不带 since 的全量（服务端同样会因前缀摘要变化
       // 回 full:true，这里只是少一次白跑的增量请求）。
       dropPanelMessages()
-      if (detail && detail.kind === 'session-delete' && detail.sessionId && typeof clearLogBytesForSession === 'function') {
-        clearLogBytesForSession(detail.sessionId)
+      if (detail && detail.kind === 'session-delete') {
+        if (typeof cleanupSessionDeleteDetail === 'function') cleanupSessionDeleteDetail(detail)
+        else if (detail.sessionId && typeof clearLogBytesForSession === 'function') clearLogBytesForSession(detail.sessionId)
       }
       if (__peekRowsCache) {
         const c = __peekRowsCache()
@@ -759,6 +807,56 @@ window.__ModuleLoader__.load({
      * @returns {object|null} 缓存条目；无则 null
      */
     var peekPanelMessages = (rawSid, view = 'compact') => __panelMessages.get(panelMessagesKey(view, rawSid)) || null
+    /**
+     * 0.80.8：会话删除（本页/跨标签页/合并删除客户端）时清理所有按会话保存的
+     * 客户端缓存。无 id（旧事件/未知）时保守清空全部；多 id（`sessionIds`）逐个清。
+     * 只涉及提示与读缓存，清空不会影响写操作语义。
+     * @param {*} detail CHANGED_EVENT / xtab 的 detail
+     */
+    var cleanupSessionDeleteDetail = detail => {
+      if (!detail || typeof detail !== 'object' || detail.kind !== 'session-delete') return
+      const ids = []
+      if (typeof detail.sessionId === 'string' && detail.sessionId) ids.push(detail.sessionId)
+      if (Array.isArray(detail.sessionIds)) {
+        for (const raw of detail.sessionIds) if (typeof raw === 'string' && raw) ids.push(raw)
+      }
+      if (typeof clearLogBytesByDeleteDetail === 'function') clearLogBytesByDeleteDetail(detail)
+      else if (typeof clearLogBytesForSession === 'function') {
+        if (ids.length === 0) {
+          if (typeof __logBytesBySession !== 'undefined' && __logBytesBySession && typeof __logBytesBySession.clear === 'function') {
+            __logBytesBySession.clear()
+          }
+        } else for (const id of ids) clearLogBytesForSession(id)
+      }
+      const clearTextFor = rawSid => {
+        const bare = barePanelSid(rawSid)
+        if (!bare) return
+        // 全文缓存键由调用方传入的原始 sessionId 拼成（两种拼写都可能出现）。
+        const prefixes = new Set([bare + '|', 'session-' + bare + '|', String(rawSid) + '|'])
+        const hit = key => {
+          const text = String(key)
+          for (const prefix of prefixes) if (text.startsWith(prefix)) return true
+          return false
+        }
+        for (const key of Array.from(__panelTextCache.keys())) {
+          if (hit(key)) __panelTextCache.delete(key)
+        }
+        for (const key of Array.from(__panelTextMeta.keys())) {
+          if (hit(key)) __panelTextMeta.delete(key)
+        }
+      }
+      if (ids.length === 0) {
+        clearPanelTextCache()
+        dropPanelMessages()
+        invalidateMessagesMemo()
+        return
+      }
+      for (const id of ids) {
+        clearTextFor(id)
+        dropPanelMessages(id)
+      }
+      invalidateMessagesMemo()
+    }
     /**
      * 更新某会话所有面板读缓存条目的 stage 摘要（不丢行表/游标）。
      *
@@ -2036,6 +2134,8 @@ window.__ModuleLoader__.load({
       const [viewport, setViewport] = useState(480)
       const listRef = useRef(null)
       const scrollRaf = useRef(null)
+      const scrollRafCancelRef = useRef(null)
+      const panelTimersRef = useRef(new Set())
       // 0.80.7：同帧多次 scroll 只排一次 rAF，但必须使用最后一次滚动位置。
       const scrollTopLatestRef = useRef(0)
       const searchRef = useRef(null)
@@ -2075,6 +2175,32 @@ window.__ModuleLoader__.load({
         for (const timer of runningRecheckRef.current) clearTimeout(timer)
         runningRecheckRef.current = []
       }, [])
+      /** 0.80.8：取消已排程的滚动合批帧（rAF 或老宿主 setTimeout 兜底）。 */
+      const cancelScrollFrame = useCallback(() => {
+        const cancel = scrollRafCancelRef.current
+        scrollRafCancelRef.current = null
+        scrollRaf.current = null
+        if (typeof cancel !== 'function') return
+        try {
+          cancel()
+        } catch {
+          /* 取消失败不影响后续状态 */
+        }
+      }, [])
+      /** 0.80.8：面板内短延时定时器登记；关闭/切会话/卸载时统一清理，且关闭后不再执行。 */
+      const schedulePanelTimer = useCallback((fn, ms) => {
+        const id = setTimeout(() => {
+          panelTimersRef.current.delete(id)
+          if (!openRef.current) return
+          fn()
+        }, ms)
+        panelTimersRef.current.add(id)
+        return id
+      }, [])
+      const clearPanelTimers = useCallback(() => {
+        for (const timer of panelTimersRef.current) clearTimeout(timer)
+        panelTimersRef.current.clear()
+      }, [])
       /** 当前查询的 hits 已失效但不需要立刻重跑（等待随后的 loadMessages 成功再 bump epoch）。 */
       const markSearchStale = useCallback(() => {
         if (!queryRef.current.trim() || tabRef.current !== 'messages') return
@@ -2096,8 +2222,10 @@ window.__ModuleLoader__.load({
       useEffect(
         () => () => {
           clearRunningRechecks()
+          clearPanelTimers()
+          cancelScrollFrame()
         },
-        [clearRunningRechecks],
+        [clearRunningRechecks, clearPanelTimers, cancelScrollFrame],
       )
 
       useEffect(() => {
@@ -2112,6 +2240,8 @@ window.__ModuleLoader__.load({
             detailReq.current += 1
             searchSeqRef.current += 1
             clearRunningRechecks()
+            clearPanelTimers()
+            cancelScrollFrame()
             setTarget(null)
             setOpen(true)
             setTab('trash')
@@ -2150,6 +2280,8 @@ window.__ModuleLoader__.load({
           detailReq.current += 1
           searchSeqRef.current += 1
           clearRunningRechecks()
+          clearPanelTimers()
+          cancelScrollFrame()
           setTarget({
             sessionId: d.sessionId,
             title: typeof d.title === 'string' ? d.title : null,
@@ -2193,7 +2325,7 @@ window.__ModuleLoader__.load({
         }
         window.addEventListener(EVENT, handler)
         return () => window.removeEventListener(EVENT, handler)
-      }, [clearRunningRechecks])
+      }, [clearRunningRechecks, clearPanelTimers, cancelScrollFrame])
 
       // 0.33.3（ui-live P1-2）：面板是独立 slot，拿不到 sessionId；会话切换由 dock
       // 广播。继续开着等于「界面已是 B、面板还对 A 执行 revert/delete」——直接关闭。
@@ -2204,6 +2336,8 @@ window.__ModuleLoader__.load({
           if (!next || !cur) return
           if (bareSessionId(next) !== bareSessionId(cur)) {
             clearRunningRechecks()
+            clearPanelTimers()
+            cancelScrollFrame()
             searchSeqRef.current += 1
             setOpen(false)
             setTarget(null)
@@ -2220,7 +2354,7 @@ window.__ModuleLoader__.load({
         }
         window.addEventListener(SESSION_EVENT, onSession)
         return () => window.removeEventListener(SESSION_EVENT, onSession)
-      }, [clearRunningRechecks])
+      }, [clearRunningRechecks, clearPanelTimers, cancelScrollFrame])
 
       const sid = target && target.sessionId
       // PA-1：409 会把 target.running 锁成 true；面板没有轮询 → 用户停掉会话后按钮仍全灰。
@@ -2531,6 +2665,8 @@ window.__ModuleLoader__.load({
         detailReq.current += 1
         searchSeqRef.current += 1
         clearRunningRechecks()
+        clearPanelTimers()
+        cancelScrollFrame()
         setOpen(false)
         setTarget(null)
         setPicked(null)
@@ -2548,7 +2684,7 @@ window.__ModuleLoader__.load({
         setDeleteError(null)
         setLoadError(null)
         setTrashError(null)
-      }, [busy, clearRunningRechecks])
+      }, [busy, clearRunningRechecks, clearPanelTimers, cancelScrollFrame])
       closeRef.current = close
 
       const closeConfirm = useCallback(() => {
@@ -2556,23 +2692,23 @@ window.__ModuleLoader__.load({
         setConfirmDelete(false)
         setConfirmTitle('')
         setDeleteError(null)
-        setTimeout(() => {
+        schedulePanelTimer(() => {
           const el = deleteBtnRef.current
           if (el && !el.disabled) el.focus()
           else if (panelRef.current) panelRef.current.focus()
         }, 0)
-      }, [busy])
+      }, [busy, schedulePanelTimer])
 
       const cancelAction = useCallback(() => {
         if (busy) return
         const mode = confirmAction
         setConfirmAction(null)
-        setTimeout(() => {
+        schedulePanelTimer(() => {
           const targetRef = mode === 'revert' ? revertBtnRef.current : deleteOneBtnRef.current
           if (targetRef && !targetRef.disabled) targetRef.focus()
           else if (panelRef.current) panelRef.current.focus()
         }, 0)
-      }, [busy, confirmAction])
+      }, [busy, confirmAction, schedulePanelTimer])
 
       useEffect(() => {
         if (!open) return undefined
@@ -3078,7 +3214,7 @@ window.__ModuleLoader__.load({
             // 0.48.3：面板是**打开的浮层**（自有焦点陷阱 + 键盘导航），写成功后
             // 焦点留在列表，不抢给 composer —— 否则 Tab/Esc 会跳出面板、
             // 用户还在确认目标时被踢到输入框。行内按钮路径（无浮层）才回填焦点。
-            setTimeout(() => {
+            schedulePanelTimer(() => {
               if (listRef.current) listRef.current.focus()
             }, 0)
             notifyDone(msg)
@@ -3093,7 +3229,7 @@ window.__ModuleLoader__.load({
             if (exact && exact.length > 0) {
               setMessages(prev => prev.slice())
             } else {
-              setTimeout(() => {
+              schedulePanelTimer(() => {
                 loadMessages(true).catch(() => {})
               }, 650)
             }
@@ -3105,7 +3241,7 @@ window.__ModuleLoader__.load({
             setBusy('')
           }
         },
-        [target, picked, busy, t, loadMessages],
+        [target, picked, busy, t, loadMessages, schedulePanelTimer],
       )
 
       // 0.66.0：提交 / 撤销待提交动作（提交才真正写日志；撤销是免费的 redo）。
@@ -3874,14 +4010,28 @@ window.__ModuleLoader__.load({
                         // 0.33.4：滚动按帧合批，避免每个 scroll 事件都重渲染。
                         // 0.80.7：位置不能捕获首个事件 —— 同帧后续 scroll 必须更新最新值，
                         // rAF 回调只读最新位置（快速滚动/滚动条跳转不再落后一帧）。
+                        // 0.80.8：排程句柄可取消；关闭/切会话/卸载时清掉，避免迟到帧写状态。
                         scrollTopLatestRef.current = e.currentTarget.scrollTop
                         if (scrollRaf.current != null) return
-                        const raf =
-                          typeof requestAnimationFrame === 'function' ? requestAnimationFrame : cb => setTimeout(cb, 16)
-                        scrollRaf.current = raf(() => {
+                        const token = {}
+                        const flush = () => {
+                          if (scrollRaf.current !== token) return
                           scrollRaf.current = null
+                          scrollRafCancelRef.current = null
+                          if (!openRef.current) return
                           setScrollTop(scrollTopLatestRef.current)
-                        })
+                        }
+                        if (typeof requestAnimationFrame === 'function') {
+                          const id = requestAnimationFrame(flush)
+                          scrollRaf.current = token
+                          scrollRafCancelRef.current = () => {
+                            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id)
+                          }
+                        } else {
+                          const id = setTimeout(flush, 16)
+                          scrollRaf.current = token
+                          scrollRafCancelRef.current = () => clearTimeout(id)
+                        }
                       },
                     },
                     state === 'loading' || state === 'idle'
@@ -3898,7 +4048,7 @@ window.__ModuleLoader__.load({
                                 className: 'mopsAction',
                                 onClick: () => {
                                   loadMessages(false)
-                                  setTimeout(() => {
+                                  schedulePanelTimer(() => {
                                     if (searchRef.current) searchRef.current.focus()
                                   }, 0)
                                 },
@@ -4214,7 +4364,7 @@ window.__ModuleLoader__.load({
                               className: 'mopsAction',
                               onClick: () => {
                                 loadTrash()
-                                setTimeout(() => {
+                                schedulePanelTimer(() => {
                                   if (panelRef.current) panelRef.current.focus()
                                 }, 0)
                               },
@@ -5260,6 +5410,9 @@ window.__ModuleLoader__.load({
       ta.value = typeof row.fullText === 'string' ? row.fullText : ''
       ta.placeholder = __t('edit.placeholder')
       ta.setAttribute('aria-label', __t('edit.title'))
+      // 真实 Chrome DevTools 对无 id/name 的表单字段报 issue；按 seq 给稳定 id。
+      ta.setAttribute('id', 'mops-ie-text-' + seq)
+      ta.setAttribute('name', 'mops-ie-text')
 
       const hint = document.createElement('div')
       hint.className = 'mopsIeHint'
@@ -5846,6 +5999,31 @@ window.__ModuleLoader__.load({
     var clearLogBytesForSession = sessionId => {
       const sid = barePanelSid(sessionId)
       if (sid) __logBytesBySession.delete(sid)
+    }
+    /**
+     * 0.80.8：按 CHANGED_EVENT / xtab 的 session-delete 详情清理日志大小提示缓存。
+     * 兼容无 sessionId（清空全表；这只是写超时提示，清空安全）和多 id（`sessionIds`）。
+     * @param {*} detail 事件 detail
+     * @returns {number} 清掉的条目数
+     */
+    var clearLogBytesByDeleteDetail = detail => {
+      if (!detail || typeof detail !== 'object' || detail.kind !== 'session-delete') return 0
+      const ids = []
+      if (typeof detail.sessionId === 'string' && detail.sessionId) ids.push(detail.sessionId)
+      if (Array.isArray(detail.sessionIds)) {
+        for (const raw of detail.sessionIds) if (typeof raw === 'string' && raw) ids.push(raw)
+      }
+      if (ids.length === 0) {
+        const n = __logBytesBySession.size
+        __logBytesBySession.clear()
+        return n
+      }
+      let cleared = 0
+      for (const id of ids) {
+        const sid = barePanelSid(id)
+        if (sid && __logBytesBySession.delete(sid)) cleared += 1
+      }
+      return cleared
     }
 
     var postWithLockRetry = async (url, payload, options) => {
@@ -6506,6 +6684,10 @@ window.__ModuleLoader__.load({
       // 0.33.3（ui-live P2-5）：会话已被删除时不要在坏 id 上反复重拉（实测 80s 9 次 404）。
       const goneRef = useRef(null)
       const sessRef = useRef(sessionId) // 真正的「切了会话」判据（R1 回归修复）
+      // 0.80.8：异步结算时判断「组件是否仍停在发起请求的会话」。sessionId 是
+      // render 闭包值，切会话后旧闭包仍持有旧值；sidRef 永远指向最新渲染的会话。
+      const sidRef = useRef(sessionId)
+      sidRef.current = sessionId
       const landedSeqRef = useRef(0) // 已成功落地的最大请求序号（R2：失败不回滚）
       const [open, setOpen] = useState(false)
       const [markers, setMarkers] = useState(null) // 活跃回撤标记（已恢复的自动消失）
@@ -6716,7 +6898,8 @@ window.__ModuleLoader__.load({
             })
             .catch(reason => {
               // 0.80.7：卸载/切会话或已有更新的成功落地后，旧请求的错误不得覆盖当前态。
-              if (!alive || reqSeq < landedSeqRef.current) return
+              // 0.80.8：旧请求失败不得覆盖当前态（含新请求在途时的短暂错误）。
+              if (!alive || reqSeq < landedSeqRef.current || reqSeq !== reqSeqRef.current) return
               // 0.39.1：判据可以用 `reason.status` 了（0.38.0 起 opsError 会挂 status）。
               // 真实服务端 404 的文案是 `session log not found`（不含「404」），只按文案
               // 匹配会让闸门恒 false → 会话被删/移走后每次 CHANGED/activity 都重打一次
@@ -6852,6 +7035,10 @@ window.__ModuleLoader__.load({
         if (restoring != null || running || loadError) return
         const targets = [...new Set((markers || []).map(m => m.seq))]
         if (!targets.length) return
+        const stillCurrent = () => bareSessionId(sidRef.current) === bareSessionId(sessionId)
+        const inFlightKey = bareSessionId(sessionId) + ':discard'
+        if (RESTORE_IN_FLIGHT.has(inFlightKey)) return
+        RESTORE_IN_FLIGHT.add(inFlightKey)
         discardFocusIntentRef.current = 'head'
         setConfirmDiscard(false)
         setRestoring('discard')
@@ -6873,6 +7060,7 @@ window.__ModuleLoader__.load({
           })
           .then(() => {
             notifyDone(doneText)
+            if (!stillCurrent()) return
             setNote(doneText)
             setMarkers([])
             setShadowCount(0)
@@ -6885,6 +7073,7 @@ window.__ModuleLoader__.load({
             const isGone = status === 404
             const text = status === 409 ? t('dock.stale') : errText(reason, t('errorPrefix'))
             notifyDone(text, 'error')
+            if (!stillCurrent()) return
             setNote(text)
             if (isGone) {
               setMarkers([])
@@ -6893,15 +7082,22 @@ window.__ModuleLoader__.load({
             }
             if (isGone || status === 409) emitChanged()
           })
-          .finally(() => setRestoring(null))
+          .finally(() => {
+            RESTORE_IN_FLIGHT.delete(inFlightKey)
+            if (stillCurrent()) setRestoring(prev => (prev === 'discard' ? null : prev))
+          })
       }
 
       const restoreRow = row => {
         if (restoring != null || running || loadError) return
-        const key = rowKey(row)
+        const stillCurrent = () => bareSessionId(sidRef.current) === bareSessionId(sessionId)
+        const displayKey = rowKey(row)
+        // 0.80.8：防重集合必须按会话隔离 —— 旧 key 只有 seq:upTo，跨会话同 key
+        // 在途时另一个会话的恢复会被静默跳过。
+        const key = bareSessionId(sessionId) + ':' + displayKey
         if (RESTORE_IN_FLIGHT.has(key)) return
         RESTORE_IN_FLIGHT.add(key)
-        setRestoring(key)
+        setRestoring(displayKey)
         const opId = newOpId()
         Promise.resolve()
           .then(() =>
@@ -6921,6 +7117,7 @@ window.__ModuleLoader__.load({
               s: String(data.skipped != null ? data.skipped : 0),
             })
             notifyDone(doneText)
+            if (!stillCurrent()) return
             setNote(doneText)
             // 0.30.0：复位只留在 finally —— 重拉（约 30–150ms）窗口内按钮不能再次可点，
             // 否则连点会重复重放同一批消息。
@@ -6928,7 +7125,7 @@ window.__ModuleLoader__.load({
             // 0.26.0：统一走 safeOpenSession（失败 warn —— 审计 §2.3 指出的 6 处吞错之一）
             // F2：POST 期间用户可能已切到别的会话（组件不取消在途 promise）。
             // 切走了就别 openSession 把人拽回 A —— 反馈照常给，视图不动。
-            if (bareSessionId(__currentSessionId) !== bareSessionId(sessionId)) {
+            if (!stillCurrent() || bareSessionId(__currentSessionId) !== bareSessionId(sessionId)) {
               setNote(doneText)
               return
             }
@@ -6944,7 +7141,7 @@ window.__ModuleLoader__.load({
             setMarkers(prev => (prev ? prev.filter(m => m.seq !== row.seq) : prev))
             const fresh = await fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sessionId)).catch(() => null)
             // 0.80.6：等待期间用户可能已切到别的会话；旧会话的 marker 不得写进新会话视图。
-            if (bareSessionId(__currentSessionId) !== bareSessionId(sessionId)) return
+            if (!stillCurrent() || bareSessionId(__currentSessionId) !== bareSessionId(sessionId)) return
             if (fresh && fresh.ok) setMarkers(activeMarkers(fresh.messages || []))
             else loadRef.current()
           })
@@ -6954,6 +7151,7 @@ window.__ModuleLoader__.load({
             const isGone = status === 404
             const text = isStale ? t('dock.stale') : errText(reason, t('errorPrefix'))
             notifyDone(text, 'error')
+            if (!stillCurrent()) return
             setNote(text)
             // 409（标记已被后续回撤取代 / 已恢复）时这一行已经失效：重拉列表把它摘掉，
             // 否则用户会对着一个点了就报错的死按钮继续点。
@@ -6968,7 +7166,7 @@ window.__ModuleLoader__.load({
           })
           .finally(() => {
             RESTORE_IN_FLIGHT.delete(key)
-            setRestoring(null)
+            if (stillCurrent()) setRestoring(prev => (prev === displayKey ? null : prev))
           })
       }
 
@@ -9814,12 +10012,27 @@ window.__ModuleLoader__.load({
      * @param payload - JSON body.
      * @returns the `value` of the success envelope.
      */
-    async function api(method, payload) {
+    async function api(method, payload, options) {
       // 0.80.6：旧环境没有 AbortController 时仍须有超时（Promise.race 兜底），
       // 不能因为构造器缺失让所有 manager API 直接抛错。
+      // 0.80.8：可选的调用方 AbortSignal（重发/收起/卸载时取消旧连接），
+      // 无 AbortController 环境退化为只丢弃旧响应（代次守卫仍在）。
+      const external = options && options.signal && typeof options.signal === 'object' ? options.signal : null
       const controller = typeof AbortController === 'function' ? new AbortController() : null
       let timedOut = false
+      let aborted = false
       let timer = null
+      let externalListener = null
+      const cleanupExternal = () => {
+        if (external && externalListener && typeof external.removeEventListener === 'function') {
+          try {
+            external.removeEventListener('abort', externalListener)
+          } catch {
+            /* noop */
+          }
+        }
+        externalListener = null
+      }
       const timeoutPromise = new Promise((_, reject) => {
         timer = setTimeout(() => {
           timedOut = true
@@ -9835,6 +10048,33 @@ window.__ModuleLoader__.load({
           reject(error)
         }, API_TIMEOUT_MS)
       })
+      let abortPromise = null
+      if (external) {
+        abortPromise = new Promise((_, reject) => {
+          const onAbort = () => {
+            aborted = true
+            if (controller) {
+              try {
+                controller.abort()
+              } catch {
+                /* abort 失败仍由 race 拒绝 */
+              }
+            }
+            const error = new Error('request aborted')
+            error.name = 'AbortError'
+            error.code = 'ABORT_ERR'
+            reject(error)
+          }
+          if (external.aborted) {
+            onAbort()
+            return
+          }
+          if (typeof external.addEventListener === 'function') {
+            externalListener = onAbort
+            external.addEventListener('abort', onAbort, { once: true })
+          }
+        })
+      }
       let request = null
       try {
         const init = {
@@ -9843,8 +10083,11 @@ window.__ModuleLoader__.load({
           body: JSON.stringify(payload ?? {}),
         }
         if (controller) init.signal = controller.signal
+        else if (external) init.signal = external
         request = Promise.resolve(fetch(API_BASE + method, init))
-        const response = await Promise.race([request, timeoutPromise])
+        const races = [request, timeoutPromise]
+        if (abortPromise) races.push(abortPromise)
+        const response = await Promise.race(races)
         let body = null
         try {
           body = await response.json()
@@ -9861,12 +10104,33 @@ window.__ModuleLoader__.load({
         }
         return body.value
       } catch (error) {
-        if (error && error.name === 'AbortError') throw new Error(translate('errorTimeout'))
+        if (error && error.name === 'AbortError') {
+          if (aborted) throw error
+          throw new Error(translate('errorTimeout'))
+        }
         throw error
       } finally {
+        cleanupExternal()
         if (timer !== null) clearTimeout(timer)
         if (timedOut && request) request.catch(() => {})
       }
+    }
+
+    /**
+     * 校验并清洗一条会话列表行（0.80.8）：畸形网络字段（对象 title/cwd、非有限时间/
+     * 大小、非布尔 archived/running）直接渲染会让 React 抛错或产生 NaN 标签。
+     */
+    function normalizeSessionRow(row) {
+      const clean = { ...row }
+      for (const key of ['title', 'displayTitle', 'cwd', 'origin', 'parentId']) {
+        if (clean[key] !== undefined && typeof clean[key] !== 'string') delete clean[key]
+      }
+      if (!Number.isFinite(clean.createdAt)) clean.createdAt = 0
+      if (!Number.isFinite(clean.updatedAt)) clean.updatedAt = 0
+      if (!Number.isFinite(clean.sizeBytes)) clean.sizeBytes = 0
+      clean.archived = clean.archived === true
+      clean.running = clean.running === true
+      return clean
     }
 
     /** 校验并清洗 `agent-tools` 响应（0.80.6）：缺 tools 数组视为不可用而非渲染崩溃。 */
@@ -10299,7 +10563,12 @@ window.__ModuleLoader__.load({
       ]
       const toolEntries = Object.entries(stats.toolCounts ?? {}).sort((a, b) => b[1] - a[1])
       const fetches = Array.isArray(stats.fetches)
-        ? stats.fetches.filter(fetch => fetch && typeof fetch === 'object')
+        ? stats.fetches
+            .filter(fetch => fetch && typeof fetch === 'object' && !Array.isArray(fetch))
+            .map(fetch => ({
+              tool: typeof fetch.tool === 'string' ? fetch.tool : '',
+              query: typeof fetch.query === 'string' ? fetch.query : '',
+            }))
         : []
       const files = Array.isArray(details.files)
         ? details.files.filter(file => file && typeof file === 'object' && typeof file.path === 'string' && file.path !== '')
@@ -10350,10 +10619,10 @@ window.__ModuleLoader__.load({
         , React.createElement('div', { className: 'ssm-detailGrid' },
           React.createElement('div', { className: 'ssm-detailItem' },
             React.createElement('span', { className: 'ssm-detailLabel' }, translate('children')),
-            React.createElement('span', { className: 'ssm-detailValue' }, String((lineage.children ?? []).length))),
+            React.createElement('span', { className: 'ssm-detailValue' }, String(Array.isArray(lineage.children) ? lineage.children.length : 0))),
           React.createElement('div', { className: 'ssm-detailItem' },
             React.createElement('span', { className: 'ssm-detailLabel' }, translate('subagents')),
-            React.createElement('span', { className: 'ssm-detailValue' }, String((lineage.subagents ?? []).length)))))
+            React.createElement('span', { className: 'ssm-detailValue' }, String(Array.isArray(lineage.subagents) ? lineage.subagents.length : 0)))))
         , React.createElement('div', null,
           React.createElement('div', { className: 'ssm-toolbar' },
             React.createElement('div', { className: 'ssm-sectionLabel' }, translate('files')),
@@ -10474,6 +10743,10 @@ window.__ModuleLoader__.load({
       const reloadSeqRef = useRef(0)
       const detailsSeqRef = useRef(0)
       const detailsReqRef = useRef(new Map())
+      // 0.80.8：可选 AbortController —— 重发 reload / 收起或重开详情 / 卸载时
+      // 取消旧连接（无 AbortController 宿主退化为只靠上面的代次守卫丢结果）。
+      const reloadAbortRef = useRef(null)
+      const detailsAbortRef = useRef(new Map())
       const expandedRef = useRef(expanded)
       expandedRef.current = expanded
       const detailsRef = useRef(details)
@@ -10509,6 +10782,18 @@ window.__ModuleLoader__.load({
           mountedRef.current = false
           reloadSeqRef.current += 1
           detailsSeqRef.current += 1
+          const abortWith = controller => {
+            if (!controller || typeof controller.abort !== 'function') return
+            try {
+              controller.abort()
+            } catch {
+              /* noop */
+            }
+          }
+          abortWith(reloadAbortRef.current)
+          reloadAbortRef.current = null
+          for (const controller of detailsAbortRef.current.values()) abortWith(controller)
+          detailsAbortRef.current.clear()
           detailsReqRef.current.clear()
         }
       }, [])
@@ -10536,7 +10821,7 @@ window.__ModuleLoader__.load({
         if (typeof cwd !== 'string' || cwd === '') return translate('groupUngrouped')
         for (const item of workspaceItems) {
           if (typeof item?.path === 'string' && item.path.replace(/[\\/]+$/, '') === cwd.replace(/[\\/]+$/, '')) {
-            return item.title ?? item.path
+            return typeof item.title === 'string' && item.title !== '' ? item.title : item.path
           }
         }
         const parts = cwd.split(/[\\/]/).filter(Boolean)
@@ -10544,24 +10829,36 @@ window.__ModuleLoader__.load({
       }, [workspaceItems])
 
       const reload = useCallback(async () => {
+        const previousAbort = reloadAbortRef.current
+        if (previousAbort && typeof previousAbort.abort === 'function') {
+          try {
+            previousAbort.abort()
+          } catch {
+            /* 旧连接取消失败仍由代次守卫丢弃结果 */
+          }
+        }
+        const controller = typeof AbortController === 'function' ? new AbortController() : null
+        reloadAbortRef.current = controller
         const seq = ++reloadSeqRef.current
         setPhase('loading')
         setError(null)
         try {
-          const value = await api('list')
+          const value = await api('list', undefined, controller ? { signal: controller.signal } : undefined)
           if (!mountedRef.current || seq !== reloadSeqRef.current) return
           if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.sessions)) {
             throw new Error('invalid session list response')
           }
-          const list = value.sessions.filter(
-            row => row && typeof row === 'object' && !Array.isArray(row) && typeof row.id === 'string' && row.id !== '',
-          )
+          const list = value.sessions
+            .filter(row => row && typeof row === 'object' && !Array.isArray(row) && typeof row.id === 'string' && row.id !== '')
+            .map(normalizeSessionRow)
           setRows(list)
           setPhase('ready')
         } catch (reason) {
           if (!mountedRef.current || seq !== reloadSeqRef.current) return
           setError(reason instanceof Error ? reason.message : String(reason))
           setPhase('error')
+        } finally {
+          if (reloadAbortRef.current === controller) reloadAbortRef.current = null
         }
       }, [])
 
@@ -10692,8 +10989,20 @@ window.__ModuleLoader__.load({
         else nextExpanded.add(id)
         expandedRef.current = nextExpanded
         setExpanded(nextExpanded)
+        const abortDetail = target => {
+          const pending = detailsAbortRef.current.get(target)
+          if (!pending) return
+          detailsAbortRef.current.delete(target)
+          if (typeof pending.abort !== 'function') return
+          try {
+            pending.abort()
+          } catch {
+            /* 旧连接取消失败仍由 token 丢弃结果 */
+          }
+        }
         if (wasOpen) {
           // 收起时作废该行在途请求并清掉 loading/error；已缓存的详情保留。
+          abortDetail(id)
           detailsReqRef.current.set(id, ++detailsSeqRef.current)
           if (detailStateRef.current.has(id)) {
             const nextState = new Map(detailStateRef.current)
@@ -10704,14 +11013,19 @@ window.__ModuleLoader__.load({
           return
         }
         if (detailsRef.current.has(id) || detailStateRef.current.get(id) === 'loading') return
+        // 同一条目已有在途请求（异常路径/同步重入）先取消旧连接。
+        abortDetail(id)
         const token = ++detailsSeqRef.current
         detailsReqRef.current.set(id, token)
+        const controller = typeof AbortController === 'function' ? new AbortController() : null
+        if (controller) detailsAbortRef.current.set(id, controller)
         const loadingState = new Map(detailStateRef.current).set(id, 'loading')
         detailStateRef.current = loadingState
         setDetailState(loadingState)
         try {
-          const value = await api('details', { sessionId: id })
+          const value = await api('details', { sessionId: id }, controller ? { signal: controller.signal } : undefined)
           if (!mountedRef.current || detailsReqRef.current.get(id) !== token) return
+          if (controller && detailsAbortRef.current.get(id) === controller) detailsAbortRef.current.delete(id)
           const nextDetails = new Map(detailsRef.current).set(id, value)
           detailsRef.current = nextDetails
           setDetails(nextDetails)
@@ -10720,6 +11034,7 @@ window.__ModuleLoader__.load({
           detailStateRef.current = nextState
           setDetailState(nextState)
         } catch (reason) {
+          if (controller && detailsAbortRef.current.get(id) === controller) detailsAbortRef.current.delete(id)
           if (!mountedRef.current || detailsReqRef.current.get(id) !== token) return
           const nextState = new Map(detailStateRef.current).set(
             id,
@@ -10934,7 +11249,8 @@ window.__ModuleLoader__.load({
                   : null
                 , group.entries.filter((entry) => !treeIndex.hidden(entry)).map(({ row, depth }) => {
                   const summary = summaryOf(row.id)
-                  const title = row.title ?? summary?.title ?? summary?.displayTitle ?? row.displayTitle ?? row.id
+                  const rawTitle = row.title ?? summary?.title ?? summary?.displayTitle ?? row.displayTitle ?? row.id
+                  const title = typeof rawTitle === 'string' || typeof rawTitle === 'number' ? String(rawTitle) : String(row.id)
                   const running = summary?.running ?? row.running
                   const isCurrent = normId(row.id) === currentId
                   const isSelected = selected.has(row.id)
@@ -11878,14 +12194,28 @@ window.__ModuleLoader__.load({
      */
     function normalizeTrashEntries(entries) {
       if (!Array.isArray(entries)) return []
-      return entries.filter(
-        item =>
-          item &&
-          typeof item === 'object' &&
-          !Array.isArray(item) &&
-          ((typeof item.trashId === 'string' && item.trashId !== '') ||
-            (typeof item.trashId === 'number' && Number.isFinite(item.trashId))),
-      )
+      const out = []
+      for (const item of entries) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+        const id = item.trashId
+        if (!((typeof id === 'string' && id !== '') || (typeof id === 'number' && Number.isFinite(id)))) continue
+        // 0.80.8：标题/会话 id/状态/到期时间等字段也必须可渲染 —— 对象值直接交给
+        // React 会抛「Objects are not valid as a React child」，非法 expiresAt 会
+        // 让 new Date(...).toLocaleDateString() 抛错。统一收敛为安全标量。
+        const text = value => (typeof value === 'string' ? value : undefined)
+        out.push({
+          ...item,
+          trashId: id,
+          title: text(item.title),
+          sessionId: text(item.sessionId),
+          state: text(item.state),
+          expiresAt: typeof item.expiresAt === 'number' && Number.isFinite(item.expiresAt) ? item.expiresAt : undefined,
+          cascadeOf: text(item.cascadeOf),
+          corrupt: item.corrupt === true,
+          purgePending: item.purgePending === true,
+        })
+      }
+      return out
     }
 
     /** POST restore；返回 readOpsJson 结果（调用方判 `ok`）。 */

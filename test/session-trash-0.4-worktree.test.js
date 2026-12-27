@@ -60,7 +60,7 @@ function seedSessionAt(dir, id = SID, title = TITLE, { cwd = '/tmp/project' } = 
  *  - requireState/setState/enqueueOperation 是 quiet archive 可用的官方原语；
  *  - withQuiet=false 模拟只有 archiveSession 的旧宿主/旧 fake。
  */
-function makeHost(t, { live = false, activity = [], withQuiet = true, initialArchived = [], pinned = [SID], failSetState = false, onArchiveEvent } = {}) {
+function makeHost(t, { live = false, activity = [], withQuiet = true, initialArchived = [], pinned = [SID], failSetState = false, onArchiveEvent, knownSessions } = {}) {
   const home = tempDir(t, 'iso-wt7-home-')
   const prev = process.env.DSH_HOME
   process.env.DSH_HOME = home
@@ -163,6 +163,7 @@ function makeHost(t, { live = false, activity = [], withQuiet = true, initialArc
       state.pinnedSessionIds = [...(next.pinnedSessionIds || [])]
     }
   }
+  if (Array.isArray(knownSessions)) registry.sessionKnown = async id => knownSessions.includes(id)
   services.workspaceRegistry = registry
   const ctx = {
     workspaceRegistry: registry,
@@ -282,4 +283,19 @@ test('quiet archive 的 setState 失败 → 409 archive failed（与 archiveSess
   assert.deepEqual(host.state.archivedSessionIds, [])
   assert.equal(fs.existsSync(host.dir), true)
   assert.deepEqual(await listTrash(host.ctx), [])
+})
+
+test('quiet archive 与官方 archiveSession 同语义：非宿主拼写不写入归档集，按宿主认识的 id 归档并清 pin', async (t) => {
+  // 0.4 archiveSession 先检查 sessionKnown(sessionId)，未知拼写会拒绝并让插件尝试另一拼写。
+  // quiet archive 跳过该检查会接受裸 uuid：归档集记下裸 uuid，而 workspace feed 的
+  // sessionIds 是 session- 前缀 → 会话不会被隐藏，清 pin 也对不上。
+  const host = makeHost(t, { knownSessions: [SID] })
+  const bare = SID.replace(/^session-/, '')
+  const out = await deleteSessionToTrash(host.ctx, bare, TITLE)
+  assert.equal(out.ok, true)
+  assert.deepEqual(host.state.archivedSessionIds, [SID], '归档集合必须记录宿主认识的会话 id')
+  assert.deepEqual(host.state.pinnedSessionIds, [], '归档同时清掉 pin')
+  const back = await restoreTrash(host.ctx, out.trashId)
+  assert.equal(back.ok, true)
+  assert.deepEqual(host.state.archivedSessionIds, [], 'restore 取消归档')
 })

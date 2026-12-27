@@ -170,11 +170,12 @@ function looksLikeSessionJsonlFrame(expanded) {
  * @param {Buffer} frame 完整帧字节
  * @returns {Buffer} 解压结果
  */
-function decompressFrame(frame) {
-  const limit = Math.min(
-    MAX_FRAME_DECOMPRESSED_BYTES,
-    Math.max(MIN_FRAME_DECOMPRESSED_BYTES, frame.length * FRAME_DECOMPRESSION_RATIO),
-  )
+export function decompressFrame(frame, options = {}) {
+  const minBytes = Number.isSafeInteger(options.minBytes) && options.minBytes > 0 ? options.minBytes : MIN_FRAME_DECOMPRESSED_BYTES
+  const maxBytes = Number.isSafeInteger(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : MAX_FRAME_DECOMPRESSED_BYTES
+  const ratio = Number.isFinite(options.ratio) && options.ratio > 0 ? options.ratio : FRAME_DECOMPRESSION_RATIO
+  const allowJsonlRetry = options.allowJsonlRetry !== false
+  const limit = Math.min(maxBytes, Math.max(minBytes, frame.length * ratio))
   const failed = (detail, limitBytes) =>
     new OpsError(
       `this session log is corrupt: zstd frame could not be decompressed (${detail}); ` +
@@ -189,7 +190,7 @@ function decompressFrame(frame) {
     error = caught
   }
   let code = error && typeof error.code === 'string' ? error.code : ''
-  if (code === 'ERR_BUFFER_TOO_LARGE' && limit < MAX_FRAME_DECOMPRESSED_BYTES) {
+  if (code === 'ERR_BUFFER_TOO_LARGE' && allowJsonlRetry && limit < MAX_FRAME_DECOMPRESSED_BYTES) {
     try {
       const expanded = zstdDecompressSync(frame, { maxOutputLength: MAX_FRAME_DECOMPRESSED_BYTES })
       if (looksLikeSessionJsonlFrame(expanded)) return expanded

@@ -714,6 +714,9 @@
       ta.value = typeof row.fullText === 'string' ? row.fullText : ''
       ta.placeholder = __t('edit.placeholder')
       ta.setAttribute('aria-label', __t('edit.title'))
+      // 真实 Chrome DevTools 对无 id/name 的表单字段报 issue；按 seq 给稳定 id。
+      ta.setAttribute('id', 'mops-ie-text-' + seq)
+      ta.setAttribute('name', 'mops-ie-text')
 
       const hint = document.createElement('div')
       hint.className = 'mopsIeHint'

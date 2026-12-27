@@ -272,6 +272,31 @@
       const sid = barePanelSid(sessionId)
       if (sid) __logBytesBySession.delete(sid)
     }
+    /**
+     * 0.80.8：按 CHANGED_EVENT / xtab 的 session-delete 详情清理日志大小提示缓存。
+     * 兼容无 sessionId（清空全表；这只是写超时提示，清空安全）和多 id（`sessionIds`）。
+     * @param {*} detail 事件 detail
+     * @returns {number} 清掉的条目数
+     */
+    var clearLogBytesByDeleteDetail = detail => {
+      if (!detail || typeof detail !== 'object' || detail.kind !== 'session-delete') return 0
+      const ids = []
+      if (typeof detail.sessionId === 'string' && detail.sessionId) ids.push(detail.sessionId)
+      if (Array.isArray(detail.sessionIds)) {
+        for (const raw of detail.sessionIds) if (typeof raw === 'string' && raw) ids.push(raw)
+      }
+      if (ids.length === 0) {
+        const n = __logBytesBySession.size
+        __logBytesBySession.clear()
+        return n
+      }
+      let cleared = 0
+      for (const id of ids) {
+        const sid = barePanelSid(id)
+        if (sid && __logBytesBySession.delete(sid)) cleared += 1
+      }
+      return cleared
+    }
 
     var postWithLockRetry = async (url, payload, options) => {
       // `options.opId`：重试时复用同一个动作 id（见 newOpId）。缺省则不带 —— 旧服务端忽略该字段。

@@ -54,6 +54,12 @@ const Config = {}
 const API_METHODS = new Set(['list', 'details', 'archive', 'unarchive', 'delete', 'delete-file', 'open-folder', 'folder-path', 'session-file-path', 'agent-tools', 'set-agent-tool'])
 /** JSON request bodies above this size are rejected. */
 const MAX_BODY_BYTES = 1024 * 1024
+/** 请求体总读取时限（毫秒）：慢速/半关闭流不能永久占住 handler。 */
+const BODY_READ_TIMEOUT_MS = 30_000
+/** 超限后最多继续排空这么多字节，超过则停止读取并关闭连接。 */
+const BODY_DRAIN_LIMIT_BYTES = 4 * 1024 * 1024
+/** JSON 最大嵌套深度：避免后续递归处理/指纹计算栈溢出。 */
+const MAX_JSON_DEPTH = 64
 /** Repeated "open folder" clicks on one directory inside this window are ignored. */
 const OPEN_FOLDER_THROTTLE_MS = 500
 
@@ -77,14 +83,31 @@ function headerValue(headers, key) {
  * @param body - JSON-serializable body.
  * @returns nothing.
  */
-function sendJson(res, status, body) {
+function sendJson(res, status, body, extraHeaders) {
   if (res.headersSent || res.writableEnded === true || res.destroyed === true) return
-  res.writeHead(status, {
+  let finalStatus = status
+  let payload
+  try {
+    payload = JSON.stringify(body)
+  } catch (error) {
+    console.error(
+      '[message-ops] session-manager response serialization failed:',
+      error instanceof Error ? error.message : String(error),
+    )
+    finalStatus = 500
+    payload = JSON.stringify({
+      ok: false,
+      error: { code: 'internal', message: 'internal error (details in the dsh server log)' },
+    })
+  }
+  if (payload === undefined) payload = 'null'
+  res.writeHead(finalStatus, {
     'content-type': 'application/json',
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
+    ...(extraHeaders || {}),
   })
-  res.end(JSON.stringify(body))
+  res.end(payload)
 }
 
 /**
@@ -113,7 +136,42 @@ function sendFailure(res, error) {
   } else {
     message = error instanceof Error ? error.message : String(error)
   }
-  sendJson(res, status, { ok: false, error: { code, message } })
+  sendJson(
+    res,
+    status,
+    { ok: false, error: { code, message } },
+    error && error.closeConnection === true ? { connection: 'close' } : undefined,
+  )
+}
+
+function declaredContentLength(req) {
+  const raw = req && req.headers ? req.headers['content-length'] : undefined
+  if (typeof raw !== 'string' && typeof raw !== 'number') return undefined
+  const text = String(raw).trim()
+  if (!/^\d+$/.test(text)) return undefined
+  const value = Number(text)
+  return Number.isSafeInteger(value) ? value : Number.MAX_SAFE_INTEGER
+}
+
+function bodyError(message, status, code, closeConnection) {
+  const error = new OpsError(message, status, code)
+  if (closeConnection) error.closeConnection = true
+  return error
+}
+
+function jsonDepthExceeds(value, maxDepth) {
+  const stack = [[value, 0]]
+  while (stack.length > 0) {
+    const [node, depth] = stack.pop()
+    if (node === null || typeof node !== 'object') continue
+    if (depth >= maxDepth) return true
+    if (Array.isArray(node)) {
+      for (const item of node) stack.push([item, depth + 1])
+    } else {
+      for (const key of Object.keys(node)) stack.push([node[key], depth + 1])
+    }
+  }
+  return false
 }
 
 /**
@@ -122,20 +180,57 @@ function sendFailure(res, error) {
  * @returns the parsed object.
  * @throws {OpsError} 415/413/400 for an unusable body.
  */
-async function readJsonBody(req) {
+async function readJsonBody(req, options = {}) {
   const contentType = headerValue(req.headers, 'content-type')
   if (contentType !== undefined && !/^application\/json\b/i.test(contentType.trim())) {
     throw new OpsError('content-type must be application/json', 415, 'unsupported-media-type')
   }
+  const maxBytes = Number.isSafeInteger(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : MAX_BODY_BYTES
+  const timeoutMs = Number.isSafeInteger(options.timeoutMs) && options.timeoutMs >= 0 ? options.timeoutMs : BODY_READ_TIMEOUT_MS
+  const drainLimit = Number.isSafeInteger(options.drainLimit) && options.drainLimit >= 0 ? options.drainLimit : BODY_DRAIN_LIMIT_BYTES
+  const declared = declaredContentLength(req)
+  if (declared !== undefined && declared > maxBytes) {
+    throw bodyError('request body too large', 413, 'body-too-large', true)
+  }
+  const iterator = req && typeof req[Symbol.asyncIterator] === 'function' ? req[Symbol.asyncIterator]() : null
   const chunks = []
   let total = 0
+  let overflow = 0
   let tooLarge = false
-  for await (const chunk of req) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+  const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : Infinity
+  while (iterator) {
+    let step
+    if (timeoutMs > 0) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) throw bodyError('request body read timed out', 408, 'body-timeout', true)
+      const next = iterator.next()
+      // 超时后放弃迭代器；挂 catch 避免流后续 error/reject 变成 unhandledRejection。
+      next.catch(() => {})
+      let timer
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(bodyError('request body read timed out', 408, 'body-timeout', true)), remaining)
+        if (timer && typeof timer.unref === 'function') timer.unref()
+      })
+      try {
+        step = await Promise.race([next, timeout])
+      } finally {
+        clearTimeout(timer)
+      }
+    } else {
+      step = await iterator.next()
+    }
+    if (!step || step.done) break
+    const buffer = Buffer.isBuffer(step.value) ? step.value : Buffer.from(String(step.value))
     total += buffer.length
-    if (total > MAX_BODY_BYTES) {
-      tooLarge = true
-      chunks.length = 0
+    if (total > maxBytes) {
+      if (!tooLarge) {
+        tooLarge = true
+        chunks.length = 0
+      }
+      overflow += buffer.length
+      if (overflow > drainLimit) {
+        throw bodyError('request body too large', 413, 'body-too-large', true)
+      }
       continue
     }
     chunks.push(buffer)
@@ -153,6 +248,9 @@ async function readJsonBody(req) {
   }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new OpsError('request body must be a JSON object', 400, 'bad-json')
+  }
+  if (jsonDepthExceeds(parsed, MAX_JSON_DEPTH)) {
+    throw new OpsError('request body is nested too deeply', 400, 'bad-json')
   }
   return parsed
 }
@@ -186,7 +284,8 @@ async function archiveSession(ctx, id) {
       throw new OpsError(error instanceof Error ? error.message : String(error), 500, 'archive-failed')
     }
   }
-  throw new OpsError(lastError instanceof Error ? lastError.message : 'session not found', 404, 'session-not-found')
+  if (lastError) console.warn('[message-ops] archive session lookup failed:', lastError instanceof Error ? lastError.message : String(lastError))
+  throw new OpsError('session not found', 404, 'session-not-found')
 }
 
 /**
@@ -396,5 +495,8 @@ function apply(ctx) {
     // deletion core consumed by dsh-session-delete.
   }
 }
+
+/** 内部测试钩子（非公开包导出）。 */
+export const _internals = { readJsonBody, sendJson }
 
 export { Config, apply, inject, name }

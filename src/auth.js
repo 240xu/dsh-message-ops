@@ -231,8 +231,11 @@ export async function loadBrowserAuthSecret(credentials) {
 // 进程级 memo：secret 一次命中就终身持有（宿主 create 只在缺失时铸新记录，
 // 正常进程内不会换代）；探测失败 10s 内不重试，401 风暴不会打爆 credential 锁。
 const WEB_AUTH_RETRY_MS = 10_000
+/** 缓存 secret 校验失败后的重探测最小间隔：吸收坏 cookie 风暴，又能尽快发现宿主轮换。 */
+const WEB_AUTH_RECHECK_MS = 1_000
 let __webAuthSecret = null
 let __webAuthProbeAt = 0
+let __webAuthRecheckAt = 0
 let __webAuthProbe = null
 let __webAuthWarned = false
 
@@ -243,6 +246,7 @@ export function _setWebAuthSecret(secret) {
 export function _resetWebAuth() {
   __webAuthSecret = null
   __webAuthProbeAt = 0
+  __webAuthRecheckAt = 0
   __webAuthProbe = null
   __webAuthWarned = false
 }
@@ -255,16 +259,47 @@ export function _resetWebAuth() {
  * @param {object} req http 请求
  */
 export async function webAuthGate(ctx, req) {
-  if (__webAuthSecret !== null) {
-    return browserAuthPayload(req, __webAuthSecret) !== undefined
-  }
-
   let credentials = null
   try {
     credentials = ctx && typeof ctx.get === 'function' ? ctx.get('credentials') : null
   } catch {
     /* legacy ctx */
   }
+
+  if (__webAuthSecret !== null) {
+    if (browserAuthPayload(req, __webAuthSecret) !== undefined) return true
+    // 缓存 secret 不匹配：宿主可能轮换了 browser-session secret。限频单飞重探测，
+    // 命中新 secret 立即替换缓存；探测失败/无 credentials 时保持 fail-closed。
+    if (!credentials) return false
+    let modifyRecord
+    try {
+      modifyRecord = credentials.modifyRecord
+    } catch {
+      return false
+    }
+    if (typeof modifyRecord !== 'function') return false
+    const now = Date.now()
+    if (__webAuthProbe === null && now - __webAuthRecheckAt >= WEB_AUTH_RECHECK_MS) {
+      __webAuthRecheckAt = now
+      __webAuthProbe = loadBrowserAuthSecret(credentials)
+        .then(secret => {
+          __webAuthSecret = secret
+          return secret
+        })
+        .finally(() => {
+          __webAuthProbe = null
+        })
+    }
+    if (__webAuthProbe === null) return false
+    let fresh
+    try {
+      fresh = await __webAuthProbe
+    } catch {
+      return false
+    }
+    return fresh !== null && browserAuthPayload(req, fresh) !== undefined
+  }
+
   if (!credentials) return true
   let modifyRecord
   try {

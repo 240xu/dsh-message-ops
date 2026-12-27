@@ -216,9 +216,19 @@ async function readSessionLog(logPath, action = 'read the session log') {
 }
 
 function sendJson(res, status, body, extraHeaders) {
-  const payload = JSON.stringify(body)
+  if (!res || res.headersSent === true || res.writableEnded === true || res.destroyed === true) return
+  let finalStatus = status
+  let payload
+  try {
+    payload = JSON.stringify(body)
+  } catch (error) {
+    console.error('[message-ops] response serialization failed:', String((error && error.message) || error))
+    finalStatus = 500
+    payload = JSON.stringify({ ok: false, error: 'internal error (details in the dsh server log)' })
+  }
+  if (payload === undefined) payload = 'null'
   // 会话内容属敏感数据：禁止中间层/浏览器缓存，并阻止内容嗅探。
-  res.writeHead(status, {
+  res.writeHead(finalStatus, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
@@ -228,6 +238,12 @@ function sendJson(res, status, body, extraHeaders) {
 }
 
 const MAX_BODY_BYTES = 1024 * 1024 // 评审 P2：无上限的 body 缓存可打爆进程
+/** 请求体总读取时限（毫秒）：慢速/半关闭流不能永久占住 handler。 */
+const BODY_READ_TIMEOUT_MS = 30_000
+/** 超限后最多继续排空这么多字节，超过则停止读取并关闭连接。 */
+const BODY_DRAIN_LIMIT_BYTES = 4 * 1024 * 1024
+/** JSON 最大嵌套深度：避免后续递归指纹/处理栈溢出。 */
+const MAX_JSON_DEPTH = 64
 
 /**
  * 请求体形状非法时的统一文案（0.57.0 error-surface）。
@@ -238,31 +254,103 @@ const MAX_BODY_BYTES = 1024 * 1024 // 评审 P2：无上限的 body 缓存可打
  */
 const INVALID_BODY_COPY = 'invalid request body: expected a JSON object with sessionId/seq fields'
 
-async function readJsonBody(req) {
+function declaredContentLength(req) {
+  const raw = req && req.headers ? req.headers['content-length'] : undefined
+  if (typeof raw !== 'string' && typeof raw !== 'number') return undefined
+  const text = String(raw).trim()
+  if (!/^\d+$/.test(text)) return undefined
+  const value = Number(text)
+  return Number.isSafeInteger(value) ? value : Number.MAX_SAFE_INTEGER
+}
+
+function bodyError(message, status, closeConnection) {
+  const error = new OpsError(message, status)
+  if (closeConnection) error.closeConnection = true
+  return error
+}
+
+function jsonDepthExceeds(value, maxDepth) {
+  const stack = [[value, 0]]
+  while (stack.length > 0) {
+    const [node, depth] = stack.pop()
+    if (node === null || typeof node !== 'object') continue
+    if (depth >= maxDepth) return true
+    if (Array.isArray(node)) {
+      for (const item of node) stack.push([item, depth + 1])
+    } else {
+      for (const key of Object.keys(node)) stack.push([node[key], depth + 1])
+    }
+  }
+  return false
+}
+
+async function readJsonBody(req, options = {}) {
+  const maxBytes = Number.isSafeInteger(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : MAX_BODY_BYTES
+  const timeoutMs = Number.isSafeInteger(options.timeoutMs) && options.timeoutMs >= 0 ? options.timeoutMs : BODY_READ_TIMEOUT_MS
+  const drainLimit = Number.isSafeInteger(options.drainLimit) && options.drainLimit >= 0 ? options.drainLimit : BODY_DRAIN_LIMIT_BYTES
+  const bodyTooLarge = close => {
+    const suffix = close ? '' : '; send only the sessionId/seq/discard fields'
+    const error = bodyError(
+      `request body too large (max ${maxBytes} bytes)${suffix}`,
+      413,
+      close,
+    )
+    return error
+  }
+  const declared = declaredContentLength(req)
+  if (declared !== undefined && declared > maxBytes) throw bodyTooLarge(true)
+  const iterator = req && typeof req[Symbol.asyncIterator] === 'function' ? req[Symbol.asyncIterator]() : null
   const chunks = []
   let total = 0
+  let overflow = 0
   let tooLarge = false
-  for await (const c of req) {
-    const chunk = Buffer.isBuffer(c) ? c : Buffer.from(String(c))
+  const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : Infinity
+  while (iterator) {
+    let step
+    if (timeoutMs > 0) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) throw bodyError('request body read timed out', 408, true)
+      const next = iterator.next()
+      next.catch(() => {})
+      let timer
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(bodyError('request body read timed out', 408, true)), remaining)
+        if (timer && typeof timer.unref === 'function') timer.unref()
+      })
+      try {
+        step = await Promise.race([next, timeout])
+      } finally {
+        clearTimeout(timer)
+      }
+    } else {
+      step = await iterator.next()
+    }
+    if (!step || step.done) break
+    const chunk = Buffer.isBuffer(step.value) ? step.value : Buffer.from(String(step.value))
     total += chunk.length
-    if (total > MAX_BODY_BYTES) {
-      tooLarge = true
-      chunks.length = 0
+    if (total > maxBytes) {
+      if (!tooLarge) {
+        tooLarge = true
+        chunks.length = 0
+      }
+      overflow += chunk.length
+      if (overflow > drainLimit) throw bodyTooLarge(true)
       continue
     }
     chunks.push(chunk)
   }
   // 在读取循环内 throw 会让 for-await 调用迭代器 return 并销毁请求流；真实 HTTP
   // 客户端只会看到 ECONNRESET 而不是 413。先排空（不缓存）再把错误抛给路由层。
-  if (tooLarge) {
-    throw new OpsError(`request body too large (max ${MAX_BODY_BYTES} bytes); send only the sessionId/seq/discard fields`, 413)
-  }
+  if (tooLarge) throw bodyTooLarge(false)
   if (chunks.length === 0) return {}
+  let parsed
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
   } catch {
     return null
   }
+  if (parsed !== null && typeof parsed === 'object' && jsonDepthExceeds(parsed, MAX_JSON_DEPTH)) return null
+  return parsed
 }
 
 /**
@@ -376,7 +464,12 @@ async function readFencedBody(req, res) {
   try {
     return await readJsonBody(req)
   } catch (err) {
-    sendJson(res, err instanceof OpsError ? err.status : 400, { ok: false, error: String(err && err.message ? err.message : err) })
+    sendJson(
+      res,
+      err instanceof OpsError ? err.status : 400,
+      { ok: false, error: String(err && err.message ? err.message : err) },
+      err && err.closeConnection === true ? { connection: 'close' } : undefined,
+    )
     return undefined
   }
 }
@@ -700,7 +793,11 @@ function sendFailure(res, err) {
   const pub = publicErrorOf(err, errorStatusOf(err))
   if (err && err.code === 'LOCK_WAIT_ABORTED') return
   if (res && (res.writableEnded === true || res.destroyed === true)) return
-  sendJson(res, pub.status, { ok: false, error: pub.error }, retryAfterHeaders(err))
+  const headers = {
+    ...(retryAfterHeaders(err) || {}),
+    ...(err && err.closeConnection === true ? { connection: 'close' } : {}),
+  }
+  sendJson(res, pub.status, { ok: false, error: pub.error }, Object.keys(headers).length > 0 ? headers : undefined)
 }
 
 /**
@@ -3142,6 +3239,9 @@ async function runDiskWrite({ op, logPath, sessionId, diag, plannedOf, plannedOf
           // 0.66.0：每次重试都重新 stat（否则「重读重规划」永远比对的还是第一次的尺寸）。
           const statBefore = await statFile(logPath).catch(() => null)
           noteDiskWritePhase('stat')
+          // 0.80.8：大小闸必须先于索引增量解压/合并生效。文件在两次尝试之间
+          // 被宿主追加到超限时，不能借 readFromIndex 先做重活或绕过 413。
+          if (statBefore && statBefore.size > __maxLogBytes) throw tooLargeLogError(statBefore.size)
           const pendingMax = pendingLiveMaxSeq(logPath)
           // 增量日志索引：命中时用派生视图替代全量读盘（revert/delete 才有；
           // 未命中/失效/宿主还有未落盘 live 写 → 原全量路径，语义完全不变）。
@@ -3410,6 +3510,8 @@ export const _internals = {
   },
   TAIL_CACHE_MAX_BYTES,
   fence,
+  readJsonBody,
+  sendJson,
   diskAppend,
   loadDerived,
   derivedTexts,
