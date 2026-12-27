@@ -68,7 +68,9 @@ jobs:
           - host: '0.3.0-rc.3'
             cordis: '4.2.1'
           - host: '0.4.0-alpha.1'
-            cordis: '4.2.2-alpha.3'
+            # cordis-plugin-group resolved from ~1.2.2-alpha.3 now resolves to
+            # 1.2.2-alpha.4, whose peer requires cordis ~4.2.2-alpha.4.
+            cordis: '4.2.2-alpha.4'
     env:
       DSH_HOST_VERSION: ${{ matrix.host }}
     steps:
