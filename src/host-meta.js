@@ -36,13 +36,21 @@ function hostService(ctx, name) {
   let service
   try {
     service = ctx && ctx[name]
-  } catch {
+  } catch (error) {
+    console.warn(
+      `[message-ops] host service access degraded (${name} property):`,
+      String((error && error.message) || error),
+    )
     service = undefined
   }
   if (service === undefined) {
     try {
       service = ctx && typeof ctx.get === 'function' ? ctx.get(name) : undefined
-    } catch {
+    } catch (error) {
+      console.warn(
+        `[message-ops] host service access degraded (${name} via ctx.get):`,
+        String((error && error.message) || error),
+      )
       service = undefined
     }
   }
@@ -70,7 +78,11 @@ export function projectionTable(ctx) {
     domain = sd && typeof sd.get === 'function' ? sd.get('session_projcache') : undefined
     if (!domain || typeof domain.table !== 'function') return null
     return domain.table('sessions')
-  } catch {
+  } catch (error) {
+    console.warn(
+      '[message-ops] host metadata access degraded (projection cache):',
+      String((error && error.message) || error),
+    )
     return null
   }
 }
@@ -85,7 +97,11 @@ export function workspaceDomain(ctx) {
   try {
     const domain = sd && typeof sd.get === 'function' ? sd.get('workspace') : undefined
     return domain && typeof domain.table === 'function' ? domain : null
-  } catch {
+  } catch (error) {
+    console.warn(
+      '[message-ops] host metadata access degraded (workspace domain):',
+      String((error && error.message) || error),
+    )
     return null
   }
 }

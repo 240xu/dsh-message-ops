@@ -559,18 +559,71 @@ test('抢占竞态 20 轮：两个进程同时判定同一把陈旧锁 → 每�
     fs.writeFileSync(barrier, 'go')
     const [oneExit, twoExit] = await Promise.all([one.exit, two.exit])
     const successes = [oneExit.done, twoExit.done].filter(done => done && done.ok === true).length
+    const leftovers = fs.readdirSync(dir).filter(name => name !== 'go')
     rounds.push({
       round,
       successes,
       inside: [one, two].filter(holder => holder.out.includes('INSIDE')).length,
       residue: fs.readdirSync(dir).filter(name => name.includes('.stale-')).length,
+      leftovers,
       lockAfter: fs.existsSync(lockPath),
+      one: { code: oneExit.code, done: oneExit.done, out: oneExit.out, err: oneExit.err },
+      two: { code: twoExit.code, done: twoExit.done, out: twoExit.out, err: twoExit.err },
     })
   }
-  assert.deepEqual(rounds.filter(r => r.successes !== 1).map(r => r.round), [], '每轮必须恰好 1 个成功')
-  assert.deepEqual(rounds.filter(r => r.inside !== 1).map(r => r.round), [], '每轮必须恰好 1 个进临界区')
-  assert.deepEqual(rounds.filter(r => r.residue !== 0).map(r => r.round), [], '.stale-* 不得残留')
+  assert.deepEqual(rounds.filter(r => r.successes !== 1).map(r => r.round), [], '每轮必须恰好 1 个成功；失败明细：' + JSON.stringify(rounds.filter(r => r.successes !== 1)))
+  assert.deepEqual(rounds.filter(r => r.inside !== 1).map(r => r.round), [], '每轮必须恰好 1 个进临界区；失败明细：' + JSON.stringify(rounds.filter(r => r.inside !== 1)))
+  assert.deepEqual(rounds.filter(r => r.residue !== 0).map(r => r.round), [], '.stale-* 不得残留；失败明细：' + JSON.stringify(rounds.filter(r => r.residue !== 0)))
+  assert.deepEqual(rounds.filter(r => r.leftovers.length !== 0).map(r => r.round), [], '每轮结束后只应剩栅栏文件（锁/声明/残留都不得留下）；失败明细：' + JSON.stringify(rounds.filter(r => r.leftovers.length !== 0)))
   assert.deepEqual(rounds.filter(r => r.lockAfter).map(r => r.round), [], '赢家释放后不得留锁')
+})
+
+// ===========================================================================
+// 13b. 抢占声明（.steal）：死进程残留声明可回收、活跃声明阻塞第二抢占者
+// ===========================================================================
+test('陈旧锁 + 死亡抢占声明：声明被回收、锁可抢占且不留声明残留', async () => {
+  const dir = tempDir('mops-xproc-adv-claim-dead-')
+  const logPath = logPathIn(dir)
+  const lockPath = xprocLockPathOf(logPath)
+  const dead = await exitedPid()
+  writeLockFile(lockPath, lockRecord(dead, { startedAt: Date.now() - DEFAULT_XPROC_LOCK_STALE_MS - 5_000 }))
+  const claimPath = lockPath + '.steal'
+  writeLockFile(claimPath, lockRecord(dead, { token: 'deadc1a1' }))
+  const result = await acquire(logPath)
+  assert.equal(result.ok, true, '死进程残留声明必须可回收，锁必须可抢占')
+  assert.equal(fs.existsSync(lockPath), false)
+  assert.equal(fs.existsSync(claimPath), false)
+  assert.equal(
+    fs.readdirSync(dir).filter(name => name.includes('.stale-') || name.includes('.steal') || name.includes('.dead-')).length,
+    0,
+    '抢占后不得留下声明/临时文件残留',
+  )
+})
+
+test('陈旧锁 + 活跃抢占声明：第二抢占者收到锁忙，不删除旧的锁与声明；声明者死亡后可回收', async () => {
+  const dir = tempDir('mops-xproc-adv-claim-live-')
+  const logPath = logPathIn(dir)
+  const lockPath = xprocLockPathOf(logPath)
+  const dead = await exitedPid()
+  writeLockFile(lockPath, lockRecord(dead, { startedAt: Date.now() - DEFAULT_XPROC_LOCK_STALE_MS - 5_000 }))
+  const claimPath = lockPath + '.steal'
+  const pid = await liveChildPid()
+  const ticks = procStartTicks(pid)
+  writeLockFile(claimPath, lockRecord(pid, {
+    token: 'c1a1c1a1',
+    ...(ticks !== null ? { procStart: ticks } : {}),
+  }))
+  const busy = await acquire(logPath)
+  assert.equal(busy.ok, false, '活跃抢占声明存在时第二抢占者必须忙（不能双持）')
+  assert.equal(busy.code, 'XPROC_LOCK_BUSY')
+  assert.equal(readLockFile(lockPath).token, 'a1b2c3d4', '忙路径不得删除或改动陈旧锁')
+  assert.equal(readLockFile(claimPath).token, 'c1a1c1a1', '忙路径不得删除或改动对方的声明')
+  killLiveChild(pid)
+  await waitDead(pid)
+  const retry = await acquire(logPath)
+  assert.equal(retry.ok, true, '声明者死亡后声明必须可回收并完成抢占')
+  assert.equal(fs.existsSync(lockPath), false)
+  assert.equal(fs.existsSync(claimPath), false)
 })
 
 // ===========================================================================

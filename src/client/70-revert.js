@@ -197,6 +197,8 @@
       const [restoring, setRestoring] = useState(null)
       const [confirmDiscard, setConfirmDiscard] = useState(false)
       const [note, setNote] = useState('')
+      // 0.80.7：非 404 加载失败的错误态（404 仍是「会话已不存在」→ 清空贴条，不报错误）。
+      const [loadError, setLoadError] = useState(null)
       const [styleInjected, setStyleInjected] = useState(false)
       // 0.80.3（P2-2）：丢弃确认条的键盘/焦点管理。React 在提交阶段先写 ref 再跑
       // effect，因此 effect 里可以直接聚焦确认条按钮；取消/确认/关闭时按意图归还焦点。
@@ -286,6 +288,9 @@
           '.mopsRdChevronWrap{margin-left:auto;flex:none;display:inline-flex;align-items:center}',
           '.mopsRdChevron{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
           '.mopsRdNote{padding:2px 12px 8px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary,#a8a8ae)}',
+          '.mopsRdError{display:flex;align-items:center;gap:8px;padding:6px 12px 8px;font-size:12px;line-height:1.5;color:var(--dsw-alias-state-error-primary,#c63b32)}',
+          '.mopsRdErrorText{flex:1;min-width:0;overflow-wrap:anywhere}',
+          '.mopsRdRetry{flex:none;font:inherit;font-size:12px;line-height:18px;padding:2px 10px;border-radius:6px;cursor:pointer;color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12));border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2))}',
           // 列表：24px 行 + neutral 小按钮（非文字链）
           '.mopsRdList{display:flex;flex-direction:column;gap:8px;max-height:168px;overflow-y:auto;padding:1px 12px 12px}',
           '.mopsRdRow{display:flex;height:24px;min-width:0;align-items:center;gap:8px}',
@@ -316,6 +321,7 @@
         setShadowCount(0)
         setRestoring(null)
         setNote('')
+        setLoadError(null)
         setOpen(false)
         setConfirmDiscard(false)
         discardFocusIntentRef.current = null
@@ -351,6 +357,7 @@
               // 故另记一个「已落地序号」，失败不回滚它。
               if (reqSeq <= landedSeqRef.current) return
               landedSeqRef.current = reqSeq
+              setLoadError(null)
               // 0.52.0：尾窗只读（会话日志过大）时贴条没有意义 —— 恢复会被服务端 413
               // 拒绝，残留的「恢复」按钮就是死操作。直接收起贴条。
               // 0.55.0：同上 —— 只读尾窗才收起贴条；裸 partial（>500 帧）照常工作。
@@ -392,6 +399,8 @@
               setShadowCount(seen.size)
             })
             .catch(reason => {
+              // 0.80.7：卸载/切会话或已有更新的成功落地后，旧请求的错误不得覆盖当前态。
+              if (!alive || reqSeq < landedSeqRef.current) return
               // 0.39.1：判据可以用 `reason.status` 了（0.38.0 起 opsError 会挂 status）。
               // 真实服务端 404 的文案是 `session log not found`（不含「404」），只按文案
               // 匹配会让闸门恒 false → 会话被删/移走后每次 CHANGED/activity 都重打一次
@@ -403,10 +412,15 @@
                 // purge）。旧实现只设 goneRef，**保留上一次渲染出来的贴条行** —— 用户看到
                 // 一个指向已删除会话的可点「恢复」按钮，点下去才 404。这里与 restoreRow
                 // 的 404 分支同口径清空（摘行 + 收起 + 清计数），dock 立即消失。
+                setLoadError(null)
                 setMarkers([])
                 setShadowCount(0)
                 setOpen(false)
+                return
               }
+              // 0.80.7：非 404 失败（500/网络）不再静默保留旧 markers —— 显示本地化
+              // 错误横幅 + 重试按钮；旧 markers 保留作上下文，但操作在错误态下禁用。
+              setLoadError(errText(reason, t('panel.loadFail')))
             })
         }
 
@@ -480,18 +494,46 @@
         return () => clearTimeout(timer)
       }, [note])
 
+      // 0.80.7：错误横幅（非 404 加载失败）与重试入口。404 已在 load 的 catch 中清空。
+      const errorBanner = loadError
+        ? React.createElement(
+            'div',
+            { className: 'mopsRdError', role: 'alert' },
+            React.createElement('span', { className: 'mopsRdErrorText' }, loadError),
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                className: 'mopsRdRetry',
+                onClick: () => {
+                  const retry = loadRef.current
+                  if (typeof retry === 'function') retry()
+                },
+              },
+              t('panel.retry'),
+            ),
+          )
+        : null
+
       // 0.19.0（spec §3.4）：去掉「markers 变化就自动折叠」。
       // 用户反馈：点开 dock 后一操作就被收回去，很烦。折叠状态只由用户
       // 点击 header / chevron 改变；恢复=重放的语义与文案保持不变。
       // 注意：不能整个删掉这个 useEffect 的「早退之前」位置约束 —— 这里只是
       // 不再写 setOpen(false)，Hooks 顺序不受影响（下方无其它 Hook 依赖它）。
-      if (!markers || !markers.length) return null
+      if (!markers || !markers.length) {
+        if (!errorBanner) return null
+        return React.createElement(
+          'div',
+          { className: 'mopsRd', role: 'region', 'aria-label': t('panel.loadFail') },
+          errorBanner,
+        )
+      }
 
       // 0.39.0：丢弃（discard）——服务端早已支持「只停用标记、不重放」，但 UI 只有
       // 「恢复」。用户在「这段对话我不想要了、也不想它回到会话末尾」时无处可去
       // （只能留着贴条）。语义对应 opencode 的 revert.commit：放弃回撤内容。
       const discardAll = () => {
-        if (restoring != null || running) return
+        if (restoring != null || running || loadError) return
         const targets = [...new Set((markers || []).map(m => m.seq))]
         if (!targets.length) return
         discardFocusIntentRef.current = 'head'
@@ -539,7 +581,7 @@
       }
 
       const restoreRow = row => {
-        if (restoring != null || running) return
+        if (restoring != null || running || loadError) return
         const key = rowKey(row)
         if (RESTORE_IN_FLIGHT.has(key)) return
         RESTORE_IN_FLIGHT.add(key)
@@ -681,13 +723,13 @@
             {
               type: 'button',
               className: 'mopsRdRestore',
-              disabled: restoring != null || running,
-              // 运行中禁用时 title 必须说「为什么不能点」，而不是继续讲恢复语义（RD-1）。
+              disabled: restoring != null || running || !!loadError,
+              // 运行中/加载失败禁用时 title 必须说「为什么不能点」，而不是继续讲恢复语义（RD-1）。
               // 0.10.2 专家组评估结论：唯一「严重度=高」的真实缺口是 restore 为**重放**语义 ——
               // 消息带新 seq 落到会话末尾，**不会回到原位**（引擎 SurfaceOp 只有 append/replace，
               // 不存在解除遮蔽的原语）。用户点下去看到消息"搬家到底部"会以为出 bug，
               // 所以把语义写在按钮上，别让人靠猜。
-              title: running ? t('panel.running') : t('dock.restoreHint'),
+              title: loadError ? loadError : running ? t('panel.running') : t('dock.restoreHint'),
               onClick: () => restoreRow(row),
             },
             restoring === rowKey(row) ? t('dock.restoring') : t('dock.restore'),
@@ -729,7 +771,14 @@
 
       // 没有任何可恢复行（老版本/外部写入的、没有 range 的 marker）→ 整个贴条不渲染，
       // 否则用户点开的是一个空盒子。
-      if (dockRows.length === 0) return null
+      if (dockRows.length === 0) {
+        if (!errorBanner) return null
+        return React.createElement(
+          'div',
+          { className: 'mopsRd', role: 'region', 'aria-label': t('panel.loadFail') },
+          errorBanner,
+        )
+      }
       // 折叠态预览 = 第一条待恢复轮的内容（不是 marker 自己的「[消息回滚] …seq N」notice）。
       const preview = dockPreviewOf(dockRows)
 
@@ -804,6 +853,7 @@
           open ? null : React.createElement('span', { className: 'mopsRdPreview', title: preview }, preview),
           React.createElement('span', { className: 'mopsRdChevronWrap', 'aria-hidden': 'true' }, chevron),
         ),
+        errorBanner,
         note
           ? React.createElement('div', { className: 'mopsRdNote', role: 'status' }, note)
           : null,
@@ -829,7 +879,7 @@
                         type: 'button',
                         className: 'mopsRdDanger',
                         ref: discardDangerRef,
-                        disabled: restoring != null || running,
+                        disabled: restoring != null || running || !!loadError,
                         onClick: discardAll,
                       },
                       restoring === 'discard' ? t('dock.discarding') : t('dock.discardYes'),
@@ -846,10 +896,10 @@
                       type: 'button',
                       className: 'mopsRdDiscardLink',
                       ref: discardLinkRef,
-                      disabled: restoring != null || running,
-                      title: t('dock.discardHint'),
+                      disabled: restoring != null || running || !!loadError,
+                      title: loadError ? loadError : t('dock.discardHint'),
                       onClick: () => {
-                        if (restoring != null || running) return
+                        if (restoring != null || running || loadError) return
                         discardFocusIntentRef.current = null
                         setConfirmDiscard(true)
                       },

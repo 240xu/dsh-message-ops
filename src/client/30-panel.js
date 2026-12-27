@@ -1,4 +1,67 @@
     // ══ 30-panel · 操作面板（列表 / 全文预览 / 回撤 / 删除 / 分叉 / 会话删除） ══
+
+    /**
+     * 0.80.7：复制文本到剪贴板（面板会话 ID chip）。优先 navigator.clipboard，
+     * 权限拒绝/非安全上下文时回退旧式 execCommand('copy')，临时 textarea 无论
+     * 成功失败都在 finally 移除，不残留 DOM 节点。
+     * @param value - 要复制的文本
+     * @returns 成功 resolve；两条路径都失败时 reject
+     */
+    async function copyTextWithFallback(value) {
+      const text = String(value)
+      let clipboardError = null
+      const clip =
+        (typeof window !== 'undefined' && window && window.navigator && window.navigator.clipboard) ||
+        (typeof navigator !== 'undefined' && navigator && navigator.clipboard) ||
+        null
+      if (clip && typeof clip.writeText === 'function') {
+        try {
+          await clip.writeText(text)
+          return
+        } catch (error) {
+          clipboardError = error
+        }
+      }
+      const doc = typeof document !== 'undefined' ? document : null
+      if (!doc || !doc.body || typeof doc.createElement !== 'function') {
+        throw clipboardError || new Error('clipboard unavailable')
+      }
+      const area = doc.createElement('textarea')
+      area.value = text
+      if (typeof area.setAttribute === 'function') area.setAttribute('readonly', '')
+      area.style.position = 'fixed'
+      area.style.top = '0'
+      area.style.left = '-9999px'
+      area.style.opacity = '0'
+      let attached = false
+      try {
+        doc.body.appendChild(area)
+        attached = true
+        if (typeof area.focus === 'function') {
+          try {
+            area.focus()
+          } catch {
+            /* 聚焦失败仍尝试 execCommand */
+          }
+        }
+        if (typeof area.select === 'function') area.select()
+        const copied = typeof doc.execCommand === 'function' && doc.execCommand('copy')
+        if (!copied) throw clipboardError || new Error('copy refused')
+      } finally {
+        if (attached) {
+          try {
+            if (area.parentElement === doc.body) doc.body.removeChild(area)
+            else if (typeof area.remove === 'function') area.remove()
+          } catch {
+            try {
+              doc.body.removeChild(area)
+            } catch {
+              /* 已移除 */
+            }
+          }
+        }
+      }
+    }
     /**
      * 面板 Esc 的分层决策：busy 期间忽略 → 先退确认层 → 再清搜索 → 最后才关面板。
      * 抽成纯函数是为了能真执行断言（原先埋在 onKey 闭包里，零测试）。
@@ -232,6 +295,8 @@
       const [viewport, setViewport] = useState(480)
       const listRef = useRef(null)
       const scrollRaf = useRef(null)
+      // 0.80.7：同帧多次 scroll 只排一次 rAF，但必须使用最后一次滚动位置。
+      const scrollTopLatestRef = useRef(0)
       const searchRef = useRef(null)
       const panelRef = useRef(null)
       const scrimRef = useRef(null)
@@ -332,6 +397,7 @@
             setActionError(null)
             setDone('')
             setAnnounce('')
+            scrollTopLatestRef.current = 0
             setScrollTop(0)
             return
           }
@@ -381,6 +447,7 @@
           setActionError(null)
           setDone('')
           setAnnounce('')
+          scrollTopLatestRef.current = 0
           setScrollTop(0)
         }
         window.addEventListener(EVENT, handler)
@@ -1034,6 +1101,7 @@
         else if (top + PANEL_ROW_H > next + view) next = top + PANEL_ROW_H - view
         if (next !== el.scrollTop) {
           el.scrollTop = next
+          scrollTopLatestRef.current = next
           setScrollTop(next)
         }
       }
@@ -1099,6 +1167,7 @@
         const max = Math.max(0, rows.length * PANEL_ROW_H - (el.clientHeight || viewport))
         if (el.scrollTop > max) {
           el.scrollTop = max
+          scrollTopLatestRef.current = max
           setScrollTop(max)
         }
       }, [open, tab, rows.length, viewport])
@@ -1734,19 +1803,8 @@
                           className: 'mopsPanelIdChip',
                           title: t('panel.copySessionId') + ' · ' + target.sessionId,
                           onClick: async () => {
-                            const id = target.sessionId
                             try {
-                              const clip =
-                                (typeof window !== 'undefined' &&
-                                  window &&
-                                  window.navigator &&
-                                  window.navigator.clipboard) ||
-                                (typeof navigator !== 'undefined' && navigator && navigator.clipboard) ||
-                                null
-                              if (!clip || typeof clip.writeText !== 'function') {
-                                throw new Error('clipboard unavailable')
-                              }
-                              await clip.writeText(id)
+                              await copyTextWithFallback(target.sessionId)
                               notifyDone(t('panel.copySessionIdDone'))
                             } catch {
                               notifyDone(t('panel.copySessionIdFail'), 'error')
@@ -1991,6 +2049,7 @@
                         setSearchPartial(null)
                         setSearching(nextQuery.trim().length > 0)
                         clearPick()
+                        scrollTopLatestRef.current = 0
                         setScrollTop(0)
                         if (listRef.current) listRef.current.scrollTop = 0
                       },
@@ -2013,6 +2072,7 @@
                             setSearchPartial(null)
                             setSearching(query.trim().length > 0)
                             clearPick()
+                            scrollTopLatestRef.current = 0
                             setScrollTop(0)
                             if (listRef.current) listRef.current.scrollTop = 0
                           },
@@ -2029,6 +2089,7 @@
                         onChange: e => {
                           setIncludeShadowed(e.target.checked)
                           clearPick()
+                          scrollTopLatestRef.current = 0
                           setScrollTop(0)
                           if (listRef.current) listRef.current.scrollTop = 0
                         },
@@ -2070,13 +2131,15 @@
                       onKeyDown: handleListKeyDown,
                       onScroll: e => {
                         // 0.33.4：滚动按帧合批，避免每个 scroll 事件都重渲染。
-                        const top = e.currentTarget.scrollTop
+                        // 0.80.7：位置不能捕获首个事件 —— 同帧后续 scroll 必须更新最新值，
+                        // rAF 回调只读最新位置（快速滚动/滚动条跳转不再落后一帧）。
+                        scrollTopLatestRef.current = e.currentTarget.scrollTop
                         if (scrollRaf.current != null) return
                         const raf =
                           typeof requestAnimationFrame === 'function' ? requestAnimationFrame : cb => setTimeout(cb, 16)
                         scrollRaf.current = raf(() => {
                           scrollRaf.current = null
-                          setScrollTop(top)
+                          setScrollTop(scrollTopLatestRef.current)
                         })
                       },
                     },

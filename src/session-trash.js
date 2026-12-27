@@ -1108,12 +1108,65 @@ function liveSessionId(ctx, sessionId) {
   return null
 }
 
+/** registry 是否支持不派发 `workspace/session-archived` 的墓碑归档（0.3/0.4 的 setState 原语）。 */
+function canQuietArchive(registry) {
+  if (!registry || typeof registry.requireState !== 'function' || typeof registry.setState !== 'function') return false
+  try {
+    const state = registry.requireState()
+    return !!state && Array.isArray(state.archivedSessionIds) && Array.isArray(state.pinnedSessionIds)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 0.80.7：回收站墓碑归档（不派发 `workspace/session-archived`）。
+ *
+ * 0.4 `dsh-experimental-worktree` 的 `WorktreeReclamation` 监听该事件，默认
+ * `retainOnArchive=false` 时会 `git worktree remove` 会话自己创建且干净、
+ * 未被其他未归档会话引用的 checkout。回收站删除 / 级联预归档 / live
+ * pending-move 只是把 archived 集合当「可见性墓碑」（恢复时 unarchive），
+ * 不是用户主动归档：触发清理会误删用户 worktree（分支虽保留，目录与未提交
+ * 以外的文件状态丢失）。这里按 0.3/0.4 `archiveSession` 的持久化语义
+ * （workspace/session-activity 活动检查、加入 archived 集合、清 pin、经
+ * `setState` 写回内存与存储、串行在 registry 操作队列上）写墓碑，仅省略
+ * 归档后续事件派发。
+ * @param {object} ctx 插件上下文
+ * @param {object} registry workspace registry
+ * @param {string} variant 会话 id（已按宿主拼写）
+ * @returns {Promise<void>}
+ */
+async function quietArchiveVariant(ctx, registry, variant) {
+  const perform = async () => {
+    const state = registry.requireState()
+    if (state.archivedSessionIds.includes(variant)) return
+    if (ctx && typeof ctx.waterfall === 'function') {
+      const activity = await ctx.waterfall('workspace/session-activity', { sessionId: variant }, () => Promise.resolve([]))
+      if (Array.isArray(activity) && activity.length > 0) {
+        const kinds = activity.map(entry => (entry && typeof entry.kind === 'string' ? entry.kind : 'active')).join(', ')
+        throw new Error(`cannot archive session '${variant}': the session is active (${kinds})`)
+      }
+    }
+    const current = registry.requireState()
+    if (current.archivedSessionIds.includes(variant)) return
+    await registry.setState({
+      ...current,
+      archivedSessionIds: [...current.archivedSessionIds, variant],
+      pinnedSessionIds: current.pinnedSessionIds.filter(id => id !== variant),
+    })
+  }
+  if (typeof registry.enqueueOperation === 'function') await registry.enqueueOperation(perform)
+  else await perform()
+}
+
 /** 用两种拼写尝试 archive（宿主 id 可能是裸 uuid 或 session- 前缀）。 */
-async function archiveByVariant(registry, sessionId) {
+async function archiveByVariant(registry, sessionId, ctx) {
+  const quiet = canQuietArchive(registry)
   let lastError = null
   for (const variant of sessionIdVariants(sessionId)) {
     try {
-      await registry.archiveSession(variant)
+      if (quiet) await quietArchiveVariant(ctx, registry, variant)
+      else await registry.archiveSession(variant)
       return variant
     } catch (err) {
       lastError = err
@@ -1305,7 +1358,7 @@ export async function preflightCascadeRoot(ctx, sessionId, confirmTitle, opts = 
     const wasArchived = isArchivedByVariant(registry, sessionIdVariants(sessionId)) === true
     let variant
     try {
-      variant = await archiveByVariant(registry, sessionId)
+      variant = await archiveByVariant(registry, sessionId, ctx)
     } catch (err) {
       throw archiveFailureError(err)
     }
@@ -1531,7 +1584,7 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle, opts,
     } else {
       archiveWasPreexisting = isArchivedByVariant(registry, sessionIdVariants(sessionId)) === true
       try {
-        archivedVariant = await archiveByVariant(registry, sessionId)
+        archivedVariant = await archiveByVariant(registry, sessionId, ctx)
       } catch (err) {
         try {
           fs.rmSync(root, { recursive: true, force: true })

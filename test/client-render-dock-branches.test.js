@@ -421,7 +421,10 @@ test('5xx 不关闸（负向对照）：普通错误不得把重拉闸门永久�
     h.mount(h.component(DOCK_ID), { sessionId: SID })
     await h.settle()
     assert.equal(state.attempts, 1, '首拉 500')
-    assert.equal(h.tree(), null, '失败不渲染贴条')
+    // 0.80.7：非 404 失败不再静默 —— 没有 markers 时也必须显示可重试的错误横幅。
+    assert.match(h.text(), /读取失败：server blew up/, '首拉 500 必须显示本地化错误横幅')
+    assert.equal(h.findAll(n => n.props && n.props.role === 'alert').length, 1, '首拉 500 必须有可播报错误横幅')
+    assert.equal(restoreButtons(h).length, 0, '失败时不得渲染可点的恢复行')
 
     emitChanged(h)
     await h.settle()

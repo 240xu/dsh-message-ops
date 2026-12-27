@@ -25,6 +25,34 @@
     var __mopsSlotRunRevert = null
     var __mopsSlotRunEdit = null
     var __mopsRequestScan = null
+    // 0.80.7：槽按钮共享受限状态（partial 只读尾窗 / 行表加载失败）。槽组件与注入器
+    // 不在同一个函数作用域，用最小订阅表在状态切换时触发槽重渲染（返回空）；
+    // 同时 removeUserActions 不再直接摘除 React 槽按钮，只摘插件自建 DOM 按钮。
+    var __mopsSlotBlocked = false
+    var __mopsSlotBlockedListeners = new Set()
+    var setSlotBlocked = value => {
+      const next = value === true
+      if (__mopsSlotBlocked === next) return
+      __mopsSlotBlocked = next
+      for (const fn of Array.from(__mopsSlotBlockedListeners)) {
+        try {
+          fn()
+        } catch {
+          /* 单个订阅方失败不影响其它槽实例 */
+        }
+      }
+    }
+    function useSlotBlocked() {
+      const [, setRev] = useState(0)
+      useEffect(() => {
+        const fn = () => setRev(v => v + 1)
+        __mopsSlotBlockedListeners.add(fn)
+        return () => {
+          __mopsSlotBlockedListeners.delete(fn)
+        }
+      }, [])
+      return __mopsSlotBlocked
+    }
 
     /**
      * 官方 `conversation.chat.user-actions` 条目：与 Copy / Branch 同排渲染
@@ -35,10 +63,13 @@
       const messageId = props && props.messageId
       const t = (props && props.t) || __t
       useLocaleRevision()
+      const slotBlocked = useSlotBlocked()
       useEffect(() => {
         if (typeof __mopsRequestScan === 'function') __mopsRequestScan()
       }, [messageId, props && props.sessionId])
       if (messageId === undefined || messageId === null || messageId === '') return null
+      // 0.80.7：partial 只读尾窗或行表加载失败时，槽不渲染可点的死按钮。
+      if (slotBlocked) return null
       const click = (kind, e) => {
         if (e && typeof e.preventDefault === 'function') e.preventDefault()
         if (e && typeof e.stopPropagation === 'function') e.stopPropagation()
@@ -121,6 +152,20 @@
       }
       window.__MOPS_USER_REVERT_INSTALLED = install
       var rowsCache = { sid: null, rows: null, at: 0, running: false }
+      // 0.80.7：当前会话「无任何可用行表」的加载失败标记（仅用于槽按钮显隐）。
+      // 已有同一会话旧行表时继续沿用旧数据，不把按钮当死按钮隐藏。
+      var rowsFailureSid = null
+      var refreshSlotBlocked = () => {
+        const sid = __currentSessionId
+        if (!sid) {
+          setSlotBlocked(false)
+          return
+        }
+        const bare = bareSessionId(sid)
+        const sameCache = rowsCache && rowsCache.sid && bareSessionId(rowsCache.sid) === bare
+        const blocked = (sameCache && rowsCache.partial === true) || rowsFailureSid === bare
+        setSlotBlocked(blocked)
+      }
       // 0.73.0：索引快照的代数。只有**新响应**落地才递增，纯缓存复用沿用旧值；
       // `ensureAssign` 的签名包含它，保证「新索引到了」一定重跑一次配对。
       var surfaceIdxRev = 0
@@ -190,6 +235,7 @@
           partial: partial,
           partialFromSeq: entry && Number.isSafeInteger(entry.partialFromSeq) ? entry.partialFromSeq : null,
         }
+        if (rowsFailureSid === sideSid) rowsFailureSid = null
         if (partial) {
           try {
             removeUserActions(document)
@@ -197,6 +243,7 @@
             /* never crash the UI */
           }
         }
+        refreshSlotBlocked()
         return idx
       }
 
@@ -278,7 +325,12 @@
             })
             return rowsCache
           })
-          .catch(() => (rowsCache.sid === sid ? rowsCache : null))
+          .catch(() => {
+            if (rowsCache.sid === sid) return rowsCache
+            rowsFailureSid = bareSessionId(sid)
+            refreshSlotBlocked()
+            return null
+          })
       }
 
       // ═══ 0.9.1 宿主 node-key ↔ 日志 seq 的精确映射 ═══════════════════════════
@@ -484,6 +536,12 @@
         if (!el || typeof el.closest !== 'function') return false
         return !!el.closest('[data-pending-steering]')
       }
+      /** 本地提交回显（`data-submission-echo`）同样不是 durable 用户消息。 */
+      var isSubmissionEchoRow = el => {
+        if (!el || typeof el.closest !== 'function') return false
+        return !!el.closest('[data-submission-echo]')
+      }
+      var isNonDurableUserRow = el => isPendingSteeringRow(el) || isSubmissionEchoRow(el)
       /**
        * 动作行 → **块级**用户消息锚点（0.48.2）。
        *
@@ -504,7 +562,7 @@
        */
       var userAnchorOf = row => {
         if (!row || typeof row.closest !== 'function') return null
-        if (isPendingSteeringRow(row)) return null
+        if (isNonDurableUserRow(row)) return null
         const keyed = row.closest('[data-chat-node-key]')
         if (keyed) {
           const flow = keyed.getAttribute('data-chat-flow-kind')
@@ -543,6 +601,7 @@
         }
         // 回退：属性锚点（宿主没渲染动作行时也能挂上）
         for (const k of document.querySelectorAll('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]')) {
+          if (isNonDurableUserRow(k)) continue
           add(k.getAttribute('data-chat-node-key') ? k : k.closest('[data-chat-node-key]') || k)
         }
         return out
@@ -737,7 +796,7 @@
         return Number.isSafeInteger(seq) ? seq : null
       }
       var runUserRevert = (btn, block, sidOverride) => {
-        const rawSid = sidOverride || __currentSessionId
+        const rawSid = sidOverride || __currentSessionId || currentConversationSessionId()
         if (!rawSid) return
         btn.disabled = true
         if (btn && btn.setAttribute) btn.setAttribute('data-mops-busy', '1')
@@ -1264,7 +1323,7 @@
        * 由用户在编辑框里点「保存并发送」才触发。
        */
       var runUserEdit = (btn, block, sidOverride) => {
-        const sid = sidOverride || __currentSessionId
+        const sid = sidOverride || __currentSessionId || currentConversationSessionId()
         if (!sid) return
         // 0.80.2（P1-3）：保存中的编辑器不得被切换/收起（它还有在途发送）。
         if (inlineEdit && typeof inlineEdit.isSaving === 'function' && inlineEdit.isSaving() === true) return
@@ -1355,7 +1414,13 @@
         try {
           const doc = root || document
           const nodes = doc.querySelectorAll('.mopsUserRevert, .mopsUserEdit, .mopsIeWrap')
-          for (const node of nodes) node.remove()
+          for (const node of nodes) {
+            // 0.80.7：槽按钮归 React 所有（data-mops-slot=1）。直接摘除会让 React 树
+            // 持有已脱落节点（后续重渲染/卸载可能抛 NotFoundError），改由槽组件
+            // 根据受限状态返回 null 与 syncEnabled 的 hidden 分支禁用。
+            if (node.getAttribute && node.getAttribute('data-mops-slot') === '1') continue
+            node.remove()
+          }
         } catch {
           /* 摘除失败不影响会话 */
         }
@@ -1465,6 +1530,7 @@
           if (disposed) return
           const sid = __currentSessionId
           if (!sid) return
+          refreshSlotBlocked()
           // 0.52.0：尾窗只读会话不注入任何动作按钮（写操作会被服务端 413 拒绝）。
           if (rowsCache && rowsCache.partial && bareSessionId(rowsCache.sid) === bareSessionId(sid)) {
             removeUserActions(document)
@@ -1674,6 +1740,7 @@
       var onSessionChangedForRetry = () => {
         try {
           syncEditRetryUi()
+          refreshSlotBlocked()
         } catch {
           /* noop */
         }

@@ -631,6 +631,9 @@
       // 面板行缓存 → 下一次加载是不带 since 的全量（服务端同样会因前缀摘要变化
       // 回 full:true，这里只是少一次白跑的增量请求）。
       dropPanelMessages()
+      if (detail && detail.kind === 'session-delete' && detail.sessionId && typeof clearLogBytesForSession === 'function') {
+        clearLogBytesForSession(detail.sessionId)
+      }
       if (__peekRowsCache) {
         const c = __peekRowsCache()
         if (c) c.at = 0

@@ -223,18 +223,54 @@
      * @param {string} sessionId 会话 id
      * @returns {number} 毫秒
      */
-    var __logBytesBySession = Object.create(null)
+    // 0.80.7：日志大小缓存必须有界 —— 原先裸对象只增不减，长会话切换会无限累积。
+    // 用 Map 的插入序做 LRU（写入/命中都移到最新），并给条目加 30 分钟 TTL；
+    // 会话删除时 emitChanged 再显式清掉对应条目。
+    const LOG_BYTES_TTL_MS = 30 * 60 * 1000
+    const LOG_BYTES_MAX = 64
+    var __logBytesBySession = new Map()
+    var pruneLogBytes = now => {
+      const t = now === undefined ? Date.now() : now
+      for (const [sid, entry] of __logBytesBySession) {
+        if (!entry || t - entry.at > LOG_BYTES_TTL_MS) __logBytesBySession.delete(sid)
+      }
+      while (__logBytesBySession.size > LOG_BYTES_MAX) {
+        const oldest = __logBytesBySession.keys().next().value
+        if (oldest === undefined) break
+        __logBytesBySession.delete(oldest)
+      }
+    }
     var noteLogBytes = (sessionId, bytes) => {
       const sid = barePanelSid(sessionId)
       if (!sid) return
-      if (Number.isSafeInteger(bytes) && bytes >= 0) __logBytesBySession[sid] = bytes
+      if (!Number.isSafeInteger(bytes) || bytes < 0) return
+      const now = Date.now()
+      pruneLogBytes(now)
+      __logBytesBySession.delete(sid)
+      __logBytesBySession.set(sid, { bytes, at: now })
+      pruneLogBytes(now)
     }
     var writeTimeoutMsFor = sessionId => {
       const sid = barePanelSid(sessionId)
-      const bytes = sid ? __logBytesBySession[sid] : undefined
+      if (!sid) return 15000
+      const entry = __logBytesBySession.get(sid)
+      if (!entry) return 15000
+      const now = Date.now()
+      if (now - entry.at > LOG_BYTES_TTL_MS) {
+        __logBytesBySession.delete(sid)
+        return 15000
+      }
+      // 命中刷新 LRU 顺序（Map 插入序即使用序）。
+      __logBytesBySession.delete(sid)
+      __logBytesBySession.set(sid, { bytes: entry.bytes, at: now })
+      const bytes = entry.bytes
       if (!Number.isSafeInteger(bytes) || bytes <= 0) return 15000
       const mb = Math.ceil(bytes / (1024 * 1024))
       return Math.min(60000, Math.max(15000, 15000 + mb * 4000))
+    }
+    var clearLogBytesForSession = sessionId => {
+      const sid = barePanelSid(sessionId)
+      if (sid) __logBytesBySession.delete(sid)
     }
 
     var postWithLockRetry = async (url, payload, options) => {

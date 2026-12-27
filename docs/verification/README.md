@@ -29,6 +29,7 @@
 
 | 日期 | 版本 | 主题 | 报告 |
 | --- | --- | --- | --- |
+| 2026-12-27 | 0.80.7 | 残余清理：xproc-lock 双持锁竞态修复、解压高压缩大帧/文案/日志、客户端 LRU/请求代次/错误态、槽边界、0.4 worktree quiet archive | [2026-12-27-0.80.7-residual-cleanup.md](2026-12-27-0.80.7-residual-cleanup.md) |
 | 2026-12-27 | 0.80.6 | 健壮性挖掘：损坏/炸弹日志、尾窗 O(n²)、回收站 symlink、chunked 413/管理端乱用、客户端畸形载荷；回撤/铅笔改走官方 user-actions 槽 | [2026-12-27-0.80.6-robustness-user-actions.md](2026-12-27-0.80.6-robustness-user-actions.md) |
 | 2026-12-25 | 0.80.5 | 对齐关闭：fold 预算/正向 span、stage 幂等指纹、客户端补漏、批量恢复重执行/谱系截断/manifest 加固、端点闸覆盖合并路由、0.4 真机复核 | [2026-12-25-0.80.5-align-closure.md](2026-12-25-0.80.5-align-closure.md) |
 | 2026-12-25 | 0.80.4 | 收尾：服务端反向凭据全路径统一、客户端 4 项回归、存储 purge/预检/预留重试、CI host-contract 双宿主契约 | [2026-12-25-0.80.4-final-cleanup-ci-host.md](2026-12-25-0.80.4-final-cleanup-ci-host.md) |

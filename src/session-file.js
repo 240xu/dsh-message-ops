@@ -142,11 +142,31 @@ export const MIN_FRAME_DECOMPRESSED_BYTES = 16 * 1024 * 1024
 const FRAME_DECOMPRESSION_RATIO = 64
 
 /**
+ * 合法会话帧是 NDJSON 对象行；header 帧与事件帧都以 `{` 开头（可能带前导空白）。
+ * 只用于高压缩比大帧的二次校验：解压炸弹可以是任意重复字节，而一条 20MB
+ * 重复文本的用户消息（压缩后仅数百字节）仍是合法 JSONL 对象行。
+ * @param {Buffer} expanded 已解压的帧字节
+ * @returns {boolean} 是否以 JSON 对象行起始
+ */
+function looksLikeSessionJsonlFrame(expanded) {
+  const head = expanded.subarray(0, Math.min(expanded.length, 4096))
+  for (const byte of head) {
+    if (byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d) continue
+    return byte === 0x7b
+  }
+  return head.length === expanded.length && expanded.length === 0
+}
+
+/**
  * 解压一个完整帧（有界展开 + 损坏统一映射）。
  *
  * 帧结构扫描只校验边界；损坏的压缩载荷/校验和会在解压时抛 zlib 原始错误
  * （如 `Data corruption detected`），旧实现直接外泄成 500。这里统一抛
  * OpsError(409)，并给无界解压加「压缩大小 × 倍率 + 下限」的安全上限。
+ *
+ * 高压缩比大帧（单条重复文本消息/工具输出/compaction checkpoint）可能超过
+ * 「压缩大小 × 倍率」的保守下限；这类帧先在宽松的硬上限（512MB）内二次展开，
+ * 只有内容确实像 NDJSON 会话帧才接受，重复字节构成的解压炸弹仍拒绝。
  * @param {Buffer} frame 完整帧字节
  * @returns {Buffer} 解压结果
  */
@@ -155,16 +175,39 @@ function decompressFrame(frame) {
     MAX_FRAME_DECOMPRESSED_BYTES,
     Math.max(MIN_FRAME_DECOMPRESSED_BYTES, frame.length * FRAME_DECOMPRESSION_RATIO),
   )
+  const failed = (detail, limitBytes) =>
+    new OpsError(
+      `this session log is corrupt: zstd frame could not be decompressed (${detail}); ` +
+        'open it once in the dsh host to repair, then retry' +
+        (limitBytes ? ` (safe limit ${limitBytes} bytes for a ${frame.length}-byte frame)` : ''),
+      409,
+    )
+  let error
   try {
     return zstdDecompressSync(frame, { maxOutputLength: limit })
-  } catch (error) {
-    const code = error && typeof error.code === 'string' ? error.code : ''
-    const oversized = code === 'ERR_BUFFER_TOO_LARGE'
-    const detail = oversized
-      ? `expanded output exceeds the safe limit for a ${frame.length}-byte frame (${limit} bytes)`
-      : String((error && error.message) || error || 'zstd decompression failed')
-    throw new OpsError(`corrupt session log: zstd frame could not be decompressed (${detail})`, 409)
+  } catch (caught) {
+    error = caught
   }
+  let code = error && typeof error.code === 'string' ? error.code : ''
+  if (code === 'ERR_BUFFER_TOO_LARGE' && limit < MAX_FRAME_DECOMPRESSED_BYTES) {
+    try {
+      const expanded = zstdDecompressSync(frame, { maxOutputLength: MAX_FRAME_DECOMPRESSED_BYTES })
+      if (looksLikeSessionJsonlFrame(expanded)) return expanded
+      throw failed(
+        `expanded output exceeds the safe limit for a ${frame.length}-byte frame (${limit} bytes) and is not JSONL session data`,
+      )
+    } catch (retryError) {
+      if (retryError instanceof OpsError) throw retryError
+      error = retryError
+      code = error && typeof error.code === 'string' ? error.code : ''
+    }
+  }
+  const oversized = code === 'ERR_BUFFER_TOO_LARGE'
+  const effectiveLimit = limit < MAX_FRAME_DECOMPRESSED_BYTES ? MAX_FRAME_DECOMPRESSED_BYTES : limit
+  const detail = oversized
+    ? `expanded output exceeds the safe limit for a ${frame.length}-byte frame (${effectiveLimit} bytes)`
+    : String((error && error.message) || error || 'zstd decompression failed')
+  throw failed(detail, oversized ? effectiveLimit : 0)
 }
 
 /**

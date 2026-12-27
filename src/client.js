@@ -644,6 +644,9 @@ window.__ModuleLoader__.load({
       // 面板行缓存 → 下一次加载是不带 since 的全量（服务端同样会因前缀摘要变化
       // 回 full:true，这里只是少一次白跑的增量请求）。
       dropPanelMessages()
+      if (detail && detail.kind === 'session-delete' && detail.sessionId && typeof clearLogBytesForSession === 'function') {
+        clearLogBytesForSession(detail.sessionId)
+      }
       if (__peekRowsCache) {
         const c = __peekRowsCache()
         if (c) c.at = 0
@@ -1538,6 +1541,8 @@ window.__ModuleLoader__.load({
           '.mopsTrashChip{position:fixed;right:16px;bottom:16px;z-index:40;display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);box-shadow:0 6px 20px rgba(15,17,21,.16);font:inherit;font-size:12px;line-height:1.2;cursor:pointer}',
           '.mopsTrashChip:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14))}',
           '.mopsTrashChip:focus-visible{outline:2px solid var(--dsw-alias-interactive-border-focus,#2f6feb);outline-offset:2px}',
+          '.mopsTrashStale{border-color:var(--dsw-alias-state-error-primary,#c63b32)}',
+          '.mopsTrashWarn{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border-radius:50%;background:var(--dsw-alias-state-error-primary,#c63b32);color:#fff;font-size:10px;font-weight:600;line-height:1;flex:none}',
           '.mopsPanel button{font:inherit;color:inherit;border-radius:0}',
           '.mopsPanelHead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 18px 12px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6e6e6)}',
           // 0.58.0：面板内 10–12px 小字原先用 `label-tertiary`（宿主浅色下 #81858c
@@ -1735,6 +1740,69 @@ window.__ModuleLoader__.load({
     }
 
     // ══ 30-panel · 操作面板（列表 / 全文预览 / 回撤 / 删除 / 分叉 / 会话删除） ══
+
+    /**
+     * 0.80.7：复制文本到剪贴板（面板会话 ID chip）。优先 navigator.clipboard，
+     * 权限拒绝/非安全上下文时回退旧式 execCommand('copy')，临时 textarea 无论
+     * 成功失败都在 finally 移除，不残留 DOM 节点。
+     * @param value - 要复制的文本
+     * @returns 成功 resolve；两条路径都失败时 reject
+     */
+    async function copyTextWithFallback(value) {
+      const text = String(value)
+      let clipboardError = null
+      const clip =
+        (typeof window !== 'undefined' && window && window.navigator && window.navigator.clipboard) ||
+        (typeof navigator !== 'undefined' && navigator && navigator.clipboard) ||
+        null
+      if (clip && typeof clip.writeText === 'function') {
+        try {
+          await clip.writeText(text)
+          return
+        } catch (error) {
+          clipboardError = error
+        }
+      }
+      const doc = typeof document !== 'undefined' ? document : null
+      if (!doc || !doc.body || typeof doc.createElement !== 'function') {
+        throw clipboardError || new Error('clipboard unavailable')
+      }
+      const area = doc.createElement('textarea')
+      area.value = text
+      if (typeof area.setAttribute === 'function') area.setAttribute('readonly', '')
+      area.style.position = 'fixed'
+      area.style.top = '0'
+      area.style.left = '-9999px'
+      area.style.opacity = '0'
+      let attached = false
+      try {
+        doc.body.appendChild(area)
+        attached = true
+        if (typeof area.focus === 'function') {
+          try {
+            area.focus()
+          } catch {
+            /* 聚焦失败仍尝试 execCommand */
+          }
+        }
+        if (typeof area.select === 'function') area.select()
+        const copied = typeof doc.execCommand === 'function' && doc.execCommand('copy')
+        if (!copied) throw clipboardError || new Error('copy refused')
+      } finally {
+        if (attached) {
+          try {
+            if (area.parentElement === doc.body) doc.body.removeChild(area)
+            else if (typeof area.remove === 'function') area.remove()
+          } catch {
+            try {
+              doc.body.removeChild(area)
+            } catch {
+              /* 已移除 */
+            }
+          }
+        }
+      }
+    }
     /**
      * 面板 Esc 的分层决策：busy 期间忽略 → 先退确认层 → 再清搜索 → 最后才关面板。
      * 抽成纯函数是为了能真执行断言（原先埋在 onKey 闭包里，零测试）。
@@ -1968,6 +2036,8 @@ window.__ModuleLoader__.load({
       const [viewport, setViewport] = useState(480)
       const listRef = useRef(null)
       const scrollRaf = useRef(null)
+      // 0.80.7：同帧多次 scroll 只排一次 rAF，但必须使用最后一次滚动位置。
+      const scrollTopLatestRef = useRef(0)
       const searchRef = useRef(null)
       const panelRef = useRef(null)
       const scrimRef = useRef(null)
@@ -2068,6 +2138,7 @@ window.__ModuleLoader__.load({
             setActionError(null)
             setDone('')
             setAnnounce('')
+            scrollTopLatestRef.current = 0
             setScrollTop(0)
             return
           }
@@ -2117,6 +2188,7 @@ window.__ModuleLoader__.load({
           setActionError(null)
           setDone('')
           setAnnounce('')
+          scrollTopLatestRef.current = 0
           setScrollTop(0)
         }
         window.addEventListener(EVENT, handler)
@@ -2770,6 +2842,7 @@ window.__ModuleLoader__.load({
         else if (top + PANEL_ROW_H > next + view) next = top + PANEL_ROW_H - view
         if (next !== el.scrollTop) {
           el.scrollTop = next
+          scrollTopLatestRef.current = next
           setScrollTop(next)
         }
       }
@@ -2835,6 +2908,7 @@ window.__ModuleLoader__.load({
         const max = Math.max(0, rows.length * PANEL_ROW_H - (el.clientHeight || viewport))
         if (el.scrollTop > max) {
           el.scrollTop = max
+          scrollTopLatestRef.current = max
           setScrollTop(max)
         }
       }, [open, tab, rows.length, viewport])
@@ -3470,19 +3544,8 @@ window.__ModuleLoader__.load({
                           className: 'mopsPanelIdChip',
                           title: t('panel.copySessionId') + ' · ' + target.sessionId,
                           onClick: async () => {
-                            const id = target.sessionId
                             try {
-                              const clip =
-                                (typeof window !== 'undefined' &&
-                                  window &&
-                                  window.navigator &&
-                                  window.navigator.clipboard) ||
-                                (typeof navigator !== 'undefined' && navigator && navigator.clipboard) ||
-                                null
-                              if (!clip || typeof clip.writeText !== 'function') {
-                                throw new Error('clipboard unavailable')
-                              }
-                              await clip.writeText(id)
+                              await copyTextWithFallback(target.sessionId)
                               notifyDone(t('panel.copySessionIdDone'))
                             } catch {
                               notifyDone(t('panel.copySessionIdFail'), 'error')
@@ -3727,6 +3790,7 @@ window.__ModuleLoader__.load({
                         setSearchPartial(null)
                         setSearching(nextQuery.trim().length > 0)
                         clearPick()
+                        scrollTopLatestRef.current = 0
                         setScrollTop(0)
                         if (listRef.current) listRef.current.scrollTop = 0
                       },
@@ -3749,6 +3813,7 @@ window.__ModuleLoader__.load({
                             setSearchPartial(null)
                             setSearching(query.trim().length > 0)
                             clearPick()
+                            scrollTopLatestRef.current = 0
                             setScrollTop(0)
                             if (listRef.current) listRef.current.scrollTop = 0
                           },
@@ -3765,6 +3830,7 @@ window.__ModuleLoader__.load({
                         onChange: e => {
                           setIncludeShadowed(e.target.checked)
                           clearPick()
+                          scrollTopLatestRef.current = 0
                           setScrollTop(0)
                           if (listRef.current) listRef.current.scrollTop = 0
                         },
@@ -3806,13 +3872,15 @@ window.__ModuleLoader__.load({
                       onKeyDown: handleListKeyDown,
                       onScroll: e => {
                         // 0.33.4：滚动按帧合批，避免每个 scroll 事件都重渲染。
-                        const top = e.currentTarget.scrollTop
+                        // 0.80.7：位置不能捕获首个事件 —— 同帧后续 scroll 必须更新最新值，
+                        // rAF 回调只读最新位置（快速滚动/滚动条跳转不再落后一帧）。
+                        scrollTopLatestRef.current = e.currentTarget.scrollTop
                         if (scrollRaf.current != null) return
                         const raf =
                           typeof requestAnimationFrame === 'function' ? requestAnimationFrame : cb => setTimeout(cb, 16)
                         scrollRaf.current = raf(() => {
                           scrollRaf.current = null
-                          setScrollTop(top)
+                          setScrollTop(scrollTopLatestRef.current)
                         })
                       },
                     },
@@ -5730,18 +5798,54 @@ window.__ModuleLoader__.load({
      * @param {string} sessionId 会话 id
      * @returns {number} 毫秒
      */
-    var __logBytesBySession = Object.create(null)
+    // 0.80.7：日志大小缓存必须有界 —— 原先裸对象只增不减，长会话切换会无限累积。
+    // 用 Map 的插入序做 LRU（写入/命中都移到最新），并给条目加 30 分钟 TTL；
+    // 会话删除时 emitChanged 再显式清掉对应条目。
+    const LOG_BYTES_TTL_MS = 30 * 60 * 1000
+    const LOG_BYTES_MAX = 64
+    var __logBytesBySession = new Map()
+    var pruneLogBytes = now => {
+      const t = now === undefined ? Date.now() : now
+      for (const [sid, entry] of __logBytesBySession) {
+        if (!entry || t - entry.at > LOG_BYTES_TTL_MS) __logBytesBySession.delete(sid)
+      }
+      while (__logBytesBySession.size > LOG_BYTES_MAX) {
+        const oldest = __logBytesBySession.keys().next().value
+        if (oldest === undefined) break
+        __logBytesBySession.delete(oldest)
+      }
+    }
     var noteLogBytes = (sessionId, bytes) => {
       const sid = barePanelSid(sessionId)
       if (!sid) return
-      if (Number.isSafeInteger(bytes) && bytes >= 0) __logBytesBySession[sid] = bytes
+      if (!Number.isSafeInteger(bytes) || bytes < 0) return
+      const now = Date.now()
+      pruneLogBytes(now)
+      __logBytesBySession.delete(sid)
+      __logBytesBySession.set(sid, { bytes, at: now })
+      pruneLogBytes(now)
     }
     var writeTimeoutMsFor = sessionId => {
       const sid = barePanelSid(sessionId)
-      const bytes = sid ? __logBytesBySession[sid] : undefined
+      if (!sid) return 15000
+      const entry = __logBytesBySession.get(sid)
+      if (!entry) return 15000
+      const now = Date.now()
+      if (now - entry.at > LOG_BYTES_TTL_MS) {
+        __logBytesBySession.delete(sid)
+        return 15000
+      }
+      // 命中刷新 LRU 顺序（Map 插入序即使用序）。
+      __logBytesBySession.delete(sid)
+      __logBytesBySession.set(sid, { bytes: entry.bytes, at: now })
+      const bytes = entry.bytes
       if (!Number.isSafeInteger(bytes) || bytes <= 0) return 15000
       const mb = Math.ceil(bytes / (1024 * 1024))
       return Math.min(60000, Math.max(15000, 15000 + mb * 4000))
+    }
+    var clearLogBytesForSession = sessionId => {
+      const sid = barePanelSid(sessionId)
+      if (sid) __logBytesBySession.delete(sid)
     }
 
     var postWithLockRetry = async (url, payload, options) => {
@@ -6409,6 +6513,8 @@ window.__ModuleLoader__.load({
       const [restoring, setRestoring] = useState(null)
       const [confirmDiscard, setConfirmDiscard] = useState(false)
       const [note, setNote] = useState('')
+      // 0.80.7：非 404 加载失败的错误态（404 仍是「会话已不存在」→ 清空贴条，不报错误）。
+      const [loadError, setLoadError] = useState(null)
       const [styleInjected, setStyleInjected] = useState(false)
       // 0.80.3（P2-2）：丢弃确认条的键盘/焦点管理。React 在提交阶段先写 ref 再跑
       // effect，因此 effect 里可以直接聚焦确认条按钮；取消/确认/关闭时按意图归还焦点。
@@ -6498,6 +6604,9 @@ window.__ModuleLoader__.load({
           '.mopsRdChevronWrap{margin-left:auto;flex:none;display:inline-flex;align-items:center}',
           '.mopsRdChevron{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;color:var(--dsw-alias-label-tertiary,#9a9aa0)}',
           '.mopsRdNote{padding:2px 12px 8px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary,#a8a8ae)}',
+          '.mopsRdError{display:flex;align-items:center;gap:8px;padding:6px 12px 8px;font-size:12px;line-height:1.5;color:var(--dsw-alias-state-error-primary,#c63b32)}',
+          '.mopsRdErrorText{flex:1;min-width:0;overflow-wrap:anywhere}',
+          '.mopsRdRetry{flex:none;font:inherit;font-size:12px;line-height:18px;padding:2px 10px;border-radius:6px;cursor:pointer;color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12));border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2))}',
           // 列表：24px 行 + neutral 小按钮（非文字链）
           '.mopsRdList{display:flex;flex-direction:column;gap:8px;max-height:168px;overflow-y:auto;padding:1px 12px 12px}',
           '.mopsRdRow{display:flex;height:24px;min-width:0;align-items:center;gap:8px}',
@@ -6528,6 +6637,7 @@ window.__ModuleLoader__.load({
         setShadowCount(0)
         setRestoring(null)
         setNote('')
+        setLoadError(null)
         setOpen(false)
         setConfirmDiscard(false)
         discardFocusIntentRef.current = null
@@ -6563,6 +6673,7 @@ window.__ModuleLoader__.load({
               // 故另记一个「已落地序号」，失败不回滚它。
               if (reqSeq <= landedSeqRef.current) return
               landedSeqRef.current = reqSeq
+              setLoadError(null)
               // 0.52.0：尾窗只读（会话日志过大）时贴条没有意义 —— 恢复会被服务端 413
               // 拒绝，残留的「恢复」按钮就是死操作。直接收起贴条。
               // 0.55.0：同上 —— 只读尾窗才收起贴条；裸 partial（>500 帧）照常工作。
@@ -6604,6 +6715,8 @@ window.__ModuleLoader__.load({
               setShadowCount(seen.size)
             })
             .catch(reason => {
+              // 0.80.7：卸载/切会话或已有更新的成功落地后，旧请求的错误不得覆盖当前态。
+              if (!alive || reqSeq < landedSeqRef.current) return
               // 0.39.1：判据可以用 `reason.status` 了（0.38.0 起 opsError 会挂 status）。
               // 真实服务端 404 的文案是 `session log not found`（不含「404」），只按文案
               // 匹配会让闸门恒 false → 会话被删/移走后每次 CHANGED/activity 都重打一次
@@ -6615,10 +6728,15 @@ window.__ModuleLoader__.load({
                 // purge）。旧实现只设 goneRef，**保留上一次渲染出来的贴条行** —— 用户看到
                 // 一个指向已删除会话的可点「恢复」按钮，点下去才 404。这里与 restoreRow
                 // 的 404 分支同口径清空（摘行 + 收起 + 清计数），dock 立即消失。
+                setLoadError(null)
                 setMarkers([])
                 setShadowCount(0)
                 setOpen(false)
+                return
               }
+              // 0.80.7：非 404 失败（500/网络）不再静默保留旧 markers —— 显示本地化
+              // 错误横幅 + 重试按钮；旧 markers 保留作上下文，但操作在错误态下禁用。
+              setLoadError(errText(reason, t('panel.loadFail')))
             })
         }
 
@@ -6692,18 +6810,46 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(timer)
       }, [note])
 
+      // 0.80.7：错误横幅（非 404 加载失败）与重试入口。404 已在 load 的 catch 中清空。
+      const errorBanner = loadError
+        ? React.createElement(
+            'div',
+            { className: 'mopsRdError', role: 'alert' },
+            React.createElement('span', { className: 'mopsRdErrorText' }, loadError),
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                className: 'mopsRdRetry',
+                onClick: () => {
+                  const retry = loadRef.current
+                  if (typeof retry === 'function') retry()
+                },
+              },
+              t('panel.retry'),
+            ),
+          )
+        : null
+
       // 0.19.0（spec §3.4）：去掉「markers 变化就自动折叠」。
       // 用户反馈：点开 dock 后一操作就被收回去，很烦。折叠状态只由用户
       // 点击 header / chevron 改变；恢复=重放的语义与文案保持不变。
       // 注意：不能整个删掉这个 useEffect 的「早退之前」位置约束 —— 这里只是
       // 不再写 setOpen(false)，Hooks 顺序不受影响（下方无其它 Hook 依赖它）。
-      if (!markers || !markers.length) return null
+      if (!markers || !markers.length) {
+        if (!errorBanner) return null
+        return React.createElement(
+          'div',
+          { className: 'mopsRd', role: 'region', 'aria-label': t('panel.loadFail') },
+          errorBanner,
+        )
+      }
 
       // 0.39.0：丢弃（discard）——服务端早已支持「只停用标记、不重放」，但 UI 只有
       // 「恢复」。用户在「这段对话我不想要了、也不想它回到会话末尾」时无处可去
       // （只能留着贴条）。语义对应 opencode 的 revert.commit：放弃回撤内容。
       const discardAll = () => {
-        if (restoring != null || running) return
+        if (restoring != null || running || loadError) return
         const targets = [...new Set((markers || []).map(m => m.seq))]
         if (!targets.length) return
         discardFocusIntentRef.current = 'head'
@@ -6751,7 +6897,7 @@ window.__ModuleLoader__.load({
       }
 
       const restoreRow = row => {
-        if (restoring != null || running) return
+        if (restoring != null || running || loadError) return
         const key = rowKey(row)
         if (RESTORE_IN_FLIGHT.has(key)) return
         RESTORE_IN_FLIGHT.add(key)
@@ -6893,13 +7039,13 @@ window.__ModuleLoader__.load({
             {
               type: 'button',
               className: 'mopsRdRestore',
-              disabled: restoring != null || running,
-              // 运行中禁用时 title 必须说「为什么不能点」，而不是继续讲恢复语义（RD-1）。
+              disabled: restoring != null || running || !!loadError,
+              // 运行中/加载失败禁用时 title 必须说「为什么不能点」，而不是继续讲恢复语义（RD-1）。
               // 0.10.2 专家组评估结论：唯一「严重度=高」的真实缺口是 restore 为**重放**语义 ——
               // 消息带新 seq 落到会话末尾，**不会回到原位**（引擎 SurfaceOp 只有 append/replace，
               // 不存在解除遮蔽的原语）。用户点下去看到消息"搬家到底部"会以为出 bug，
               // 所以把语义写在按钮上，别让人靠猜。
-              title: running ? t('panel.running') : t('dock.restoreHint'),
+              title: loadError ? loadError : running ? t('panel.running') : t('dock.restoreHint'),
               onClick: () => restoreRow(row),
             },
             restoring === rowKey(row) ? t('dock.restoring') : t('dock.restore'),
@@ -6941,7 +7087,14 @@ window.__ModuleLoader__.load({
 
       // 没有任何可恢复行（老版本/外部写入的、没有 range 的 marker）→ 整个贴条不渲染，
       // 否则用户点开的是一个空盒子。
-      if (dockRows.length === 0) return null
+      if (dockRows.length === 0) {
+        if (!errorBanner) return null
+        return React.createElement(
+          'div',
+          { className: 'mopsRd', role: 'region', 'aria-label': t('panel.loadFail') },
+          errorBanner,
+        )
+      }
       // 折叠态预览 = 第一条待恢复轮的内容（不是 marker 自己的「[消息回滚] …seq N」notice）。
       const preview = dockPreviewOf(dockRows)
 
@@ -7016,6 +7169,7 @@ window.__ModuleLoader__.load({
           open ? null : React.createElement('span', { className: 'mopsRdPreview', title: preview }, preview),
           React.createElement('span', { className: 'mopsRdChevronWrap', 'aria-hidden': 'true' }, chevron),
         ),
+        errorBanner,
         note
           ? React.createElement('div', { className: 'mopsRdNote', role: 'status' }, note)
           : null,
@@ -7041,7 +7195,7 @@ window.__ModuleLoader__.load({
                         type: 'button',
                         className: 'mopsRdDanger',
                         ref: discardDangerRef,
-                        disabled: restoring != null || running,
+                        disabled: restoring != null || running || !!loadError,
                         onClick: discardAll,
                       },
                       restoring === 'discard' ? t('dock.discarding') : t('dock.discardYes'),
@@ -7058,10 +7212,10 @@ window.__ModuleLoader__.load({
                       type: 'button',
                       className: 'mopsRdDiscardLink',
                       ref: discardLinkRef,
-                      disabled: restoring != null || running,
-                      title: t('dock.discardHint'),
+                      disabled: restoring != null || running || !!loadError,
+                      title: loadError ? loadError : t('dock.discardHint'),
                       onClick: () => {
-                        if (restoring != null || running) return
+                        if (restoring != null || running || loadError) return
                         discardFocusIntentRef.current = null
                         setConfirmDiscard(true)
                       },
@@ -7100,6 +7254,34 @@ window.__ModuleLoader__.load({
     var __mopsSlotRunRevert = null
     var __mopsSlotRunEdit = null
     var __mopsRequestScan = null
+    // 0.80.7：槽按钮共享受限状态（partial 只读尾窗 / 行表加载失败）。槽组件与注入器
+    // 不在同一个函数作用域，用最小订阅表在状态切换时触发槽重渲染（返回空）；
+    // 同时 removeUserActions 不再直接摘除 React 槽按钮，只摘插件自建 DOM 按钮。
+    var __mopsSlotBlocked = false
+    var __mopsSlotBlockedListeners = new Set()
+    var setSlotBlocked = value => {
+      const next = value === true
+      if (__mopsSlotBlocked === next) return
+      __mopsSlotBlocked = next
+      for (const fn of Array.from(__mopsSlotBlockedListeners)) {
+        try {
+          fn()
+        } catch {
+          /* 单个订阅方失败不影响其它槽实例 */
+        }
+      }
+    }
+    function useSlotBlocked() {
+      const [, setRev] = useState(0)
+      useEffect(() => {
+        const fn = () => setRev(v => v + 1)
+        __mopsSlotBlockedListeners.add(fn)
+        return () => {
+          __mopsSlotBlockedListeners.delete(fn)
+        }
+      }, [])
+      return __mopsSlotBlocked
+    }
 
     /**
      * 官方 `conversation.chat.user-actions` 条目：与 Copy / Branch 同排渲染
@@ -7110,10 +7292,13 @@ window.__ModuleLoader__.load({
       const messageId = props && props.messageId
       const t = (props && props.t) || __t
       useLocaleRevision()
+      const slotBlocked = useSlotBlocked()
       useEffect(() => {
         if (typeof __mopsRequestScan === 'function') __mopsRequestScan()
       }, [messageId, props && props.sessionId])
       if (messageId === undefined || messageId === null || messageId === '') return null
+      // 0.80.7：partial 只读尾窗或行表加载失败时，槽不渲染可点的死按钮。
+      if (slotBlocked) return null
       const click = (kind, e) => {
         if (e && typeof e.preventDefault === 'function') e.preventDefault()
         if (e && typeof e.stopPropagation === 'function') e.stopPropagation()
@@ -7196,6 +7381,20 @@ window.__ModuleLoader__.load({
       }
       window.__MOPS_USER_REVERT_INSTALLED = install
       var rowsCache = { sid: null, rows: null, at: 0, running: false }
+      // 0.80.7：当前会话「无任何可用行表」的加载失败标记（仅用于槽按钮显隐）。
+      // 已有同一会话旧行表时继续沿用旧数据，不把按钮当死按钮隐藏。
+      var rowsFailureSid = null
+      var refreshSlotBlocked = () => {
+        const sid = __currentSessionId
+        if (!sid) {
+          setSlotBlocked(false)
+          return
+        }
+        const bare = bareSessionId(sid)
+        const sameCache = rowsCache && rowsCache.sid && bareSessionId(rowsCache.sid) === bare
+        const blocked = (sameCache && rowsCache.partial === true) || rowsFailureSid === bare
+        setSlotBlocked(blocked)
+      }
       // 0.73.0：索引快照的代数。只有**新响应**落地才递增，纯缓存复用沿用旧值；
       // `ensureAssign` 的签名包含它，保证「新索引到了」一定重跑一次配对。
       var surfaceIdxRev = 0
@@ -7265,6 +7464,7 @@ window.__ModuleLoader__.load({
           partial: partial,
           partialFromSeq: entry && Number.isSafeInteger(entry.partialFromSeq) ? entry.partialFromSeq : null,
         }
+        if (rowsFailureSid === sideSid) rowsFailureSid = null
         if (partial) {
           try {
             removeUserActions(document)
@@ -7272,6 +7472,7 @@ window.__ModuleLoader__.load({
             /* never crash the UI */
           }
         }
+        refreshSlotBlocked()
         return idx
       }
 
@@ -7353,7 +7554,12 @@ window.__ModuleLoader__.load({
             })
             return rowsCache
           })
-          .catch(() => (rowsCache.sid === sid ? rowsCache : null))
+          .catch(() => {
+            if (rowsCache.sid === sid) return rowsCache
+            rowsFailureSid = bareSessionId(sid)
+            refreshSlotBlocked()
+            return null
+          })
       }
 
       // ═══ 0.9.1 宿主 node-key ↔ 日志 seq 的精确映射 ═══════════════════════════
@@ -7559,6 +7765,12 @@ window.__ModuleLoader__.load({
         if (!el || typeof el.closest !== 'function') return false
         return !!el.closest('[data-pending-steering]')
       }
+      /** 本地提交回显（`data-submission-echo`）同样不是 durable 用户消息。 */
+      var isSubmissionEchoRow = el => {
+        if (!el || typeof el.closest !== 'function') return false
+        return !!el.closest('[data-submission-echo]')
+      }
+      var isNonDurableUserRow = el => isPendingSteeringRow(el) || isSubmissionEchoRow(el)
       /**
        * 动作行 → **块级**用户消息锚点（0.48.2）。
        *
@@ -7579,7 +7791,7 @@ window.__ModuleLoader__.load({
        */
       var userAnchorOf = row => {
         if (!row || typeof row.closest !== 'function') return null
-        if (isPendingSteeringRow(row)) return null
+        if (isNonDurableUserRow(row)) return null
         const keyed = row.closest('[data-chat-node-key]')
         if (keyed) {
           const flow = keyed.getAttribute('data-chat-flow-kind')
@@ -7618,6 +7830,7 @@ window.__ModuleLoader__.load({
         }
         // 回退：属性锚点（宿主没渲染动作行时也能挂上）
         for (const k of document.querySelectorAll('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]')) {
+          if (isNonDurableUserRow(k)) continue
           add(k.getAttribute('data-chat-node-key') ? k : k.closest('[data-chat-node-key]') || k)
         }
         return out
@@ -7812,7 +8025,7 @@ window.__ModuleLoader__.load({
         return Number.isSafeInteger(seq) ? seq : null
       }
       var runUserRevert = (btn, block, sidOverride) => {
-        const rawSid = sidOverride || __currentSessionId
+        const rawSid = sidOverride || __currentSessionId || currentConversationSessionId()
         if (!rawSid) return
         btn.disabled = true
         if (btn && btn.setAttribute) btn.setAttribute('data-mops-busy', '1')
@@ -8339,7 +8552,7 @@ window.__ModuleLoader__.load({
        * 由用户在编辑框里点「保存并发送」才触发。
        */
       var runUserEdit = (btn, block, sidOverride) => {
-        const sid = sidOverride || __currentSessionId
+        const sid = sidOverride || __currentSessionId || currentConversationSessionId()
         if (!sid) return
         // 0.80.2（P1-3）：保存中的编辑器不得被切换/收起（它还有在途发送）。
         if (inlineEdit && typeof inlineEdit.isSaving === 'function' && inlineEdit.isSaving() === true) return
@@ -8430,7 +8643,13 @@ window.__ModuleLoader__.load({
         try {
           const doc = root || document
           const nodes = doc.querySelectorAll('.mopsUserRevert, .mopsUserEdit, .mopsIeWrap')
-          for (const node of nodes) node.remove()
+          for (const node of nodes) {
+            // 0.80.7：槽按钮归 React 所有（data-mops-slot=1）。直接摘除会让 React 树
+            // 持有已脱落节点（后续重渲染/卸载可能抛 NotFoundError），改由槽组件
+            // 根据受限状态返回 null 与 syncEnabled 的 hidden 分支禁用。
+            if (node.getAttribute && node.getAttribute('data-mops-slot') === '1') continue
+            node.remove()
+          }
         } catch {
           /* 摘除失败不影响会话 */
         }
@@ -8540,6 +8759,7 @@ window.__ModuleLoader__.load({
           if (disposed) return
           const sid = __currentSessionId
           if (!sid) return
+          refreshSlotBlocked()
           // 0.52.0：尾窗只读会话不注入任何动作按钮（写操作会被服务端 413 拒绝）。
           if (rowsCache && rowsCache.partial && bareSessionId(rowsCache.sid) === bareSessionId(sid)) {
             removeUserActions(document)
@@ -8749,6 +8969,7 @@ window.__ModuleLoader__.load({
       var onSessionChangedForRetry = () => {
         try {
           syncEditRetryUi()
+          refreshSlotBlocked()
         } catch {
           /* noop */
         }
@@ -10247,6 +10468,18 @@ window.__ModuleLoader__.load({
       const [titleExpanded, setTitleExpanded] = useState(() => new Set())
       const [details, setDetails] = useState(() => new Map())
       const [detailState, setDetailState] = useState(() => new Map())
+      // 0.80.7：请求代次 / 卸载守卫。reload 的旧响应与 openDetails 的旧响应
+      // 都可能在新请求之后落地，代次不匹配一律丢弃；卸载时作废全部在途请求。
+      const mountedRef = useRef(true)
+      const reloadSeqRef = useRef(0)
+      const detailsSeqRef = useRef(0)
+      const detailsReqRef = useRef(new Map())
+      const expandedRef = useRef(expanded)
+      expandedRef.current = expanded
+      const detailsRef = useRef(details)
+      detailsRef.current = details
+      const detailStateRef = useRef(detailState)
+      detailStateRef.current = detailState
       const [busy, setBusy] = useState(null)
       const [notice, setNotice] = useState(null)
       const [agentTools, setAgentTools] = useState(null)
@@ -10269,6 +10502,16 @@ window.__ModuleLoader__.load({
           })
         return () => { cancelled = true }
       }, [agentToolsReload])
+
+      useEffect(() => {
+        mountedRef.current = true
+        return () => {
+          mountedRef.current = false
+          reloadSeqRef.current += 1
+          detailsSeqRef.current += 1
+          detailsReqRef.current.clear()
+        }
+      }, [])
 
       const byId = sessionsState?.byId ?? {}
       const workspaceItems = Array.isArray(workspacesState?.items) ? workspacesState.items : []
@@ -10301,10 +10544,12 @@ window.__ModuleLoader__.load({
       }, [workspaceItems])
 
       const reload = useCallback(async () => {
+        const seq = ++reloadSeqRef.current
         setPhase('loading')
         setError(null)
         try {
           const value = await api('list')
+          if (!mountedRef.current || seq !== reloadSeqRef.current) return
           if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.sessions)) {
             throw new Error('invalid session list response')
           }
@@ -10314,6 +10559,7 @@ window.__ModuleLoader__.load({
           setRows(list)
           setPhase('ready')
         } catch (reason) {
+          if (!mountedRef.current || seq !== reloadSeqRef.current) return
           setError(reason instanceof Error ? reason.message : String(reason))
           setPhase('error')
         }
@@ -10439,27 +10685,50 @@ window.__ModuleLoader__.load({
       }
 
       const openDetails = useCallback(async (row) => {
-        setExpanded((previous) => {
-          const next = new Set(previous)
-          if (next.has(row.id)) next.delete(row.id)
-          else next.add(row.id)
-          return next
-        })
-        if (expanded.has(row.id)) return
-        if (details.has(row.id) || detailState.get(row.id) === 'loading') return
-        setDetailState((previous) => new Map(previous).set(row.id, 'loading'))
-        try {
-          const value = await api('details', { sessionId: row.id })
-          setDetails((previous) => new Map(previous).set(row.id, value))
-          setDetailState((previous) => {
-            const next = new Map(previous)
-            next.delete(row.id)
-            return next
-          })
-        } catch (reason) {
-          setDetailState((previous) => new Map(previous).set(row.id, reason instanceof Error ? reason.message : String(reason)))
+        const id = row.id
+        const wasOpen = expandedRef.current.has(id)
+        const nextExpanded = new Set(expandedRef.current)
+        if (wasOpen) nextExpanded.delete(id)
+        else nextExpanded.add(id)
+        expandedRef.current = nextExpanded
+        setExpanded(nextExpanded)
+        if (wasOpen) {
+          // 收起时作废该行在途请求并清掉 loading/error；已缓存的详情保留。
+          detailsReqRef.current.set(id, ++detailsSeqRef.current)
+          if (detailStateRef.current.has(id)) {
+            const nextState = new Map(detailStateRef.current)
+            nextState.delete(id)
+            detailStateRef.current = nextState
+            setDetailState(nextState)
+          }
+          return
         }
-      }, [expanded, details, detailState])
+        if (detailsRef.current.has(id) || detailStateRef.current.get(id) === 'loading') return
+        const token = ++detailsSeqRef.current
+        detailsReqRef.current.set(id, token)
+        const loadingState = new Map(detailStateRef.current).set(id, 'loading')
+        detailStateRef.current = loadingState
+        setDetailState(loadingState)
+        try {
+          const value = await api('details', { sessionId: id })
+          if (!mountedRef.current || detailsReqRef.current.get(id) !== token) return
+          const nextDetails = new Map(detailsRef.current).set(id, value)
+          detailsRef.current = nextDetails
+          setDetails(nextDetails)
+          const nextState = new Map(detailStateRef.current)
+          nextState.delete(id)
+          detailStateRef.current = nextState
+          setDetailState(nextState)
+        } catch (reason) {
+          if (!mountedRef.current || detailsReqRef.current.get(id) !== token) return
+          const nextState = new Map(detailStateRef.current).set(
+            id,
+            reason instanceof Error ? reason.message : String(reason),
+          )
+          detailStateRef.current = nextState
+          setDetailState(nextState)
+        }
+      }, [])
 
       const deleteFilesOf = useCallback(async (row, paths) => {
         let deleted = 0
@@ -11922,22 +12191,40 @@ window.__ModuleLoader__.load({
       // 0.80.3（P2-8）：只有当前偏好位置的入口订阅回收站数据；未落定前不按默认值
       // 提前拉取。hook 仍无条件调用（仅传 enabled），保持 hooks 顺序稳定。
       const active = uiPrefsLoaded() && prefs.trashLocation === 'floating'
-      const { entries } = useTrashEntries(active)
+      const { entries, state, error } = useTrashEntries(active)
       if (!active) return null
       const count = entries.length
-      if (count <= 0) return null
+      const stale = state === 'error'
+      if (count <= 0 && !stale) return null
+      // 0.80.7：共享 store 刷新失败时保留旧 entries，但不能静默当成功 ——
+      // 胶囊显示可见警告 + title 暴露最后一次错误，点击仍可进回收站重试。
+      const errorText = stale ? error || t('panel.loadFail') : ''
+      const label = count > 0 ? t('chip.trash', { n: count }) : t('panel.loadFail')
       return React.createElement(
         'button',
         {
           type: 'button',
-          className: 'mopsTrashChip',
+          className: 'mopsTrashChip' + (stale ? ' mopsTrashStale' : ''),
           'data-dsh-message-ops': 'trash-chip',
-          title: t('chip.trashHint'),
-          'aria-label': t('chip.trash', { n: count }),
+          'data-stale': stale ? 'true' : undefined,
+          title: stale ? t('chip.trashHint') + ' · ' + errorText : t('chip.trashHint'),
+          'aria-label': stale ? label + ' · ' + errorText : label,
           onClick: openTrashView,
         },
         React.createElement(TrashIcon, null),
-        t('chip.trash', { n: count }),
+        label,
+        stale
+          ? React.createElement(
+              'span',
+              {
+                className: 'mopsTrashWarn',
+                role: 'status',
+                title: errorText,
+                'aria-label': errorText,
+              },
+              '!',
+            )
+          : null,
       )
     }
 
@@ -11951,23 +12238,40 @@ window.__ModuleLoader__.load({
       useLocaleRevision()
       const prefs = useUiPrefs()
       const active = uiPrefsLoaded() && prefs.trashLocation === 'sidebar'
-      const { entries } = useTrashEntries(active)
+      const { entries, state, error } = useTrashEntries(active)
       if (!active) return null
       const count = entries.length
-      if (count <= 0) return null
+      const stale = state === 'error'
+      if (count <= 0 && !stale) return null
+      // 0.80.7：与胶囊同口径，侧栏入口失败时保留旧计数但显示警告与最后一次错误。
+      const errorText = stale ? error || t('panel.loadFail') : ''
+      const label = t('chip.trash', { n: count })
       const wide = !(props && props.wide === false)
       return React.createElement(
         'button',
         {
           type: 'button',
-          className: 'mopsTrashShortcut',
+          className: 'mopsTrashShortcut' + (stale ? ' mopsTrashStale' : ''),
           'data-dsh-message-ops': 'trash-shortcut',
-          'aria-label': t('chip.trash', { n: count }),
-          title: t('chip.trashHint'),
+          'data-stale': stale ? 'true' : undefined,
+          'aria-label': stale ? label + ' · ' + errorText : label,
+          title: stale ? t('chip.trashHint') + ' · ' + errorText : t('chip.trashHint'),
           onClick: openTrashView,
         },
         React.createElement(TrashIcon, null),
         wide ? React.createElement('span', { className: 'mopsTrashShortcutLabel' }, String(count)) : null,
+        stale
+          ? React.createElement(
+              'span',
+              {
+                className: 'mopsTrashWarn',
+                role: 'status',
+                title: errorText,
+                'aria-label': errorText,
+              },
+              '!',
+            )
+          : null,
       )
     }
 
@@ -12228,6 +12532,8 @@ window.__ModuleLoader__.load({
         shadowKindOf,
         // 0.80.2：stage 叠加归属/撤销还原的纯函数测试面
         applyStageToRows,
+        // 0.80.7：本地 stage 摘要更新（测试 stage 取消/提交后槽按钮状态恢复）
+        setPanelMessagesStage,
         // 0.80.3 审计：合并客户端 manager 确认框（报告 §5 指出缺少独立真执行测试）
         managerDialog:
           __mergedManagerClient && __mergedManagerClient.__test ? __mergedManagerClient.__test.Dialog : null,

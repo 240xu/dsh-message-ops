@@ -197,14 +197,22 @@ export async function loadBrowserAuthSecret(credentials) {
   let modifyRecord
   try {
     modifyRecord = credentials.modifyRecord
-  } catch {
+  } catch (error) {
+    console.warn(
+      '[message-ops] BrowserAuth credentials probe failed (modifyRecord access):',
+      String((error && error.message) || error),
+    )
     return null
   }
   if (typeof modifyRecord !== 'function') return null
   let record
   try {
     record = await modifyRecord.call(credentials, AUTH_RECORD_KEY, async () => undefined)
-  } catch {
+  } catch (error) {
+    console.warn(
+      '[message-ops] BrowserAuth credentials probe failed (modifyRecord):',
+      String((error && error.message) || error),
+    )
     return null
   }
   try {
@@ -261,7 +269,14 @@ export async function webAuthGate(ctx, req) {
   let modifyRecord
   try {
     modifyRecord = credentials.modifyRecord
-  } catch {
+  } catch (error) {
+    if (!__webAuthWarned) {
+      __webAuthWarned = true
+      console.warn(
+        '[message-ops] BrowserAuth 鉴权已启用但 credentials.modifyRecord 不可访问——GET 鉴权 fail-closed:',
+        String((error && error.message) || error),
+      )
+    }
     return false
   }
   if (typeof modifyRecord !== 'function') return true
@@ -290,7 +305,14 @@ export async function webAuthGate(ctx, req) {
   let secret
   try {
     secret = await __webAuthProbe
-  } catch {
+  } catch (error) {
+    if (!__webAuthWarned) {
+      __webAuthWarned = true
+      console.warn(
+        '[message-ops] BrowserAuth secret probe rejected——GET 鉴权 fail-closed:',
+        String((error && error.message) || error),
+      )
+    }
     return false
   }
   return secret !== null && browserAuthPayload(req, secret) !== undefined

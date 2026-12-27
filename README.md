@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.6
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.7
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,17 +50,15 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.6**：健壮性挖掘 + 动作栏对齐——回撤/铅笔按钮改走官方
-> `conversation.chat.user-actions` 槽（与 Copy 同行、位于 Copy 与 Branch 之间，随官方动作行同步渲染），
-> 旧宿主/缺行保留 DOM fallback 并自动迁移，不再晚加载或双行并存；修复损坏 zstd 帧 500、解压炸弹、
-> 尾窗 O(n²) 卡死、回收站根 symlink；修复 chunked 超大 body 413 变 ECONNRESET、管理端畸形 URL/500
-> 泄露/非对象 JSON、stage/prefs 超大文件、auth/metadata 异常外逸；修复客户端畸形行/响应白屏与错误态、
-> 旧环境超时、manager 崩溃等。详见
-> [验证报告](docs/verification/2026-12-27-0.80.6-robustness-user-actions.md)。
+> **最新版本 0.80.7**：关闭 0.80.6 §7 残余——定位并修复跨进程锁陈旧抢占的真实双持锁竞态（改独占
+> `.steal` 声明）；修复解压上限误伤合法高压缩大帧、409 文案丢失原因、降级日志；客户端补 logBytes LRU、
+> manager 请求代次、RevertDock 错误态/重试、面板复制回退、回收站失败警告、面板滚动取最新位置；
+> 槽按钮 partial/500/pending/echo 边界；0.4 回收站删除/恢复改 quiet archive 不再触发 worktree 回收。
+> 详见 [验证报告](docs/verification/2026-12-27-0.80.7-residual-cleanup.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.6 验证报告](docs/verification/2026-12-27-0.80.6-robustness-user-actions.md)。
-> 版本摘要按版本倒序 → [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.7 验证报告](docs/verification/2026-12-27-0.80.7-residual-cleanup.md)。
+> 版本摘要按版本倒序 → [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -206,7 +204,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.6
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.7
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -280,7 +278,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.6
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.7
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2347,6 +2345,29 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.7 变更摘要
+
+- **跨进程锁真实竞态**：`xproc-lock.js` 陈旧锁抢占由「rename + inode 校验」改为独占创建
+  `<lock>.steal` 声明 + 删除前逐字节复核 + 声明者身份校验 + `finally` 释放；修复两个抢占者在
+  ext4 inode 复用/restore 窗口下「双持锁」或「双双 busy」的竞态（修复前 240 轮压力复现 5 次双持，
+  修复后 320 轮同负载 0 失败）；`.steal` 残留在死 pid/租约下回收；测试增加每轮失败诊断与残留断言。
+- **服务端 0.80.6 回归**：`decompressFrame` 不误伤合法高压缩大帧（先原上限，超限且未到 512MB 硬上限时
+  二次解压并仅当内容以 `{` 开头 NDJSON 时接受；20MB 文本合法帧通过、炸弹仍 409）；解压/损坏错误文案改
+  `this session log is corrupt: ...` 保留原因与修复指引；`host-meta`/`auth` 降级 catch 补 `console.warn`。
+- **客户端**：`__logBytesBySession` 改 64 项/30 分钟 LRU+TTL 与会话删除清理；manager `reload`/`openDetails`
+  加请求代次/取消（旧慢响应不覆盖新结果）；RevertDock 非 404 失败显示本地化错误横幅并可重试、期间禁用
+  恢复/丢弃；面板会话 ID 复制加 execCommand 回退与清理；回收站胶囊/侧栏失败保留旧计数并显示 `!` 警告；
+  面板 onScroll 用最新 `scrollTop`（同帧只调度一次）。
+- **官方 user-actions 槽**：partial 只读/首个 `/messages` 失败时槽不渲染死按钮；`removeUserActions` 不摘
+  React 槽按钮；无 dock 时槽点击从 `[data-conversation-session]` 取 sessionId；pending steering/本地回显
+  不注入用户动作；stage 取消后按钮恢复；新增 8 条真执行测试。
+- **0.4 worktree**：回收站删除/恢复的 archive 墓碑改为 `quietArchive`（0.3/0.4 registry 有
+  `requireState`/`setState` 时按 `archiveSession` 持久化语义写归档集/清 pin，但不派发
+  `workspace/session-archived`，避免触发 0.4 `WorktreeReclamation` 在默认 `retainOnArchive:false`
+  下删除会话 worktree）；用户主动归档仍走官方 `archiveSession`；新增真实 git worktree 探针 5 条测试。
+- 验证：全量 1740 pass / 0 fail / 0 skip；三闸 PASS；`bench:gate` 14/14；宿主契约 74/74×2 + 模拟
+  host-contract 75/75×2 + 4/4；发布与真机见报告。
 
 ## 0.80.6 变更摘要
 

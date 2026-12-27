@@ -23,7 +23,12 @@ test('贴条头部是 button（键盘可达）+ chevron 只是装饰', () => {
 })
 
 test('贴条：无待恢复行时不渲染空列表', () => {
-  assert.match(src, /if \(dockRows\.length === 0\) return null/, '空 dock 会让用户点开一个空盒子')
+  // 0.80.7：无待恢复行且无加载错误时仍返回 null；只有错误横幅需要渲染错误壳。
+  assert.match(
+    src,
+    /if \(dockRows\.length === 0\) \{\s*if \(!errorBanner\) return null/,
+    '空 dock 会让用户点开一个空盒子；仅错误态渲染错误壳',
+  )
 })
 
 test('贴条：restoring 只在 finally 复位（重拉窗口内不能重复点）', () => {

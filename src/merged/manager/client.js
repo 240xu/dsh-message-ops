@@ -1039,6 +1039,18 @@ window.__ModuleLoader__.load({
       const [titleExpanded, setTitleExpanded] = useState(() => new Set())
       const [details, setDetails] = useState(() => new Map())
       const [detailState, setDetailState] = useState(() => new Map())
+      // 0.80.7：请求代次 / 卸载守卫。reload 的旧响应与 openDetails 的旧响应
+      // 都可能在新请求之后落地，代次不匹配一律丢弃；卸载时作废全部在途请求。
+      const mountedRef = useRef(true)
+      const reloadSeqRef = useRef(0)
+      const detailsSeqRef = useRef(0)
+      const detailsReqRef = useRef(new Map())
+      const expandedRef = useRef(expanded)
+      expandedRef.current = expanded
+      const detailsRef = useRef(details)
+      detailsRef.current = details
+      const detailStateRef = useRef(detailState)
+      detailStateRef.current = detailState
       const [busy, setBusy] = useState(null)
       const [notice, setNotice] = useState(null)
       const [agentTools, setAgentTools] = useState(null)
@@ -1061,6 +1073,16 @@ window.__ModuleLoader__.load({
           })
         return () => { cancelled = true }
       }, [agentToolsReload])
+
+      useEffect(() => {
+        mountedRef.current = true
+        return () => {
+          mountedRef.current = false
+          reloadSeqRef.current += 1
+          detailsSeqRef.current += 1
+          detailsReqRef.current.clear()
+        }
+      }, [])
 
       const byId = sessionsState?.byId ?? {}
       const workspaceItems = Array.isArray(workspacesState?.items) ? workspacesState.items : []
@@ -1093,10 +1115,12 @@ window.__ModuleLoader__.load({
       }, [workspaceItems])
 
       const reload = useCallback(async () => {
+        const seq = ++reloadSeqRef.current
         setPhase('loading')
         setError(null)
         try {
           const value = await api('list')
+          if (!mountedRef.current || seq !== reloadSeqRef.current) return
           if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.sessions)) {
             throw new Error('invalid session list response')
           }
@@ -1106,6 +1130,7 @@ window.__ModuleLoader__.load({
           setRows(list)
           setPhase('ready')
         } catch (reason) {
+          if (!mountedRef.current || seq !== reloadSeqRef.current) return
           setError(reason instanceof Error ? reason.message : String(reason))
           setPhase('error')
         }
@@ -1231,27 +1256,50 @@ window.__ModuleLoader__.load({
       }
 
       const openDetails = useCallback(async (row) => {
-        setExpanded((previous) => {
-          const next = new Set(previous)
-          if (next.has(row.id)) next.delete(row.id)
-          else next.add(row.id)
-          return next
-        })
-        if (expanded.has(row.id)) return
-        if (details.has(row.id) || detailState.get(row.id) === 'loading') return
-        setDetailState((previous) => new Map(previous).set(row.id, 'loading'))
-        try {
-          const value = await api('details', { sessionId: row.id })
-          setDetails((previous) => new Map(previous).set(row.id, value))
-          setDetailState((previous) => {
-            const next = new Map(previous)
-            next.delete(row.id)
-            return next
-          })
-        } catch (reason) {
-          setDetailState((previous) => new Map(previous).set(row.id, reason instanceof Error ? reason.message : String(reason)))
+        const id = row.id
+        const wasOpen = expandedRef.current.has(id)
+        const nextExpanded = new Set(expandedRef.current)
+        if (wasOpen) nextExpanded.delete(id)
+        else nextExpanded.add(id)
+        expandedRef.current = nextExpanded
+        setExpanded(nextExpanded)
+        if (wasOpen) {
+          // 收起时作废该行在途请求并清掉 loading/error；已缓存的详情保留。
+          detailsReqRef.current.set(id, ++detailsSeqRef.current)
+          if (detailStateRef.current.has(id)) {
+            const nextState = new Map(detailStateRef.current)
+            nextState.delete(id)
+            detailStateRef.current = nextState
+            setDetailState(nextState)
+          }
+          return
         }
-      }, [expanded, details, detailState])
+        if (detailsRef.current.has(id) || detailStateRef.current.get(id) === 'loading') return
+        const token = ++detailsSeqRef.current
+        detailsReqRef.current.set(id, token)
+        const loadingState = new Map(detailStateRef.current).set(id, 'loading')
+        detailStateRef.current = loadingState
+        setDetailState(loadingState)
+        try {
+          const value = await api('details', { sessionId: id })
+          if (!mountedRef.current || detailsReqRef.current.get(id) !== token) return
+          const nextDetails = new Map(detailsRef.current).set(id, value)
+          detailsRef.current = nextDetails
+          setDetails(nextDetails)
+          const nextState = new Map(detailStateRef.current)
+          nextState.delete(id)
+          detailStateRef.current = nextState
+          setDetailState(nextState)
+        } catch (reason) {
+          if (!mountedRef.current || detailsReqRef.current.get(id) !== token) return
+          const nextState = new Map(detailStateRef.current).set(
+            id,
+            reason instanceof Error ? reason.message : String(reason),
+          )
+          detailStateRef.current = nextState
+          setDetailState(nextState)
+        }
+      }, [])
 
       const deleteFilesOf = useCallback(async (row, paths) => {
         let deleted = 0
