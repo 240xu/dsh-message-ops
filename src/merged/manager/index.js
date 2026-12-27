@@ -78,8 +78,12 @@ function headerValue(headers, key) {
  * @returns nothing.
  */
 function sendJson(res, status, body) {
-  if (res.headersSent) return
-  res.writeHead(status, { 'content-type': 'application/json' })
+  if (res.headersSent || res.writableEnded === true || res.destroyed === true) return
+  res.writeHead(status, {
+    'content-type': 'application/json',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  })
   res.end(JSON.stringify(body))
 }
 
@@ -102,7 +106,13 @@ function sendOk(res, value) {
 function sendFailure(res, error) {
   const status = error instanceof OpsError ? error.status : 500
   const code = error instanceof OpsError ? error.code : 'internal'
-  const message = error instanceof Error ? error.message : String(error)
+  let message
+  if (status === 500) {
+    console.error('[message-ops] session-manager internal error:', error instanceof Error ? error.message : String(error))
+    message = 'internal error (details in the dsh server log)'
+  } else {
+    message = error instanceof Error ? error.message : String(error)
+  }
   sendJson(res, status, { ok: false, error: { code, message } })
 }
 
@@ -119,20 +129,32 @@ async function readJsonBody(req) {
   }
   const chunks = []
   let total = 0
+  let tooLarge = false
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
     total += buffer.length
-    if (total > MAX_BODY_BYTES) throw new OpsError('request body too large', 413, 'body-too-large')
+    if (total > MAX_BODY_BYTES) {
+      tooLarge = true
+      chunks.length = 0
+      continue
+    }
     chunks.push(buffer)
   }
+  // 读取循环内 throw 会销毁请求流（真实 HTTP 客户端只看到 ECONNRESET）；
+  // 先排空剩余块再拒绝，保证 413 JSON 能写回。
+  if (tooLarge) throw new OpsError('request body too large', 413, 'body-too-large')
   const raw = Buffer.concat(chunks).toString('utf8')
   if (raw.trim() === '') return {}
+  let parsed
   try {
-    const parsed = JSON.parse(raw)
-    return parsed !== null && typeof parsed === 'object' ? parsed : {}
+    parsed = JSON.parse(raw)
   } catch {
     throw new OpsError('invalid JSON body', 400, 'bad-json')
   }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new OpsError('request body must be a JSON object', 400, 'bad-json')
+  }
+  return parsed
 }
 
 /**
@@ -327,7 +349,13 @@ async function handleRequest(ctx, req, res) {
     sendFailure(res, new OpsError('method not allowed', 405, 'method-error'))
     return
   }
-  const pathname = new URL(req.url ?? '/', 'http://dsh.internal').pathname
+  let pathname
+  try {
+    pathname = new URL(req.url ?? '/', 'http://dsh.internal').pathname
+  } catch {
+    sendFailure(res, new OpsError('malformed request URL', 400, 'bad-request'))
+    return
+  }
   const method = pathname.startsWith('/session-manager/api/') ? pathname.slice('/session-manager/api/'.length) : ''
   if (method === '' || method.includes('/')) {
     sendFailure(res, new OpsError('unknown session manager method', 404, 'not-found'))

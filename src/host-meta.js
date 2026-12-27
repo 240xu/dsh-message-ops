@@ -65,9 +65,10 @@ function storageDomain(ctx) {
  */
 export function projectionTable(ctx) {
   const sd = storageDomain(ctx)
-  const domain = sd && typeof sd.get === 'function' ? sd.get('session_projcache') : undefined
-  if (!domain || typeof domain.table !== 'function') return null
+  let domain
   try {
+    domain = sd && typeof sd.get === 'function' ? sd.get('session_projcache') : undefined
+    if (!domain || typeof domain.table !== 'function') return null
     return domain.table('sessions')
   } catch {
     return null
@@ -81,8 +82,12 @@ export function projectionTable(ctx) {
  */
 export function workspaceDomain(ctx) {
   const sd = storageDomain(ctx)
-  const domain = sd && typeof sd.get === 'function' ? sd.get('workspace') : undefined
-  return domain && typeof domain.table === 'function' ? domain : null
+  try {
+    const domain = sd && typeof sd.get === 'function' ? sd.get('workspace') : undefined
+    return domain && typeof domain.table === 'function' ? domain : null
+  } catch {
+    return null
+  }
 }
 
 /**

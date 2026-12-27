@@ -54,6 +54,21 @@
           MsgSlotActions,
         ),
       )
+      // 0.80.6：官方用户消息动作槽（0.3.0-rc.3 / 0.4.0 在 Copy 与 Branch 之间渲染
+      // extraActions）。槽声明存在时 inject 才回调；旧宿主无该槽 -> 不回调，
+      // 继续走 80-inject 的 DOM 注入 fallback。
+      ctx.slots.inject(USER_ACTIONS_SLOT, () => {
+        __mopsUserActionsSlotAvailable = true
+        return ctx.slots.register(
+          {
+            name: USER_ACTIONS_SLOT,
+            id: USER_ACTIONS_SLOT_ID,
+            order: 20,
+            ...(__locale ? { locale: NS } : {}),
+          },
+          UserActionsSlot,
+        )
+      })
       // 0.4.0：composer 上方回撤 dock（0.1.x 无此槽自动 no-op）
       // slot 按 priority→order 升序渲染，order 越大越靠近输入卡。
       // 官方/已装 dock 现状：Todo 0、Forge 5、Goal 10、Queue 20、Timeline 20；

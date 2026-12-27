@@ -156,10 +156,39 @@
     function fetchWithTimeout(url, init, timeoutMs, fetchImpl) {
       const limit = Number.isSafeInteger(timeoutMs) ? timeoutMs : 15000
       const doFetch = typeof fetchImpl === 'function' ? fetchImpl : fetch
-      if (typeof AbortController !== 'function') return doFetch(url, init)
-      const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), limit)
-      return doFetch(url, Object.assign({}, init, { signal: controller.signal })).finally(() => clearTimeout(timer))
+      const controller = typeof AbortController === 'function' ? new AbortController() : null
+      const requestInit = controller ? Object.assign({}, init, { signal: controller.signal }) : init
+      let timedOut = false
+      let timer = null
+      // 0.80.6：缺少 AbortController 的旧环境也必须超时返回 —— 旧实现直接返回
+      // 裸 fetch，后端挂起时列表/搜索/详情会永久 loading。用 Promise.race 兜底，
+      // 有 AbortController 时仍照常 abort（保留既有 signal 行为）。
+      const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true
+          if (controller) {
+            try {
+              controller.abort()
+            } catch {
+              /* abort 失败仍由 race 拒绝 */
+            }
+          }
+          const err = new Error('request timed out')
+          err.name = 'AbortError'
+          err.code = 'ABORT_ERR'
+          reject(err)
+        }, limit)
+      })
+      let request
+      try {
+        request = Promise.resolve(doFetch(url, requestInit))
+      } catch (err) {
+        request = Promise.reject(err)
+      }
+      return Promise.race([request, timeoutPromise]).finally(() => {
+        if (timer !== null) clearTimeout(timer)
+        if (timedOut) request.catch(() => {})
+      })
     }
 
     /**

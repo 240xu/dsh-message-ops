@@ -341,20 +341,42 @@ window.__ModuleLoader__.load({
      * @returns nothing; rejects when the browser denies both paths.
      */
     async function copyText(text) {
-      if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined && typeof navigator.clipboard.writeText === 'function') {
-        await navigator.clipboard.writeText(text)
-        return
+      const value = String(text)
+      let clipboardError = null
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator &&
+        navigator.clipboard !== undefined &&
+        typeof navigator.clipboard.writeText === 'function'
+      ) {
+        try {
+          await navigator.clipboard.writeText(value)
+          return
+        } catch (error) {
+          // 权限拒绝/非安全上下文：继续尝试旧式 execCommand 兜底。
+          clipboardError = error
+        }
       }
-      if (typeof document === 'undefined') throw new Error('clipboard unavailable')
+      if (typeof document === 'undefined' || !document.body) {
+        throw clipboardError || new Error('clipboard unavailable')
+      }
       const area = document.createElement('textarea')
-      area.value = text
+      area.value = value
       area.style.position = 'fixed'
       area.style.opacity = '0'
       document.body.appendChild(area)
-      area.select()
-      const copied = document.execCommand('copy')
-      area.remove()
-      if (!copied) throw new Error('copy refused')
+      try {
+        if (typeof area.select === 'function') area.select()
+        const copied = typeof document.execCommand === 'function' && document.execCommand('copy')
+        if (!copied) throw clipboardError || new Error('copy refused')
+      } finally {
+        try {
+          if (typeof area.remove === 'function') area.remove()
+          else document.body.removeChild(area)
+        } catch {
+          /* 已移除 */
+        }
+      }
     }
 
     /**
@@ -364,15 +386,36 @@ window.__ModuleLoader__.load({
      * @returns the `value` of the success envelope.
      */
     async function api(method, payload) {
-      const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS)
+      // 0.80.6：旧环境没有 AbortController 时仍须有超时（Promise.race 兜底），
+      // 不能因为构造器缺失让所有 manager API 直接抛错。
+      const controller = typeof AbortController === 'function' ? new AbortController() : null
+      let timedOut = false
+      let timer = null
+      const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true
+          if (controller) {
+            try {
+              controller.abort()
+            } catch {
+              /* abort 失败仍由 race 拒绝 */
+            }
+          }
+          const error = new Error('request timed out')
+          error.name = 'AbortError'
+          reject(error)
+        }, API_TIMEOUT_MS)
+      })
+      let request = null
       try {
-        const response = await fetch(API_BASE + method, {
+        const init = {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(payload ?? {}),
-          signal: controller.signal,
-        })
+        }
+        if (controller) init.signal = controller.signal
+        request = Promise.resolve(fetch(API_BASE + method, init))
+        const response = await Promise.race([request, timeoutPromise])
         let body = null
         try {
           body = await response.json()
@@ -392,7 +435,19 @@ window.__ModuleLoader__.load({
         if (error && error.name === 'AbortError') throw new Error(translate('errorTimeout'))
         throw error
       } finally {
-        clearTimeout(timer)
+        if (timer !== null) clearTimeout(timer)
+        if (timedOut && request) request.catch(() => {})
+      }
+    }
+
+    /** 校验并清洗 `agent-tools` 响应（0.80.6）：缺 tools 数组视为不可用而非渲染崩溃。 */
+    function normalizeAgentTools(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.tools)) {
+        throw new Error('invalid agent-tools response')
+      }
+      return {
+        ...value,
+        tools: value.tools.filter(tool => tool && typeof tool === 'object' && typeof tool.id === 'string'),
       }
     }
 
@@ -814,8 +869,12 @@ window.__ModuleLoader__.load({
         [translate('toolCalls'), stats.toolCalls ?? 0],
       ]
       const toolEntries = Object.entries(stats.toolCounts ?? {}).sort((a, b) => b[1] - a[1])
-      const fetches = Array.isArray(stats.fetches) ? stats.fetches : []
-      const files = Array.isArray(details.files) ? details.files : []
+      const fetches = Array.isArray(stats.fetches)
+        ? stats.fetches.filter(fetch => fetch && typeof fetch === 'object')
+        : []
+      const files = Array.isArray(details.files)
+        ? details.files.filter(file => file && typeof file === 'object' && typeof file.path === 'string' && file.path !== '')
+        : []
       const lineage = details.lineage ?? {}
       const toggleFile = (path) => {
         setSelectedFiles((previous) => {
@@ -993,7 +1052,10 @@ window.__ModuleLoader__.load({
         let cancelled = false
         setAgentTools(null)
         api('agent-tools')
-          .then((value) => { if (!cancelled) setAgentTools(value) })
+          .then((value) => {
+            const normalized = normalizeAgentTools(value)
+            if (!cancelled) setAgentTools(normalized)
+          })
           .catch((reason) => {
             if (!cancelled) setAgentTools({ available: false, tools: [], reason: reason instanceof Error ? reason.message : String(reason) })
           })
@@ -1035,7 +1097,12 @@ window.__ModuleLoader__.load({
         setError(null)
         try {
           const value = await api('list')
-          const list = Array.isArray(value?.sessions) ? value.sessions : []
+          if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.sessions)) {
+            throw new Error('invalid session list response')
+          }
+          const list = value.sessions.filter(
+            row => row && typeof row === 'object' && !Array.isArray(row) && typeof row.id === 'string' && row.id !== '',
+          )
           setRows(list)
           setPhase('ready')
         } catch (reason) {
@@ -1153,7 +1220,7 @@ window.__ModuleLoader__.load({
         setAgentToolBusy(tool.id)
         try {
           const value = await api('set-agent-tool', { id: tool.id, enabled })
-          setAgentTools(value)
+          setAgentTools(normalizeAgentTools(value))
           emitToast(translate(enabled ? 'agentToolEnabledToast' : 'agentToolDisabledToast', { tool: tool.tool }))
         } catch (reason) {
           const message = reason instanceof Error ? reason.message : String(reason)

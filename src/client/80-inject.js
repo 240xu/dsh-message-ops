@@ -14,6 +14,74 @@
     // 官方用户消息的动作行 = .xzv4MW_actions（含 Copy，height28，位于消息下方 16px），
     // 可见性由宿主 [data-actions-reveal] 控制。把按钮 append 进该行、与 Copy 同级同层，
     // 可见性天然继承宿主动作行（不再自己玩 hover）。0.6.0 的 absolute 覆盖教训见 README「历史事故记录」#2。
+    //
+    // 0.80.6：0.3.0-rc.3 / 0.4.0 宿主在官方动作行 Copy 与 Branch 之间提供了
+    // `conversation.chat.user-actions` 槽（owner 传 durable { messageId }）。
+    // 槽可用时按钮由 React 随官方栏同步渲染，不再依赖 200ms 后的 DOM 扫描；
+    // 旧宿主（无该槽声明，inject 不回调）与 steering 行继续走下面的 DOM 注入 fallback。
+    const USER_ACTIONS_SLOT = 'conversation.chat.user-actions'
+    const USER_ACTIONS_SLOT_ID = 'message-ops-user-actions'
+    var __mopsUserActionsSlotAvailable = false
+    var __mopsSlotRunRevert = null
+    var __mopsSlotRunEdit = null
+    var __mopsRequestScan = null
+
+    /**
+     * 官方 `conversation.chat.user-actions` 条目：与 Copy / Branch 同排渲染
+     * 回撤（左）与铅笔（右）。点击仍走注入器闭包里的 `runUserRevert` /
+     * `runUserEdit`（同一套配对、busy、就地编辑链路），不另造第二条路径。
+     */
+    function UserActionsSlot(props) {
+      const messageId = props && props.messageId
+      const t = (props && props.t) || __t
+      useLocaleRevision()
+      useEffect(() => {
+        if (typeof __mopsRequestScan === 'function') __mopsRequestScan()
+      }, [messageId, props && props.sessionId])
+      if (messageId === undefined || messageId === null || messageId === '') return null
+      const click = (kind, e) => {
+        if (e && typeof e.preventDefault === 'function') e.preventDefault()
+        if (e && typeof e.stopPropagation === 'function') e.stopPropagation()
+        const btn = e && e.currentTarget
+        if (!btn || btn.disabled) return
+        const block = typeof btn.closest === 'function' ? btn.closest('[data-chat-node-key]') : null
+        if (!block) return
+        const sid = props && props.sessionId
+        if (kind === 'revert') {
+          if (typeof __mopsSlotRunRevert === 'function') __mopsSlotRunRevert(btn, block, sid)
+        } else if (typeof __mopsSlotRunEdit === 'function') {
+          __mopsSlotRunEdit(btn, block, sid)
+        }
+      }
+      const revertSvg =
+        '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9" stroke="currentColor" stroke-width="1.2"/><path d="M2.2 2.8v3h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+      const editSvg =
+        '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="none"><path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M11.9 1.4a1.6 1.6 0 0 1 2.3 0l.4.4a1.6 1.6 0 0 1 0 2.3l-1 1-2.7-2.7 1-1ZM9.8 3.5l2.7 2.7-6.9 6.9a1 1 0 0 1-.4.2l-2.6.7a.5.5 0 0 1-.6-.6l.7-2.6a1 1 0 0 1 .2-.4l6.9-6.9Z"/></svg>'
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement('button', {
+          type: 'button',
+          className: 'mopsUserRevert',
+          'data-mops-slot': '1',
+          'data-mops-first': '1',
+          title: t('slot.revertPrivacyHint'),
+          'aria-label': t('slot.revert'),
+          onClick: e => click('revert', e),
+          dangerouslySetInnerHTML: { __html: revertSvg },
+        }),
+        React.createElement('button', {
+          type: 'button',
+          className: 'mopsUserEdit',
+          'data-mops-slot': '1',
+          title: t('slot.editHint'),
+          'aria-label': t('slot.edit'),
+          onClick: e => click('edit', e),
+          dangerouslySetInnerHTML: { __html: editSvg },
+        }),
+      )
+    }
+
     function installUserRevertInjector() {
       // 0.48.2（HMR 回归）：安装标记按**模块实例**判重，不再是布尔。
       // 同模块重复 apply（profile 重复 insert / 测试重复调用）→ 直接复用；
@@ -668,8 +736,8 @@
         const seq = Number(text)
         return Number.isSafeInteger(seq) ? seq : null
       }
-      var runUserRevert = (btn, block) => {
-        const rawSid = __currentSessionId
+      var runUserRevert = (btn, block, sidOverride) => {
+        const rawSid = sidOverride || __currentSessionId
         if (!rawSid) return
         btn.disabled = true
         if (btn && btn.setAttribute) btn.setAttribute('data-mops-busy', '1')
@@ -797,6 +865,84 @@
         host.className = 'mopsUserActionsRow'
         block.appendChild(host)
         return { host: host, created: true }
+      }
+
+      var hasClassToken = (el, token) =>
+        String((el && el.className) || '')
+          .split(/\s+/)
+          .includes(token)
+      var insideNode = (el, root) => {
+        let n = el
+        while (n) {
+          if (n === root) return true
+          n = n.parentElement || n._parent || null
+        }
+        return false
+      }
+      /**
+       * 0.80.6：官方槽可用且该动作行里有槽挂载点/槽按钮时，按钮由 React 管；
+       * DOM 注入不得在官方行里再塞一份（否则 React 槽与 DOM 注入会各渲染一对）。
+       * steering 行的 extraActions 为 null（无槽容器）→ 仍走 DOM fallback。
+       */
+      var slotOwnsHost = host => {
+        if (__mopsUserActionsSlotAvailable !== true || !host || typeof host.querySelector !== 'function') return false
+        if (host.querySelector('[data-mops-slot="1"]')) return true
+        if (host.querySelector('[data-slot="' + USER_ACTIONS_SLOT + '"]')) return true
+        return false
+      }
+      /**
+       * 0.80.6：把已有按钮迁移/去重到官方动作行，并移除空的 `.mopsUserActionsRow`。
+       * 场景：
+       *   · 官方 Copy 行动作行晚于首次 scan 挂载：旧自建行里的按钮搬进官方行；
+       *   · React 重渲染后同时出现槽按钮与旧 DOM 按钮：优先保留槽按钮，删重复；
+       *   · 宿主替换动作行节点：新行没有按钮，由 ensureBtn/ensureEditBtn 重新创建。
+       * 无官方行动作行时不做任何事（保留自建行 fallback）。
+       */
+      var reconcileUserActionHost = block => {
+        if (!block || typeof block.querySelectorAll !== 'function') return
+        let host = block.querySelector('[class*="' + HOST_CLS.actions + '"]')
+        if (!host) {
+          for (const el of block.querySelectorAll('[class*="_actions"]')) {
+            if (isCredibleActionsRow(el, block)) {
+              host = el
+              break
+            }
+          }
+        }
+        if (!host) return
+        const collect = cls => Array.from(block.querySelectorAll('.' + cls))
+        const pick = (all, hostEl) => {
+          const inHost = all.filter(el => insideNode(el, hostEl))
+          const slot = inHost.find(el => el.getAttribute && el.getAttribute('data-mops-slot') === '1')
+          if (slot) return slot
+          if (inHost.length > 0) return inHost[0]
+          return all[0] || null
+        }
+        const allReverts = collect('mopsUserRevert')
+        const allEdits = collect('mopsUserEdit')
+        const revert = pick(allReverts, host)
+        const edit = pick(allEdits, host)
+        if (revert && !insideNode(revert, host)) host.appendChild(revert)
+        if (edit && !insideNode(edit, host)) host.appendChild(edit)
+        if (revert && edit) {
+          const pr = revert.parentElement || revert._parent
+          const pe = edit.parentElement || edit._parent
+          if (pr && pr === pe && pr.insertBefore && typeof pr.children !== 'undefined') {
+            const atR = Array.prototype.indexOf.call(pr.children, revert)
+            const atE = Array.prototype.indexOf.call(pr.children, edit)
+            if (atR > atE) pr.insertBefore(revert, edit)
+          }
+        }
+        for (const el of allReverts) {
+          if (el !== revert && typeof el.remove === 'function') el.remove()
+        }
+        for (const el of allEdits) {
+          if (el !== edit && typeof el.remove === 'function') el.remove()
+        }
+        for (const el of block.querySelectorAll('[class*="mopsUserActionsRow"]')) {
+          if (el === host || hasClassToken(el, 'mopsPendingActionsRow') || insideNode(el, host)) continue
+          if (typeof el.remove === 'function') el.remove()
+        }
       }
 
       // ═══ 0.79.0 · pending steering 气泡撤回入口 ═══════════════════════════════
@@ -1083,10 +1229,15 @@
       var ensureEditBtn = block => {
         const { host } = ensureActionsHost(block)
         const existing = host.querySelector('.mopsUserEdit')
-        if (existing) return existing
+        if (existing) {
+          syncEnabled(block, existing)
+          return existing
+        }
+        if (slotOwnsHost(host)) return null
         const btn = document.createElement('button')
         btn.type = 'button'
         btn.className = 'mopsUserEdit'
+        btn.setAttribute('data-mops-dom', '1')
         btn.title = __t('slot.editHint')
         btn.setAttribute('aria-label', __t('slot.edit'))
         // 铅笔：官方 edit-outline 的几何（与分支图标同为 fill 几何，不用 stroke）
@@ -1112,8 +1263,8 @@
        * 不发任何写请求、不改草稿。真正的写操作全在 `sendEditAndResend` 里，
        * 由用户在编辑框里点「保存并发送」才触发。
        */
-      var runUserEdit = (btn, block) => {
-        const sid = __currentSessionId
+      var runUserEdit = (btn, block, sidOverride) => {
+        const sid = sidOverride || __currentSessionId
         if (!sid) return
         // 0.80.2（P1-3）：保存中的编辑器不得被切换/收起（它还有在途发送）。
         if (inlineEdit && typeof inlineEdit.isSaving === 'function' && inlineEdit.isSaving() === true) return
@@ -1164,10 +1315,15 @@
         // 官方动作行（含 Copy）：把按钮放到这一行里，与 Copy 同级
         const { host } = ensureActionsHost(block)
         let btn = host.querySelector('.mopsUserRevert')
-        if (btn) return btn
+        if (btn) {
+          syncEnabled(block, btn)
+          return btn
+        }
+        if (slotOwnsHost(host)) return null
         btn = document.createElement('button')
         btn.type = 'button'
         btn.className = 'mopsUserRevert'
+        btn.setAttribute('data-mops-dom', '1')
         // 0.21.0：行内回滚按钮不经过面板确认框，隐私告知必须挂在这里（hover 可见）
         btn.title = __t('slot.revertPrivacyHint')
         btn.setAttribute('aria-label', __t('slot.revert'))
@@ -1211,6 +1367,7 @@
         // 0.23.0：行内 fork 按钮已删 —— dsh 官方在 AI 回合尾部已有
         // sessions.fork（conversation.chat.assistant-actions / TurnTailNodeView）。
         // 分叉能力统一由官方按钮 + 面板 branch（同样走官方 sessions.fork）承担。
+        reconcileUserActionHost(block)
         const first = ensureBtn(block)
         ensureEditBtn(block)
         // 宿主重建动作行后旧按钮可能被替换：保证标记只落在第一颗上
@@ -1223,6 +1380,7 @@
           }
           if (!marked) first.setAttribute('data-mops-first', '1')
         }
+        syncBlockButtons(block)
       }
       // 0.9.7（P0-2 读合并）/ 0.25.0（手感）：写操作后的兜底刷新 = **一次**真网络请求。
       //
@@ -1337,6 +1495,19 @@
           /* 注入失败不影响会话 */
         }
       }
+      var slotRequestScan = () => {
+        if (!disposed) scan()
+      }
+      var slotRunRevert = (btn, block, sid) => runUserRevert(btn, block, sid)
+      var slotRunEdit = (btn, block, sid) => runUserEdit(btn, block, sid)
+      __mopsRequestScan = slotRequestScan
+      __mopsSlotRunRevert = slotRunRevert
+      __mopsSlotRunEdit = slotRunEdit
+      disposers.push(() => {
+        if (__mopsRequestScan === slotRequestScan) __mopsRequestScan = null
+        if (__mopsSlotRunRevert === slotRunRevert) __mopsSlotRunRevert = null
+        if (__mopsSlotRunEdit === slotRunEdit) __mopsSlotRunEdit = null
+      })
       // 触发：hover / 滚动 / DOM 变化 / 变更事件
       var onMouseover = e => {
         try {

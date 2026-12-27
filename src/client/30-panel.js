@@ -157,6 +157,25 @@
       return status === 404 || status === 409 || status === 410
     }
 
+    /**
+     * 校验并归一服务端 stage 摘要（0.80.6）。
+     * 非对象 / 未知 kind / 非安全整数 seq 的响应一律视为「没有 stage」，
+     * 不得渲染待提交横幅、提交按钮或把未知 kind 当成 revert 叠加到行表。
+     * @param {*} stage 服务端 `stage` 字段
+     * @returns {object|null}
+     */
+    const normalizeStaged = stage => {
+      if (!stage || typeof stage !== 'object' || Array.isArray(stage)) return null
+      const kind = stage.kind === 'revert' || stage.kind === 'delete' || stage.kind === 'restore' ? stage.kind : null
+      if (!kind || !Number.isSafeInteger(stage.seq)) return null
+      return {
+        ...stage,
+        kind,
+        seq: stage.seq,
+        upToSeq: Number.isSafeInteger(stage.upToSeq) ? stage.upToSeq : null,
+      }
+    }
+
     function OpsPanel(props) {
       const t = (props && props.t) || __t
       useLocaleRevision()
@@ -316,7 +335,7 @@
             setScrollTop(0)
             return
           }
-          if (!d.sessionId) return
+          if (typeof d.sessionId !== 'string' || d.sessionId === '') return
           const active = document.activeElement
           if (!panelRef.current || !panelRef.current.contains(active)) triggerRef.current = active
           loadSeqRef.current += 1
@@ -324,7 +343,11 @@
           detailReq.current += 1
           searchSeqRef.current += 1
           clearRunningRechecks()
-          setTarget({ sessionId: d.sessionId, title: d.title || null, running: d.running === true })
+          setTarget({
+            sessionId: d.sessionId,
+            title: typeof d.title === 'string' ? d.title : null,
+            running: d.running === true,
+          })
           setOpen(true)
           setState('loading')
           setLoadError(null)
@@ -412,8 +435,9 @@
             // 按全表算），`data` 仍是服务端响应（running/partial/session 从这里读）。
             const { data, rows: rawRows } = await loadPanelMessages(requestSid)
             if (requestId !== loadSeqRef.current) return
+            const dataStage = normalizeStaged(data && data.stage)
             // 0.66.2：stage 由服务端下发摘要、客户端本地叠加（不破坏 since 增量）。
-            const rows = applyStageToRows(rawRows, data && data.stage)
+            const rows = applyStageToRows(rawRows, dataStage)
             setMessages(rows)
             // 0.66.0：服务端是否支持 stage（决定走「即时 stage」还是「直接写」）。
             // 0.66.5（F18）：每次加载都**按响应重设**（不只在 true 时置位）——
@@ -437,11 +461,12 @@
                   dropStaleStage()
                   return
                 }
-                if (r.data && r.data.stage) {
+                const serverStage = normalizeStaged(r.data && r.data.stage)
+                if (serverStage) {
                   setStaged(prev => {
                     // 本地更新的 stage 优先（服务端这份是更早的快照）
                     if (prev && prev.localAt && prev.localAt > probeAt) return prev
-                    return { ...r.data.stage, fromServer: true, sessionId: requestSid }
+                    return { ...serverStage, fromServer: true, sessionId: requestSid }
                   })
                 } else {
                   dropStaleStage()
@@ -452,13 +477,13 @@
                 dropStaleStage()
               })
             // 多客户端/刷新后同步：服务端 stage 才是权威，本地按它重建横幅。
-            if (data && data.stage) {
+            if (dataStage) {
               setStaged(prev => {
                 if (prev && prev.localAt && prev.localAt > probeAt) return prev
                 return {
-                  kind: data.stage.kind,
-                  seq: data.stage.seq,
-                  upToSeq: data.stage.upToSeq,
+                  kind: dataStage.kind,
+                  seq: dataStage.seq,
+                  upToSeq: dataStage.upToSeq,
                   fromServer: true,
                   sessionId: requestSid,
                 }
@@ -510,8 +535,15 @@
                 ? {
                     ...prev,
                     running: data.running === true,
-                    title: prev.title || (data.session && data.session.title) || null,
-                    expectedTitle: (data.session && data.session.confirmTitle) || prev.expectedTitle || prev.title || prev.sessionId,
+                    title:
+                      prev.title ||
+                      (data.session && typeof data.session.title === 'string' && data.session.title) ||
+                      null,
+                    expectedTitle:
+                      (data.session && typeof data.session.confirmTitle === 'string' && data.session.confirmTitle) ||
+                      prev.expectedTitle ||
+                      prev.title ||
+                      prev.sessionId,
                   }
                 : prev,
             )
@@ -586,7 +618,11 @@
             .then(r => {
               if (cancelled || stamp !== searchSeqRef.current) return
               if (!r.ok) throw opsError(r.status, r.data)
-              setHits(Array.isArray(r.data.results) ? r.data.results : [])
+              setHits(
+                Array.isArray(r.data.results)
+                  ? r.data.results.filter(x => x && typeof x === 'object' && Number.isSafeInteger(x.seq))
+                  : [],
+              )
               setSearchError(null)
               setSearchPartial(
                 r.data.partial === true
@@ -631,7 +667,7 @@
           const r = await readOpsJson(await fetchWithTimeout('/api/message-ops/session/trash', undefined, __readTimeoutMs))
           if (requestId !== trashSeqRef.current) return
           if (!r.ok) throw opsError(r.status, r.data)
-          setTrash(Array.isArray(r.data.entries) ? r.data.entries : [])
+          setTrash(normalizeTrashEntries(r.data.entries))
           setTrashError(null)
           setTrashState('ready')
         } catch (reason) {
@@ -1038,10 +1074,22 @@
         if (!el) return undefined
         const measure = () => setViewport(el.clientHeight || 480)
         measure()
-        if (typeof ResizeObserver === 'undefined') return undefined
-        const ro = new ResizeObserver(measure)
-        ro.observe(el)
-        return () => ro.disconnect()
+        if (typeof ResizeObserver !== 'function') return undefined
+        let ro = null
+        try {
+          ro = new ResizeObserver(measure)
+          ro.observe(el)
+        } catch {
+          // 观察器构造/观察失败只影响自动测量，面板仍按初始 viewport 渲染。
+          return undefined
+        }
+        return () => {
+          try {
+            ro.disconnect()
+          } catch {
+            /* 已断开 */
+          }
+        }
       }, [open, tab, rows.length])
 
       useEffect(() => {
@@ -1567,7 +1615,7 @@
 
       // 0.54.0：回收站专用入口下 target 为 null，所有渲染期 `target.*` 取值统一走它。
       const targetRunning = !!(target && target.running === true)
-      const pickedLive = picked ? messages.find(m => m.seq === picked.seq) || picked : null
+      const pickedLive = picked ? messages.find(m => m && m.seq === picked.seq) || picked : null
       // 0.52.0：尾窗只读模式下所有写动作禁用（服务端会 413）。
       const canAct = !busy && !targetRunning && !partialInfo && pickedLive && !pickedLive.shadowed && pickedLive.editShadowed !== true
       // 0.20.0（bug-hunt H-1 / M-3）：AI 消息回滚已在 0.19.0 从动作区下线
@@ -1575,7 +1623,9 @@
       // 「能回滚 AI 消息却静默不回填」的旁路，故回滚按钮同样限定为用户消息。
       // 删除按钮仍用 canAct —— 删单条 AI 消息是合理能力，不受此限。
       const canRevert = canAct && pickedLive && pickedLive.role === 'user'
-      const revertImpact = pickedLive ? messages.filter(m => m.role !== 'system' && !m.shadowed && m.seq >= pickedLive.seq) : []
+      const revertImpact = pickedLive
+        ? messages.filter(m => m && m.role !== 'system' && !m.shadowed && m.seq >= pickedLive.seq)
+        : []
       const revertCount = revertImpact.length
       const revertVisibleCount = revertImpact.filter(m => m.visible).length
       const revertEnd = revertImpact.reduce((max, m) => Math.max(max, m.seq), pickedLive ? pickedLive.seq : 0)

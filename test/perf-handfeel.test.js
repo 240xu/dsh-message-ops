@@ -376,7 +376,7 @@ test('1d 真执行：尾随刷新跨会话必须丢弃（不把旧会话 idx 刷
 // 2 · ensureAssign 之后不再重复 fetchRows（只改 runUserRevert）
 // ═══════════════════════════════════════════════════════════════════════════
 test('2a 形状：runUserRevert 复用 ensureAssign 的返回值，且点击强制刷新绕过节流', () => {
-  const body = blockAt(src, 'var runUserRevert = (btn, block) =>')
+  const body = blockAt(src, 'var runUserRevert = (btn, block')
   assert.ok(body, '找不到 runUserRevert')
   assert.doesNotMatch(body, /\.then\(\(\) => fetchRows\(rawSid\)\)/, '重复的第二次 fetchRows 必须删掉')
   assert.match(
@@ -392,7 +392,7 @@ test('2a 形状：runUserRevert 复用 ensureAssign 的返回值，且点击强�
 })
 
 test('2b 真执行：ensureAssign 命中数据时，一次点击 0 次额外 fetchRows', async () => {
-  const body = blockAt(src, 'var runUserRevert = (btn, block) =>')
+  const body = blockAt(src, 'var runUserRevert = (btn, block')
   assert.ok(body, '找不到 runUserRevert')
   const chainStart = body.indexOf('Promise.resolve()')
   const chainEnd = body.indexOf('.then(cache => {')
@@ -420,7 +420,7 @@ test('2b 真执行：ensureAssign 命中数据时，一次点击 0 次额外 fet
 })
 
 test('2c 真执行：ensureAssign 拿不到数据（null）时才补一次 fetchRows', async () => {
-  const body = blockAt(src, 'var runUserRevert = (btn, block) =>')
+  const body = blockAt(src, 'var runUserRevert = (btn, block')
   const chainStart = body.indexOf('Promise.resolve()')
   const chainEnd = body.indexOf('.then(cache => {')
   const chainSrc = body.slice(chainStart, chainEnd)

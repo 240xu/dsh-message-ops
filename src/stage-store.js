@@ -35,6 +35,8 @@ export const STAGE_KINDS = Object.freeze(['revert', 'delete', 'restore'])
 export const STAGE_MAX_AGE_MS = 24 * 60 * 60 * 1000
 /** 默认的「无操作自动提交」延迟（0.66.0 起可配置，见 config.stageCommitDelayMs）。 */
 export const DEFAULT_STAGE_COMMIT_DELAY_MS = 10_000
+/** stage 文件大小上限（合法 stage 是几百字节的元数据；超限按损坏处理，避免同步整份读入）。 */
+export const MAX_STAGE_FILE_BYTES = 64 * 1024
 /** 目录与文件名里只允许这些字符（会话 id 是未校验的 branded string，落路径前必须收敛）。 */
 const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,200}$/
 
@@ -62,6 +64,9 @@ export function validateStage(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('stage must be an object')
   const kind = String(input.kind || '')
   if (!STAGE_KINDS.includes(kind)) throw new Error(`invalid stage kind (expected ${STAGE_KINDS.join('|')})`)
+  const sessionId = typeof input.sessionId === 'string' ? input.sessionId : ''
+  const bareSid = bareStageId(sessionId)
+  if (sessionId.length > 200 || !SAFE_ID_RE.test(bareSid)) throw new Error('invalid stage sessionId')
   if (!Number.isSafeInteger(input.seq) || input.seq < 0) throw new Error('invalid stage seq')
   if (input.upToSeq !== undefined && input.upToSeq !== null && (!Number.isSafeInteger(input.upToSeq) || input.upToSeq < 0)) {
     throw new Error('invalid stage upToSeq')
@@ -74,7 +79,7 @@ export function validateStage(input) {
   const persistedCommitAt = Number.isSafeInteger(input.commitAt) ? input.commitAt : createdAt + ttlMs
   return {
     v: 1,
-    sessionId: String(input.sessionId || ''),
+    sessionId,
     kind,
     seq: input.seq,
     upToSeq: Number.isSafeInteger(input.upToSeq) ? input.upToSeq : null,
@@ -107,6 +112,20 @@ export function readStage(sessionId, options = {}) {
   } catch {
     return null
   }
+  try {
+    const info = fs.lstatSync(file)
+    if (!info.isFile() || info.isSymbolicLink()) {
+      warnOnce(file, '[message-ops] stage entry is not a regular file, ignoring:', file)
+      return null
+    }
+    if (info.size > MAX_STAGE_FILE_BYTES) {
+      warnOnce(file, '[message-ops] stage file is too large, ignoring:', `${info.size} bytes`)
+      return null
+    }
+  } catch (err) {
+    if (!(err && err.code === 'ENOENT')) warnOnce(file, '[message-ops] stage stat failed:', String((err && err.message) || err))
+    return null
+  }
   let raw
   try {
     raw = fs.readFileSync(file, 'utf8')
@@ -118,6 +137,7 @@ export function readStage(sessionId, options = {}) {
   try {
     const parsed = JSON.parse(raw)
     const stage = validateStage(parsed)
+    if (bareStageId(stage.sessionId) !== bareStageId(sessionId)) throw new Error('stage sessionId does not match its file')
     if (Date.now() > stage.expiresAt && !(options && options.allowExpired === true)) return null
     return stage
   } catch (err) {

@@ -122,6 +122,8 @@
       return (
         (msgs || [])
           .filter(isActiveMarker)
+          // 0.80.6：非安全整数 seq 的 marker 无法作为可操作坐标（恢复会 POST 空 seq）。
+          .filter(m => Number.isSafeInteger(m.seq))
           // 0.14.0：排掉「自噬 marker」—— 它的 replace 区间恰好覆盖**另一条 marker**
           // （典型是 `startSeq === endSeq === 前一条 marker 的 seq`，content 为空）。
           // 这种记录不是用户做过的回滚，是旧版 dock 拿 marker 当目标留下的残迹；
@@ -213,7 +215,8 @@
       const markersRenderable = Array.isArray(markers)
         ? markers.some(
             m =>
-              (Array.isArray(m.pendingTurns) && m.pendingTurns.length > 0) ||
+              (Array.isArray(m.pendingTurns) &&
+                m.pendingTurns.some(t => t && typeof t === 'object' && Number.isSafeInteger(t.upTo))) ||
               !!(m.range && Number.isSafeInteger(m.range.startSeq)),
           )
         : false
@@ -582,6 +585,8 @@
             // F8：本地先摘掉这一行（给即时反馈，且重拉失败时不留下可点的死行）。
             setMarkers(prev => (prev ? prev.filter(m => m.seq !== row.seq) : prev))
             const fresh = await fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sessionId)).catch(() => null)
+            // 0.80.6：等待期间用户可能已切到别的会话；旧会话的 marker 不得写进新会话视图。
+            if (bareSessionId(__currentSessionId) !== bareSessionId(sessionId)) return
             if (fresh && fresh.ok) setMarkers(activeMarkers(fresh.messages || []))
             else loadRef.current()
           })
@@ -702,13 +707,19 @@
         // 直接标出来，别让用户以为它是一轮真实对话。
         const span = rng ? (rng.endSeq > rng.startSeq ? 'seq ' + rng.startSeq + '..' + rng.endSeq : '#' + rng.startSeq) : ''
         const rangeSnippet = span
-        if (Array.isArray(mk.pendingTurns) && mk.pendingTurns.length > 0) {
-          for (const t of mk.pendingTurns) {
+        // 0.80.6：pendingTurns 来自网络响应，非法项（null/非对象/缺安全整数 upTo）
+        // 会让渲染抛错或生成点了就失败的死行 —— 跳过它们，只渲染可恢复的轮。
+        const pendingTurns = Array.isArray(mk.pendingTurns)
+          ? mk.pendingTurns.filter(t => t && typeof t === 'object' && Number.isSafeInteger(t.upTo))
+          : []
+        if (pendingTurns.length > 0) {
+          for (const t of pendingTurns) {
+            const preview = String(t.preview == null ? '' : t.preview)
             dockRows.push({
               seq: mk.seq,
               upTo: t.upTo,
-              preview: t.preview,
-              snippet: t.preview + (t.count > 1 ? ' (+' + (t.count - 1) + ')' : ''),
+              preview,
+              snippet: preview + (Number.isSafeInteger(t.count) && t.count > 1 ? ' (+' + (t.count - 1) + ')' : ''),
             })
           }
         } else if (rng) {

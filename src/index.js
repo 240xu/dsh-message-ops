@@ -102,6 +102,7 @@ import {
 import { readPrefs, writePrefs, TRASH_LOCATIONS } from './prefs.js'
 import {
   DEFAULT_STAGE_COMMIT_DELAY_MS,
+  MAX_STAGE_FILE_BYTES,
   STAGE_MAX_AGE_MS,
   bareStageId,
   clearStage,
@@ -240,13 +241,21 @@ const INVALID_BODY_COPY = 'invalid request body: expected a JSON object with ses
 async function readJsonBody(req) {
   const chunks = []
   let total = 0
+  let tooLarge = false
   for await (const c of req) {
-    total += c.length
-    // 0.57.0：文案必须给出上限（只说 "too large" 用户不知道能传多大、也不知道能改哪里）。
+    const chunk = Buffer.isBuffer(c) ? c : Buffer.from(String(c))
+    total += chunk.length
     if (total > MAX_BODY_BYTES) {
-      throw new OpsError(`request body too large (max ${MAX_BODY_BYTES} bytes); send only the sessionId/seq/discard fields`, 413)
+      tooLarge = true
+      chunks.length = 0
+      continue
     }
-    chunks.push(c)
+    chunks.push(chunk)
+  }
+  // 在读取循环内 throw 会让 for-await 调用迭代器 return 并销毁请求流；真实 HTTP
+  // 客户端只会看到 ECONNRESET 而不是 413。先排空（不缓存）再把错误抛给路由层。
+  if (tooLarge) {
+    throw new OpsError(`request body too large (max ${MAX_BODY_BYTES} bytes); send only the sessionId/seq/discard fields`, 413)
   }
   if (chunks.length === 0) return {}
   try {
@@ -587,6 +596,17 @@ function dropUnreadableStages() {
   const out = { dropped: 0, adopted: 0 }
   const now = Date.now()
   for (const file of listStageFiles()) {
+    if (file.size > MAX_STAGE_FILE_BYTES) {
+      if (now - file.mtimeMs > 60 * 1000) {
+        try {
+          rmSync(file.path, { force: true })
+          out.dropped += 1
+        } catch {
+          /* 下次启动再试 */
+        }
+      }
+      continue
+    }
     let raw = null
     try {
       raw = readFileSync(file.path, 'utf8')

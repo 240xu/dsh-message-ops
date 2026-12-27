@@ -56,6 +56,33 @@ export function trashRoot() {
   return path.join(resolveDshHome(), 'trash', 'session-ops')
 }
 
+/**
+ * 回收站根（及上级 `trash`）必须真实存在或是可新建的真实目录，绝不能是 symlink
+ * 或普通文件——否则写/恢复/清理会跟随链接操作 DSH_HOME 之外的文件。
+ * @param {string} action 错误文案里的动作名
+ * @returns {void}
+ * @throws {OpsError} 409 布局冲突
+ */
+function assertTrashRootUsable(action) {
+  const base = path.join(resolveDshHome(), 'trash')
+  const root = path.join(base, 'session-ops')
+  for (const target of [base, root]) {
+    let st
+    try {
+      st = fs.lstatSync(target)
+    } catch (error) {
+      if (error && error.code === 'ENOENT') return
+      throw storageError(action, 'the trash directory', error)
+    }
+    if (!st.isSymbolicLink() && st.isDirectory()) continue
+    const layoutError = Object.assign(
+      new Error(st.isSymbolicLink() ? 'the trash path is a symbolic link' : 'the trash path is not a directory'),
+      { code: st.isSymbolicLink() ? 'ELOOP' : 'ENOTDIR' },
+    )
+    throw storageError(action, 'the trash directory', layoutError)
+  }
+}
+
 function cloneJson(value) {
   try {
     return JSON.parse(JSON.stringify(value))
@@ -899,6 +926,7 @@ function moveDir(src, dst) {
  * @throws {OpsError} 磁盘满/无权限/IO 错误（带恢复建议）
  */
 function writeManifest(dir, manifest) {
+  assertTrashRootUsable('write the trash manifest')
   const tmp = path.join(dir, 'manifest.json.tmp')
   const target = path.join(dir, 'manifest.json')
   try {
@@ -951,6 +979,7 @@ function assertTrashId(trashId) {
  */
 function readManifestEntry(trashId) {
   assertTrashId(trashId)
+  assertTrashRootUsable('read the trash entry')
   const root = path.join(trashRoot(), trashId)
   let rootStat
   try {
@@ -1744,6 +1773,7 @@ async function purgeExpiredEntry(ctx, sessionId, trashId, now) {
  * @returns {Promise<object[]>} 条目列表（state 区分 trashed / pending-move / moving / corrupt）
  */
 export async function listTrash(ctx, { purgeExpired = false, now = Date.now() } = {}) {
+  assertTrashRootUsable('list trash')
   const root = trashRoot()
   let rootStat
   try {
@@ -1843,6 +1873,7 @@ export async function listTrash(ctx, { purgeExpired = false, now = Date.now() } 
  * @returns {Promise<{swept: string[]}>} 本次真正删掉的条目 id
  */
 export async function sweepDeferredPurges(ctx) {
+  assertTrashRootUsable('sweep deferred purges')
   const root = trashRoot()
   let names
   try {

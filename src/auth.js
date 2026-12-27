@@ -193,20 +193,31 @@ export function browserAuthPayload(req, secret) {
  * @returns {Promise<Buffer|null>}
  */
 export async function loadBrowserAuthSecret(credentials) {
-  if (!credentials || typeof credentials.modifyRecord !== 'function') return null
-  let record
+  if (!credentials) return null
+  let modifyRecord
   try {
-    record = await credentials.modifyRecord(AUTH_RECORD_KEY, async () => undefined)
+    modifyRecord = credentials.modifyRecord
   } catch {
     return null
   }
-  if (record === undefined || record === null || typeof record !== 'object' || record.kind !== 'grant') return null
-  const payload = record.payload
-  if (!payload || typeof payload !== 'object' || payload.version !== AUTH_STORED_SECRET_VERSION) return null
-  if (typeof payload.secret !== 'string') return null
-  const secret = decodeBase64Url(payload.secret)
-  if (!secret || secret.length !== AUTH_SECRET_BYTES) return null
-  return secret
+  if (typeof modifyRecord !== 'function') return null
+  let record
+  try {
+    record = await modifyRecord.call(credentials, AUTH_RECORD_KEY, async () => undefined)
+  } catch {
+    return null
+  }
+  try {
+    if (record === undefined || record === null || typeof record !== 'object' || record.kind !== 'grant') return null
+    const payload = record.payload
+    if (!payload || typeof payload !== 'object' || payload.version !== AUTH_STORED_SECRET_VERSION) return null
+    if (typeof payload.secret !== 'string') return null
+    const secret = decodeBase64Url(payload.secret)
+    if (!secret || secret.length !== AUTH_SECRET_BYTES) return null
+    return secret
+  } catch {
+    return null
+  }
 }
 
 // 进程级 memo：secret 一次命中就终身持有（宿主 create 只在缺失时铸新记录，
@@ -246,7 +257,14 @@ export async function webAuthGate(ctx, req) {
   } catch {
     /* legacy ctx */
   }
-  if (!credentials || typeof credentials.modifyRecord !== 'function') return true
+  if (!credentials) return true
+  let modifyRecord
+  try {
+    modifyRecord = credentials.modifyRecord
+  } catch {
+    return false
+  }
+  if (typeof modifyRecord !== 'function') return true
 
   const now = Date.now()
   if (__webAuthProbe === null && now - __webAuthProbeAt >= WEB_AUTH_RETRY_MS) {
@@ -269,6 +287,11 @@ export async function webAuthGate(ctx, req) {
   }
 
   if (__webAuthProbe === null) return false
-  const secret = await __webAuthProbe
+  let secret
+  try {
+    secret = await __webAuthProbe
+  } catch {
+    return false
+  }
   return secret !== null && browserAuthPayload(req, secret) !== undefined
 }

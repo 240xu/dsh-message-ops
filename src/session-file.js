@@ -134,6 +134,39 @@ function compressFrame(input) {
   })
 }
 
+/** 单帧解压后的硬上限：再大的帧要么是损坏/伪造，要么超出本插件能安全处理的规模。 */
+export const MAX_FRAME_DECOMPRESSED_BYTES = 512 * 1024 * 1024
+/** 单帧解压下限（允许高压缩比的小型真实帧，如重复上下文的日志）。 */
+export const MIN_FRAME_DECOMPRESSED_BYTES = 16 * 1024 * 1024
+/** 解压输出相对压缩帧的允许倍率（JSON 日志通常数倍到数十倍）。 */
+const FRAME_DECOMPRESSION_RATIO = 64
+
+/**
+ * 解压一个完整帧（有界展开 + 损坏统一映射）。
+ *
+ * 帧结构扫描只校验边界；损坏的压缩载荷/校验和会在解压时抛 zlib 原始错误
+ * （如 `Data corruption detected`），旧实现直接外泄成 500。这里统一抛
+ * OpsError(409)，并给无界解压加「压缩大小 × 倍率 + 下限」的安全上限。
+ * @param {Buffer} frame 完整帧字节
+ * @returns {Buffer} 解压结果
+ */
+function decompressFrame(frame) {
+  const limit = Math.min(
+    MAX_FRAME_DECOMPRESSED_BYTES,
+    Math.max(MIN_FRAME_DECOMPRESSED_BYTES, frame.length * FRAME_DECOMPRESSION_RATIO),
+  )
+  try {
+    return zstdDecompressSync(frame, { maxOutputLength: limit })
+  } catch (error) {
+    const code = error && typeof error.code === 'string' ? error.code : ''
+    const oversized = code === 'ERR_BUFFER_TOO_LARGE'
+    const detail = oversized
+      ? `expanded output exceeds the safe limit for a ${frame.length}-byte frame (${limit} bytes)`
+      : String((error && error.message) || error || 'zstd decompression failed')
+    throw new OpsError(`corrupt session log: zstd frame could not be decompressed (${detail})`, 409)
+  }
+}
+
 /**
  * 按 RFC 8878 计算一个 zstd 帧的精确结束偏移。
  * 魔数可能出现在压缩载荷内，因此不能用 Buffer.indexOf 定帧界。
@@ -264,7 +297,7 @@ export function readSessionFile(file) {
   let header = null
   let tornRecords = 0
   for (const f of frames) {
-    const text = zstdDecompressSync(buf.subarray(f.start, f.end)).toString('utf8')
+    const text = decompressFrame(buf.subarray(f.start, f.end)).toString('utf8')
     const found = collectHeaderAndEvents(text, events)
     tornRecords += found.tornRecords
     if (!header) header = found.header
@@ -303,7 +336,7 @@ export function readSessionHeader(file) {
     parsed = zstdFrameEnd(buf, 0)
   }
   if (parsed.error) throw new Error(`session log ${file}: ${parsed.error} header frame`)
-  const text = zstdDecompressSync(buf.subarray(0, parsed.end)).toString('utf8')
+  const text = decompressFrame(buf.subarray(0, parsed.end)).toString('utf8')
   for (const line of text.split('\n')) {
     const t = line.trim()
     if (!t) continue
@@ -937,7 +970,7 @@ export function readSessionPrefix(file, { maxFrames = 16, initialBytes = 1 << 20
   for (const f of frames) {
     if (framesRead >= maxFrames) break
     framesRead += 1
-    const found = collectHeaderAndEvents(zstdDecompressSync(buf.subarray(f.start, f.end)).toString('utf8'), events)
+    const found = collectHeaderAndEvents(decompressFrame(buf.subarray(f.start, f.end)).toString('utf8'), events)
     if (!header) header = found.header
   }
   return { header, events, framesRead, truncated: framesRead >= maxFrames }
@@ -973,7 +1006,7 @@ export async function readSessionFileAsync(file, { framesPerYield = 8, frameBudg
   let tornRecords = 0
   let framesSinceYield = 0
   for (const f of frames) {
-    const text = zstdDecompressSync(buf.subarray(f.start, f.end)).toString('utf8')
+    const text = decompressFrame(buf.subarray(f.start, f.end)).toString('utf8')
     const found = collectHeaderAndEvents(text, events)
     tornRecords += found.tornRecords
     if (!header) header = found.header
@@ -1030,22 +1063,30 @@ function countMessageRows(events) {
  * @param {number} start 候选帧起点（buf 内偏移）
  * @param {number} windowStart 窗口在文件里的起始偏移
  * @param {number} fileSize 读取时的文件大小
+ * @param {Set<number>} failed 已知无法走通到文件尾的起点（同一窗口内跨候选复用）
  * @returns {{frames:{start:number,end:number}[], tornTail:boolean, tornStart?:number}|null}
  */
-function walkTailFrameChain(buf, start, windowStart, fileSize) {
+function walkTailFrameChain(buf, start, windowStart, fileSize, failed) {
   const frames = []
   const endsAtFileEnd = windowStart + buf.length === fileSize
   let pos = start
+  const reject = at => {
+    failed.add(start)
+    for (const frame of frames) failed.add(frame.start)
+    if (Number.isSafeInteger(at)) failed.add(at)
+    return null
+  }
   for (;;) {
     if (pos === buf.length) return { frames, tornTail: false }
+    if (failed.has(pos)) return reject(pos)
     // 完整帧之后 1–3 字节残魔数：readSessionFile 同样保留完整帧（0.33.1）。
-    if (buf.length - pos < 4) return endsAtFileEnd ? { frames, tornTail: false } : null
+    if (buf.length - pos < 4) return endsAtFileEnd ? { frames, tornTail: false } : reject(pos)
     const parsed = zstdFrameEnd(buf, pos)
     if (parsed.error === 'truncated') {
       // 窗口没到文件尾 → 是「读窗口截断」，不是 torn tail，换候选。
-      return endsAtFileEnd ? { frames, tornTail: true, tornStart: pos } : null
+      return endsAtFileEnd ? { frames, tornTail: true, tornStart: pos } : reject(pos)
     }
-    if (parsed.error) return null
+    if (parsed.error) return reject(pos)
     frames.push({ start: pos, end: parsed.end })
     pos = parsed.end
   }
@@ -1060,9 +1101,14 @@ function walkTailFrameChain(buf, start, windowStart, fileSize) {
  * @returns {{start:number, frames:{start:number,end:number}[], tornTail:boolean, tornStart?:number}|null}
  */
 function locateTailFrames(buf, windowStart, fileSize) {
+  const failed = new Set()
   let at = buf.indexOf(ZSTD_MAGIC_BUF, 0)
   while (at !== -1) {
-    const chain = walkTailFrameChain(buf, at, windowStart, fileSize)
+    if (failed.has(at)) {
+      at = buf.indexOf(ZSTD_MAGIC_BUF, at + 1)
+      continue
+    }
+    const chain = walkTailFrameChain(buf, at, windowStart, fileSize, failed)
     if (chain) return { start: at, ...chain }
     at = buf.indexOf(ZSTD_MAGIC_BUF, at + 1)
   }
@@ -1091,7 +1137,7 @@ async function decodeTailFrames(buf, frames, framesPerYield) {
   let tornRecords = 0
   let framesSinceYield = 0
   for (const f of frames) {
-    const found = collectHeaderAndEvents(zstdDecompressSync(buf.subarray(f.start, f.end)).toString('utf8'), events)
+    const found = collectHeaderAndEvents(decompressFrame(buf.subarray(f.start, f.end)).toString('utf8'), events)
     tornRecords += found.tornRecords
     if (!header) header = found.header
     if (++framesSinceYield >= framesPerYield) {

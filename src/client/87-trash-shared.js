@@ -116,7 +116,25 @@
     async function fetchTrashEntries() {
       const r = await readOpsJson(await fetchWithTimeout('/api/message-ops/session/trash', undefined, __readTimeoutMs))
       if (!r.ok) throw opsError(r.status, r.data)
-      return Array.isArray(r.data.entries) ? r.data.entries : []
+      return normalizeTrashEntries(r.data.entries)
+    }
+
+    /**
+     * 过滤畸形回收站条目（0.80.6）：服务端响应 / 旧缓存里的 null、非对象、
+     * 缺少可操作 trashId 的条目会让 TrashRows 渲染抛错，或被当成可点击的死行。
+     * @param {*} entries 响应 `entries` 字段
+     * @returns {Array<object>}
+     */
+    function normalizeTrashEntries(entries) {
+      if (!Array.isArray(entries)) return []
+      return entries.filter(
+        item =>
+          item &&
+          typeof item === 'object' &&
+          !Array.isArray(item) &&
+          ((typeof item.trashId === 'string' && item.trashId !== '') ||
+            (typeof item.trashId === 'number' && Number.isFinite(item.trashId))),
+      )
     }
 
     /** POST restore；返回 readOpsJson 结果（调用方判 `ok`）。 */
@@ -300,7 +318,7 @@
      */
     function TrashRows(props) {
       const t = (props && props.t) || __t
-      const entries = Array.isArray(props && props.entries) ? props.entries : []
+      const entries = normalizeTrashEntries(props && props.entries)
       if (entries.length === 0) return React.createElement('div', { className: 'mopsEmpty' }, t('panel.trashEmpty'))
       return React.createElement(
         'div',

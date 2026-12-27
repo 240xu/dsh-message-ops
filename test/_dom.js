@@ -212,9 +212,16 @@ export class El {
 
 /** 选择器匹配（只覆盖生产代码用到的形态）。 */
 function matches(el, selector) {
-  const sel = String(selector || '').trim()
-  if (sel === '') return false
-  // 组合选择器（逗号）在测试里不需要：生产代码用单条
+  const raw = String(selector || '').trim()
+  if (raw === '') return false
+  // 0.80.6：生产代码的 userAnchors / removeUserActions / MO_SEL 使用逗号选择器列表，
+  // 假 DOM 也要按浏览器语义「任一分段命中即命中」，否则 fallback 路径在测试里恒 0 命中。
+  if (raw.includes(',')) {
+    return raw
+      .split(',')
+      .some(part => matches(el, part.trim()))
+  }
+  const sel = raw
   let m = sel.match(/^\[class\*="([^"]*)"\]$/)
   if (m) return String(el.className || '').includes(m[1])
   m = sel.match(/^\[([\w-]+)="([^"]*)"\]$/)

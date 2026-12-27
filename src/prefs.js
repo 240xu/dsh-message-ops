@@ -19,6 +19,8 @@ import { resolveDshHome } from './dsh-home.js'
 export const TRASH_LOCATIONS = Object.freeze(['settings', 'sidebar', 'floating'])
 /** 默认值：入口就在设置页里（默认不再显示右下角浮层胶囊）。 */
 export const DEFAULT_PREFS = Object.freeze({ v: 1, trashLocation: 'settings' })
+/** prefs 文件大小上限（合法偏好只有一行字段；超限按损坏处理，避免同步整份读入）。 */
+export const MAX_PREFS_BYTES = 64 * 1024
 
 /** 偏好文件路径（测试通过 DSH_HOME 隔离）。 */
 export function prefsPath() {
@@ -32,6 +34,17 @@ export function prefsPath() {
  */
 export function readPrefs() {
   const file = prefsPath()
+  try {
+    const info = fs.statSync(file)
+    if (!info.isFile() || info.size > MAX_PREFS_BYTES) {
+      console.warn('[message-ops] prefs file is invalid or too large, using defaults:', info.isFile() ? `${info.size} bytes` : 'not a regular file')
+      return { ...DEFAULT_PREFS }
+    }
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { ...DEFAULT_PREFS }
+    console.warn('[message-ops] prefs read failed:', String((err && err.message) || err))
+    return { ...DEFAULT_PREFS }
+  }
   let raw
   try {
     raw = fs.readFileSync(file, 'utf8')

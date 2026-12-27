@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.5
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.6
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,16 +50,17 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.5**：对齐并关闭 0.80.4 报告遗留——服务端 fold 全事件预算/正向 span 与 hidden
-> 同口径、`/stage/commit` 幂等指纹含 stage 代际、幂等结果深拷贝隔离；客户端 prefs 事件过滤、
-> partial 横幅复位、合并删除超时+成功广播、`derive-degraded` 搜索文案、重复 apply 清理归属；
-> 存储批量恢复请求子项重执行、谱系扫描截断告警、manifest 路径与 symlink 加固；端点闸覆盖合并
-> `/session-manager/api`；0.4 隔离真机浏览器复核。详见
-> [验证报告](docs/verification/2026-12-25-0.80.5-align-closure.md)。
+> **最新版本 0.80.6**：健壮性挖掘 + 动作栏对齐——回撤/铅笔按钮改走官方
+> `conversation.chat.user-actions` 槽（与 Copy 同行、位于 Copy 与 Branch 之间，随官方动作行同步渲染），
+> 旧宿主/缺行保留 DOM fallback 并自动迁移，不再晚加载或双行并存；修复损坏 zstd 帧 500、解压炸弹、
+> 尾窗 O(n²) 卡死、回收站根 symlink；修复 chunked 超大 body 413 变 ECONNRESET、管理端畸形 URL/500
+> 泄露/非对象 JSON、stage/prefs 超大文件、auth/metadata 异常外逸；修复客户端畸形行/响应白屏与错误态、
+> 旧环境超时、manager 崩溃等。详见
+> [验证报告](docs/verification/2026-12-27-0.80.6-robustness-user-actions.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.5 验证报告](docs/verification/2026-12-25-0.80.5-align-closure.md)。
-> 版本摘要按版本倒序 → [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.6 验证报告](docs/verification/2026-12-27-0.80.6-robustness-user-actions.md)。
+> 版本摘要按版本倒序 → [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -205,7 +206,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.5
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.6
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -279,7 +280,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.5
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.6
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2346,6 +2347,30 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.6 变更摘要
+
+- **回撤/铅笔按钮与官方动作栏**：注册官方 `conversation.chat.user-actions` 槽（id `message-ops-user-actions`，
+  order 20），React 与官方 `MessageIconActions` 同 commit 渲染回撤→铅笔按钮，位于 Copy 与 Branch 之间，
+  不再依赖 200ms 扫描后 append；槽按钮按 `messageId` 对应 seq 复用 `runUserRevert`/`runUserEdit`。
+  `slotOwnsHost` 在槽容器/槽按钮存在时禁止 DOM 注入重复；旧宿主无槽或槽不可用时保留 DOM fallback，
+  官方行晚到/React 替换时 `reconcileUserActionHost` 迁移/补回按钮并移除空 `.mopsUserActionsRow`。
+  `runUserRevert`/`runUserEdit` 支持 `sidOverride`（槽传入当前 sessionId）。
+- **极端会话加载**：损坏 zstd 帧/校验和统一映射 409 `corrupt session log`（不再 500）；解压上限
+  `min(512MB, max(16MB, 压缩帧×64))` 拦截解压炸弹；尾窗帧链定位复用失败起点，消除 ≥4 字节尾部垃圾下的
+  O(n²) 卡死；回收站根/条目目录 symlink 写/读/清理全路径 409 零副作用。
+- **用户乱用/API**：chunked 超大 body 排空剩余流后返回 413（不再 ECONNRESET）；管理端畸形 URL 400、
+  500 不回显原始错误/加 no-store+nosniff、拒绝非对象 JSON；stage 文件 ≤64KB 且 lstat 拒 symlink/非普通/
+  sessionId 与文件名一致；prefs ≤64KB 保留原文件回默认；host-meta storageDomain 访问异常降级；
+  BrowserAuth credentials 形状异常 fail-closed。
+- **客户端加载/渲染**：`/messages` 行表清洗（丢弃非对象/非法 seq、按 seq 去重）；`messages` 非数组抛错并
+  失效 memo；缺 `AbortController` 时 fetchWithTimeout/manager API 走 Promise.race 超时；stage 响应校验
+  kind/seq；manager `/list`/`/details`/`/agent-tools` 畸形响应清洗与可重试错误；回收站/marker/
+  pendingTurns 畸形条目过滤；manager 复制失败回退与 textarea 清理；ResizeObserver 缺/抛错降级；
+  RevertDock 恢复后切会话不污染新会话。
+- 测试：全量 1706 tests；修复 `perf-handfeel` 对 `runUserRevert` 新签名的抽取锚点；新增
+  `client-user-actions-slot.test.js`(9)、`extreme-load-robustness.test.js`(4)、`misuse-api-robustness.test.js`(12)、
+  `client-load-robustness.test.js`(13)。
 
 ## 0.80.5 变更摘要
 

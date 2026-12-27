@@ -678,6 +678,9 @@ window.__ModuleLoader__.load({
         .then(readOpsJson)
         .then(r => {
           if (!r.ok) throw opsError(r.status, r.data)
+          // 0.80.6：结构畸形的 200 响应不得进入 1s 读合并缓存，否则用户点「重试」
+          // 只会复用同一份坏数据、永远发不出新请求。
+          if (!Array.isArray(r.data.messages)) throw new Error('invalid messages response')
           entry.settled = true
           entry.at = Date.now()
           return r.data
@@ -786,12 +789,24 @@ window.__ModuleLoader__.load({
      */
     const mergePanelRows = (cached, data) => {
       const incoming = Array.isArray(data && data.messages) ? data.messages : []
-      if (!cached || !Array.isArray(cached.rows) || (data && data.full === true)) return incoming.slice()
+      // 响应行表清洗（0.80.6）：服务端响应是网络/版本边界。null/非对象行会让面板
+      // 选中/渲染直接抛错（React 无 error boundary → 整页白屏），缺 seq 或非整数
+      // seq 的行无法作为可操作坐标，重复 seq 会产生重复 key 与错误的目标行。
+      const cleanIncoming = rows => {
+        const bySeq = new Map()
+        for (const row of rows) {
+          if (!row || typeof row !== 'object' || Array.isArray(row)) continue
+          if (!Number.isSafeInteger(row.seq)) continue
+          bySeq.set(row.seq, row)
+        }
+        return Array.from(bySeq.values())
+      }
+      if (!cached || !Array.isArray(cached.rows) || (data && data.full === true)) return cleanIncoming(incoming)
       const bySeq = new Map()
       for (const row of cached.rows) if (row && Number.isSafeInteger(row.seq)) bySeq.set(row.seq, row)
       const removed = data && Array.isArray(data.removedSeqs) ? data.removedSeqs : []
       for (const seq of removed) bySeq.delete(seq)
-      for (const row of incoming) if (row && Number.isSafeInteger(row.seq)) bySeq.set(row.seq, row)
+      for (const row of cleanIncoming(incoming)) bySeq.set(row.seq, row)
       return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq)
     }
     /**
@@ -1878,6 +1893,25 @@ window.__ModuleLoader__.load({
       return status === 404 || status === 409 || status === 410
     }
 
+    /**
+     * 校验并归一服务端 stage 摘要（0.80.6）。
+     * 非对象 / 未知 kind / 非安全整数 seq 的响应一律视为「没有 stage」，
+     * 不得渲染待提交横幅、提交按钮或把未知 kind 当成 revert 叠加到行表。
+     * @param {*} stage 服务端 `stage` 字段
+     * @returns {object|null}
+     */
+    const normalizeStaged = stage => {
+      if (!stage || typeof stage !== 'object' || Array.isArray(stage)) return null
+      const kind = stage.kind === 'revert' || stage.kind === 'delete' || stage.kind === 'restore' ? stage.kind : null
+      if (!kind || !Number.isSafeInteger(stage.seq)) return null
+      return {
+        ...stage,
+        kind,
+        seq: stage.seq,
+        upToSeq: Number.isSafeInteger(stage.upToSeq) ? stage.upToSeq : null,
+      }
+    }
+
     function OpsPanel(props) {
       const t = (props && props.t) || __t
       useLocaleRevision()
@@ -2037,7 +2071,7 @@ window.__ModuleLoader__.load({
             setScrollTop(0)
             return
           }
-          if (!d.sessionId) return
+          if (typeof d.sessionId !== 'string' || d.sessionId === '') return
           const active = document.activeElement
           if (!panelRef.current || !panelRef.current.contains(active)) triggerRef.current = active
           loadSeqRef.current += 1
@@ -2045,7 +2079,11 @@ window.__ModuleLoader__.load({
           detailReq.current += 1
           searchSeqRef.current += 1
           clearRunningRechecks()
-          setTarget({ sessionId: d.sessionId, title: d.title || null, running: d.running === true })
+          setTarget({
+            sessionId: d.sessionId,
+            title: typeof d.title === 'string' ? d.title : null,
+            running: d.running === true,
+          })
           setOpen(true)
           setState('loading')
           setLoadError(null)
@@ -2133,8 +2171,9 @@ window.__ModuleLoader__.load({
             // 按全表算），`data` 仍是服务端响应（running/partial/session 从这里读）。
             const { data, rows: rawRows } = await loadPanelMessages(requestSid)
             if (requestId !== loadSeqRef.current) return
+            const dataStage = normalizeStaged(data && data.stage)
             // 0.66.2：stage 由服务端下发摘要、客户端本地叠加（不破坏 since 增量）。
-            const rows = applyStageToRows(rawRows, data && data.stage)
+            const rows = applyStageToRows(rawRows, dataStage)
             setMessages(rows)
             // 0.66.0：服务端是否支持 stage（决定走「即时 stage」还是「直接写」）。
             // 0.66.5（F18）：每次加载都**按响应重设**（不只在 true 时置位）——
@@ -2158,11 +2197,12 @@ window.__ModuleLoader__.load({
                   dropStaleStage()
                   return
                 }
-                if (r.data && r.data.stage) {
+                const serverStage = normalizeStaged(r.data && r.data.stage)
+                if (serverStage) {
                   setStaged(prev => {
                     // 本地更新的 stage 优先（服务端这份是更早的快照）
                     if (prev && prev.localAt && prev.localAt > probeAt) return prev
-                    return { ...r.data.stage, fromServer: true, sessionId: requestSid }
+                    return { ...serverStage, fromServer: true, sessionId: requestSid }
                   })
                 } else {
                   dropStaleStage()
@@ -2173,13 +2213,13 @@ window.__ModuleLoader__.load({
                 dropStaleStage()
               })
             // 多客户端/刷新后同步：服务端 stage 才是权威，本地按它重建横幅。
-            if (data && data.stage) {
+            if (dataStage) {
               setStaged(prev => {
                 if (prev && prev.localAt && prev.localAt > probeAt) return prev
                 return {
-                  kind: data.stage.kind,
-                  seq: data.stage.seq,
-                  upToSeq: data.stage.upToSeq,
+                  kind: dataStage.kind,
+                  seq: dataStage.seq,
+                  upToSeq: dataStage.upToSeq,
                   fromServer: true,
                   sessionId: requestSid,
                 }
@@ -2231,8 +2271,15 @@ window.__ModuleLoader__.load({
                 ? {
                     ...prev,
                     running: data.running === true,
-                    title: prev.title || (data.session && data.session.title) || null,
-                    expectedTitle: (data.session && data.session.confirmTitle) || prev.expectedTitle || prev.title || prev.sessionId,
+                    title:
+                      prev.title ||
+                      (data.session && typeof data.session.title === 'string' && data.session.title) ||
+                      null,
+                    expectedTitle:
+                      (data.session && typeof data.session.confirmTitle === 'string' && data.session.confirmTitle) ||
+                      prev.expectedTitle ||
+                      prev.title ||
+                      prev.sessionId,
                   }
                 : prev,
             )
@@ -2307,7 +2354,11 @@ window.__ModuleLoader__.load({
             .then(r => {
               if (cancelled || stamp !== searchSeqRef.current) return
               if (!r.ok) throw opsError(r.status, r.data)
-              setHits(Array.isArray(r.data.results) ? r.data.results : [])
+              setHits(
+                Array.isArray(r.data.results)
+                  ? r.data.results.filter(x => x && typeof x === 'object' && Number.isSafeInteger(x.seq))
+                  : [],
+              )
               setSearchError(null)
               setSearchPartial(
                 r.data.partial === true
@@ -2352,7 +2403,7 @@ window.__ModuleLoader__.load({
           const r = await readOpsJson(await fetchWithTimeout('/api/message-ops/session/trash', undefined, __readTimeoutMs))
           if (requestId !== trashSeqRef.current) return
           if (!r.ok) throw opsError(r.status, r.data)
-          setTrash(Array.isArray(r.data.entries) ? r.data.entries : [])
+          setTrash(normalizeTrashEntries(r.data.entries))
           setTrashError(null)
           setTrashState('ready')
         } catch (reason) {
@@ -2759,10 +2810,22 @@ window.__ModuleLoader__.load({
         if (!el) return undefined
         const measure = () => setViewport(el.clientHeight || 480)
         measure()
-        if (typeof ResizeObserver === 'undefined') return undefined
-        const ro = new ResizeObserver(measure)
-        ro.observe(el)
-        return () => ro.disconnect()
+        if (typeof ResizeObserver !== 'function') return undefined
+        let ro = null
+        try {
+          ro = new ResizeObserver(measure)
+          ro.observe(el)
+        } catch {
+          // 观察器构造/观察失败只影响自动测量，面板仍按初始 viewport 渲染。
+          return undefined
+        }
+        return () => {
+          try {
+            ro.disconnect()
+          } catch {
+            /* 已断开 */
+          }
+        }
       }, [open, tab, rows.length])
 
       useEffect(() => {
@@ -3288,7 +3351,7 @@ window.__ModuleLoader__.load({
 
       // 0.54.0：回收站专用入口下 target 为 null，所有渲染期 `target.*` 取值统一走它。
       const targetRunning = !!(target && target.running === true)
-      const pickedLive = picked ? messages.find(m => m.seq === picked.seq) || picked : null
+      const pickedLive = picked ? messages.find(m => m && m.seq === picked.seq) || picked : null
       // 0.52.0：尾窗只读模式下所有写动作禁用（服务端会 413）。
       const canAct = !busy && !targetRunning && !partialInfo && pickedLive && !pickedLive.shadowed && pickedLive.editShadowed !== true
       // 0.20.0（bug-hunt H-1 / M-3）：AI 消息回滚已在 0.19.0 从动作区下线
@@ -3296,7 +3359,9 @@ window.__ModuleLoader__.load({
       // 「能回滚 AI 消息却静默不回填」的旁路，故回滚按钮同样限定为用户消息。
       // 删除按钮仍用 canAct —— 删单条 AI 消息是合理能力，不受此限。
       const canRevert = canAct && pickedLive && pickedLive.role === 'user'
-      const revertImpact = pickedLive ? messages.filter(m => m.role !== 'system' && !m.shadowed && m.seq >= pickedLive.seq) : []
+      const revertImpact = pickedLive
+        ? messages.filter(m => m && m.role !== 'system' && !m.shadowed && m.seq >= pickedLive.seq)
+        : []
       const revertCount = revertImpact.length
       const revertVisibleCount = revertImpact.filter(m => m.visible).length
       const revertEnd = revertImpact.reduce((max, m) => Math.max(max, m.seq), pickedLive ? pickedLive.seq : 0)
@@ -5598,10 +5663,39 @@ window.__ModuleLoader__.load({
     function fetchWithTimeout(url, init, timeoutMs, fetchImpl) {
       const limit = Number.isSafeInteger(timeoutMs) ? timeoutMs : 15000
       const doFetch = typeof fetchImpl === 'function' ? fetchImpl : fetch
-      if (typeof AbortController !== 'function') return doFetch(url, init)
-      const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), limit)
-      return doFetch(url, Object.assign({}, init, { signal: controller.signal })).finally(() => clearTimeout(timer))
+      const controller = typeof AbortController === 'function' ? new AbortController() : null
+      const requestInit = controller ? Object.assign({}, init, { signal: controller.signal }) : init
+      let timedOut = false
+      let timer = null
+      // 0.80.6：缺少 AbortController 的旧环境也必须超时返回 —— 旧实现直接返回
+      // 裸 fetch，后端挂起时列表/搜索/详情会永久 loading。用 Promise.race 兜底，
+      // 有 AbortController 时仍照常 abort（保留既有 signal 行为）。
+      const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true
+          if (controller) {
+            try {
+              controller.abort()
+            } catch {
+              /* abort 失败仍由 race 拒绝 */
+            }
+          }
+          const err = new Error('request timed out')
+          err.name = 'AbortError'
+          err.code = 'ABORT_ERR'
+          reject(err)
+        }, limit)
+      })
+      let request
+      try {
+        request = Promise.resolve(doFetch(url, requestInit))
+      } catch (err) {
+        request = Promise.reject(err)
+      }
+      return Promise.race([request, timeoutPromise]).finally(() => {
+        if (timer !== null) clearTimeout(timer)
+        if (timedOut) request.catch(() => {})
+      })
     }
 
     /**
@@ -6240,6 +6334,8 @@ window.__ModuleLoader__.load({
       return (
         (msgs || [])
           .filter(isActiveMarker)
+          // 0.80.6：非安全整数 seq 的 marker 无法作为可操作坐标（恢复会 POST 空 seq）。
+          .filter(m => Number.isSafeInteger(m.seq))
           // 0.14.0：排掉「自噬 marker」—— 它的 replace 区间恰好覆盖**另一条 marker**
           // （典型是 `startSeq === endSeq === 前一条 marker 的 seq`，content 为空）。
           // 这种记录不是用户做过的回滚，是旧版 dock 拿 marker 当目标留下的残迹；
@@ -6331,7 +6427,8 @@ window.__ModuleLoader__.load({
       const markersRenderable = Array.isArray(markers)
         ? markers.some(
             m =>
-              (Array.isArray(m.pendingTurns) && m.pendingTurns.length > 0) ||
+              (Array.isArray(m.pendingTurns) &&
+                m.pendingTurns.some(t => t && typeof t === 'object' && Number.isSafeInteger(t.upTo))) ||
               !!(m.range && Number.isSafeInteger(m.range.startSeq)),
           )
         : false
@@ -6700,6 +6797,8 @@ window.__ModuleLoader__.load({
             // F8：本地先摘掉这一行（给即时反馈，且重拉失败时不留下可点的死行）。
             setMarkers(prev => (prev ? prev.filter(m => m.seq !== row.seq) : prev))
             const fresh = await fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sessionId)).catch(() => null)
+            // 0.80.6：等待期间用户可能已切到别的会话；旧会话的 marker 不得写进新会话视图。
+            if (bareSessionId(__currentSessionId) !== bareSessionId(sessionId)) return
             if (fresh && fresh.ok) setMarkers(activeMarkers(fresh.messages || []))
             else loadRef.current()
           })
@@ -6820,13 +6919,19 @@ window.__ModuleLoader__.load({
         // 直接标出来，别让用户以为它是一轮真实对话。
         const span = rng ? (rng.endSeq > rng.startSeq ? 'seq ' + rng.startSeq + '..' + rng.endSeq : '#' + rng.startSeq) : ''
         const rangeSnippet = span
-        if (Array.isArray(mk.pendingTurns) && mk.pendingTurns.length > 0) {
-          for (const t of mk.pendingTurns) {
+        // 0.80.6：pendingTurns 来自网络响应，非法项（null/非对象/缺安全整数 upTo）
+        // 会让渲染抛错或生成点了就失败的死行 —— 跳过它们，只渲染可恢复的轮。
+        const pendingTurns = Array.isArray(mk.pendingTurns)
+          ? mk.pendingTurns.filter(t => t && typeof t === 'object' && Number.isSafeInteger(t.upTo))
+          : []
+        if (pendingTurns.length > 0) {
+          for (const t of pendingTurns) {
+            const preview = String(t.preview == null ? '' : t.preview)
             dockRows.push({
               seq: mk.seq,
               upTo: t.upTo,
-              preview: t.preview,
-              snippet: t.preview + (t.count > 1 ? ' (+' + (t.count - 1) + ')' : ''),
+              preview,
+              snippet: preview + (Number.isSafeInteger(t.count) && t.count > 1 ? ' (+' + (t.count - 1) + ')' : ''),
             })
           }
         } else if (rng) {
@@ -6984,6 +7089,74 @@ window.__ModuleLoader__.load({
     // 官方用户消息的动作行 = .xzv4MW_actions（含 Copy，height28，位于消息下方 16px），
     // 可见性由宿主 [data-actions-reveal] 控制。把按钮 append 进该行、与 Copy 同级同层，
     // 可见性天然继承宿主动作行（不再自己玩 hover）。0.6.0 的 absolute 覆盖教训见 README「历史事故记录」#2。
+    //
+    // 0.80.6：0.3.0-rc.3 / 0.4.0 宿主在官方动作行 Copy 与 Branch 之间提供了
+    // `conversation.chat.user-actions` 槽（owner 传 durable { messageId }）。
+    // 槽可用时按钮由 React 随官方栏同步渲染，不再依赖 200ms 后的 DOM 扫描；
+    // 旧宿主（无该槽声明，inject 不回调）与 steering 行继续走下面的 DOM 注入 fallback。
+    const USER_ACTIONS_SLOT = 'conversation.chat.user-actions'
+    const USER_ACTIONS_SLOT_ID = 'message-ops-user-actions'
+    var __mopsUserActionsSlotAvailable = false
+    var __mopsSlotRunRevert = null
+    var __mopsSlotRunEdit = null
+    var __mopsRequestScan = null
+
+    /**
+     * 官方 `conversation.chat.user-actions` 条目：与 Copy / Branch 同排渲染
+     * 回撤（左）与铅笔（右）。点击仍走注入器闭包里的 `runUserRevert` /
+     * `runUserEdit`（同一套配对、busy、就地编辑链路），不另造第二条路径。
+     */
+    function UserActionsSlot(props) {
+      const messageId = props && props.messageId
+      const t = (props && props.t) || __t
+      useLocaleRevision()
+      useEffect(() => {
+        if (typeof __mopsRequestScan === 'function') __mopsRequestScan()
+      }, [messageId, props && props.sessionId])
+      if (messageId === undefined || messageId === null || messageId === '') return null
+      const click = (kind, e) => {
+        if (e && typeof e.preventDefault === 'function') e.preventDefault()
+        if (e && typeof e.stopPropagation === 'function') e.stopPropagation()
+        const btn = e && e.currentTarget
+        if (!btn || btn.disabled) return
+        const block = typeof btn.closest === 'function' ? btn.closest('[data-chat-node-key]') : null
+        if (!block) return
+        const sid = props && props.sessionId
+        if (kind === 'revert') {
+          if (typeof __mopsSlotRunRevert === 'function') __mopsSlotRunRevert(btn, block, sid)
+        } else if (typeof __mopsSlotRunEdit === 'function') {
+          __mopsSlotRunEdit(btn, block, sid)
+        }
+      }
+      const revertSvg =
+        '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9" stroke="currentColor" stroke-width="1.2"/><path d="M2.2 2.8v3h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+      const editSvg =
+        '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="none"><path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M11.9 1.4a1.6 1.6 0 0 1 2.3 0l.4.4a1.6 1.6 0 0 1 0 2.3l-1 1-2.7-2.7 1-1ZM9.8 3.5l2.7 2.7-6.9 6.9a1 1 0 0 1-.4.2l-2.6.7a.5.5 0 0 1-.6-.6l.7-2.6a1 1 0 0 1 .2-.4l6.9-6.9Z"/></svg>'
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement('button', {
+          type: 'button',
+          className: 'mopsUserRevert',
+          'data-mops-slot': '1',
+          'data-mops-first': '1',
+          title: t('slot.revertPrivacyHint'),
+          'aria-label': t('slot.revert'),
+          onClick: e => click('revert', e),
+          dangerouslySetInnerHTML: { __html: revertSvg },
+        }),
+        React.createElement('button', {
+          type: 'button',
+          className: 'mopsUserEdit',
+          'data-mops-slot': '1',
+          title: t('slot.editHint'),
+          'aria-label': t('slot.edit'),
+          onClick: e => click('edit', e),
+          dangerouslySetInnerHTML: { __html: editSvg },
+        }),
+      )
+    }
+
     function installUserRevertInjector() {
       // 0.48.2（HMR 回归）：安装标记按**模块实例**判重，不再是布尔。
       // 同模块重复 apply（profile 重复 insert / 测试重复调用）→ 直接复用；
@@ -7638,8 +7811,8 @@ window.__ModuleLoader__.load({
         const seq = Number(text)
         return Number.isSafeInteger(seq) ? seq : null
       }
-      var runUserRevert = (btn, block) => {
-        const rawSid = __currentSessionId
+      var runUserRevert = (btn, block, sidOverride) => {
+        const rawSid = sidOverride || __currentSessionId
         if (!rawSid) return
         btn.disabled = true
         if (btn && btn.setAttribute) btn.setAttribute('data-mops-busy', '1')
@@ -7767,6 +7940,84 @@ window.__ModuleLoader__.load({
         host.className = 'mopsUserActionsRow'
         block.appendChild(host)
         return { host: host, created: true }
+      }
+
+      var hasClassToken = (el, token) =>
+        String((el && el.className) || '')
+          .split(/\s+/)
+          .includes(token)
+      var insideNode = (el, root) => {
+        let n = el
+        while (n) {
+          if (n === root) return true
+          n = n.parentElement || n._parent || null
+        }
+        return false
+      }
+      /**
+       * 0.80.6：官方槽可用且该动作行里有槽挂载点/槽按钮时，按钮由 React 管；
+       * DOM 注入不得在官方行里再塞一份（否则 React 槽与 DOM 注入会各渲染一对）。
+       * steering 行的 extraActions 为 null（无槽容器）→ 仍走 DOM fallback。
+       */
+      var slotOwnsHost = host => {
+        if (__mopsUserActionsSlotAvailable !== true || !host || typeof host.querySelector !== 'function') return false
+        if (host.querySelector('[data-mops-slot="1"]')) return true
+        if (host.querySelector('[data-slot="' + USER_ACTIONS_SLOT + '"]')) return true
+        return false
+      }
+      /**
+       * 0.80.6：把已有按钮迁移/去重到官方动作行，并移除空的 `.mopsUserActionsRow`。
+       * 场景：
+       *   · 官方 Copy 行动作行晚于首次 scan 挂载：旧自建行里的按钮搬进官方行；
+       *   · React 重渲染后同时出现槽按钮与旧 DOM 按钮：优先保留槽按钮，删重复；
+       *   · 宿主替换动作行节点：新行没有按钮，由 ensureBtn/ensureEditBtn 重新创建。
+       * 无官方行动作行时不做任何事（保留自建行 fallback）。
+       */
+      var reconcileUserActionHost = block => {
+        if (!block || typeof block.querySelectorAll !== 'function') return
+        let host = block.querySelector('[class*="' + HOST_CLS.actions + '"]')
+        if (!host) {
+          for (const el of block.querySelectorAll('[class*="_actions"]')) {
+            if (isCredibleActionsRow(el, block)) {
+              host = el
+              break
+            }
+          }
+        }
+        if (!host) return
+        const collect = cls => Array.from(block.querySelectorAll('.' + cls))
+        const pick = (all, hostEl) => {
+          const inHost = all.filter(el => insideNode(el, hostEl))
+          const slot = inHost.find(el => el.getAttribute && el.getAttribute('data-mops-slot') === '1')
+          if (slot) return slot
+          if (inHost.length > 0) return inHost[0]
+          return all[0] || null
+        }
+        const allReverts = collect('mopsUserRevert')
+        const allEdits = collect('mopsUserEdit')
+        const revert = pick(allReverts, host)
+        const edit = pick(allEdits, host)
+        if (revert && !insideNode(revert, host)) host.appendChild(revert)
+        if (edit && !insideNode(edit, host)) host.appendChild(edit)
+        if (revert && edit) {
+          const pr = revert.parentElement || revert._parent
+          const pe = edit.parentElement || edit._parent
+          if (pr && pr === pe && pr.insertBefore && typeof pr.children !== 'undefined') {
+            const atR = Array.prototype.indexOf.call(pr.children, revert)
+            const atE = Array.prototype.indexOf.call(pr.children, edit)
+            if (atR > atE) pr.insertBefore(revert, edit)
+          }
+        }
+        for (const el of allReverts) {
+          if (el !== revert && typeof el.remove === 'function') el.remove()
+        }
+        for (const el of allEdits) {
+          if (el !== edit && typeof el.remove === 'function') el.remove()
+        }
+        for (const el of block.querySelectorAll('[class*="mopsUserActionsRow"]')) {
+          if (el === host || hasClassToken(el, 'mopsPendingActionsRow') || insideNode(el, host)) continue
+          if (typeof el.remove === 'function') el.remove()
+        }
       }
 
       // ═══ 0.79.0 · pending steering 气泡撤回入口 ═══════════════════════════════
@@ -8053,10 +8304,15 @@ window.__ModuleLoader__.load({
       var ensureEditBtn = block => {
         const { host } = ensureActionsHost(block)
         const existing = host.querySelector('.mopsUserEdit')
-        if (existing) return existing
+        if (existing) {
+          syncEnabled(block, existing)
+          return existing
+        }
+        if (slotOwnsHost(host)) return null
         const btn = document.createElement('button')
         btn.type = 'button'
         btn.className = 'mopsUserEdit'
+        btn.setAttribute('data-mops-dom', '1')
         btn.title = __t('slot.editHint')
         btn.setAttribute('aria-label', __t('slot.edit'))
         // 铅笔：官方 edit-outline 的几何（与分支图标同为 fill 几何，不用 stroke）
@@ -8082,8 +8338,8 @@ window.__ModuleLoader__.load({
        * 不发任何写请求、不改草稿。真正的写操作全在 `sendEditAndResend` 里，
        * 由用户在编辑框里点「保存并发送」才触发。
        */
-      var runUserEdit = (btn, block) => {
-        const sid = __currentSessionId
+      var runUserEdit = (btn, block, sidOverride) => {
+        const sid = sidOverride || __currentSessionId
         if (!sid) return
         // 0.80.2（P1-3）：保存中的编辑器不得被切换/收起（它还有在途发送）。
         if (inlineEdit && typeof inlineEdit.isSaving === 'function' && inlineEdit.isSaving() === true) return
@@ -8134,10 +8390,15 @@ window.__ModuleLoader__.load({
         // 官方动作行（含 Copy）：把按钮放到这一行里，与 Copy 同级
         const { host } = ensureActionsHost(block)
         let btn = host.querySelector('.mopsUserRevert')
-        if (btn) return btn
+        if (btn) {
+          syncEnabled(block, btn)
+          return btn
+        }
+        if (slotOwnsHost(host)) return null
         btn = document.createElement('button')
         btn.type = 'button'
         btn.className = 'mopsUserRevert'
+        btn.setAttribute('data-mops-dom', '1')
         // 0.21.0：行内回滚按钮不经过面板确认框，隐私告知必须挂在这里（hover 可见）
         btn.title = __t('slot.revertPrivacyHint')
         btn.setAttribute('aria-label', __t('slot.revert'))
@@ -8181,6 +8442,7 @@ window.__ModuleLoader__.load({
         // 0.23.0：行内 fork 按钮已删 —— dsh 官方在 AI 回合尾部已有
         // sessions.fork（conversation.chat.assistant-actions / TurnTailNodeView）。
         // 分叉能力统一由官方按钮 + 面板 branch（同样走官方 sessions.fork）承担。
+        reconcileUserActionHost(block)
         const first = ensureBtn(block)
         ensureEditBtn(block)
         // 宿主重建动作行后旧按钮可能被替换：保证标记只落在第一颗上
@@ -8193,6 +8455,7 @@ window.__ModuleLoader__.load({
           }
           if (!marked) first.setAttribute('data-mops-first', '1')
         }
+        syncBlockButtons(block)
       }
       // 0.9.7（P0-2 读合并）/ 0.25.0（手感）：写操作后的兜底刷新 = **一次**真网络请求。
       //
@@ -8307,6 +8570,19 @@ window.__ModuleLoader__.load({
           /* 注入失败不影响会话 */
         }
       }
+      var slotRequestScan = () => {
+        if (!disposed) scan()
+      }
+      var slotRunRevert = (btn, block, sid) => runUserRevert(btn, block, sid)
+      var slotRunEdit = (btn, block, sid) => runUserEdit(btn, block, sid)
+      __mopsRequestScan = slotRequestScan
+      __mopsSlotRunRevert = slotRunRevert
+      __mopsSlotRunEdit = slotRunEdit
+      disposers.push(() => {
+        if (__mopsRequestScan === slotRequestScan) __mopsRequestScan = null
+        if (__mopsSlotRunRevert === slotRunRevert) __mopsSlotRunRevert = null
+        if (__mopsSlotRunEdit === slotRunEdit) __mopsSlotRunEdit = null
+      })
       // 触发：hover / 滚动 / DOM 变化 / 变更事件
       var onMouseover = e => {
         try {
@@ -9273,20 +9549,42 @@ window.__ModuleLoader__.load({
      * @returns nothing; rejects when the browser denies both paths.
      */
     async function copyText(text) {
-      if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined && typeof navigator.clipboard.writeText === 'function') {
-        await navigator.clipboard.writeText(text)
-        return
+      const value = String(text)
+      let clipboardError = null
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator &&
+        navigator.clipboard !== undefined &&
+        typeof navigator.clipboard.writeText === 'function'
+      ) {
+        try {
+          await navigator.clipboard.writeText(value)
+          return
+        } catch (error) {
+          // 权限拒绝/非安全上下文：继续尝试旧式 execCommand 兜底。
+          clipboardError = error
+        }
       }
-      if (typeof document === 'undefined') throw new Error('clipboard unavailable')
+      if (typeof document === 'undefined' || !document.body) {
+        throw clipboardError || new Error('clipboard unavailable')
+      }
       const area = document.createElement('textarea')
-      area.value = text
+      area.value = value
       area.style.position = 'fixed'
       area.style.opacity = '0'
       document.body.appendChild(area)
-      area.select()
-      const copied = document.execCommand('copy')
-      area.remove()
-      if (!copied) throw new Error('copy refused')
+      try {
+        if (typeof area.select === 'function') area.select()
+        const copied = typeof document.execCommand === 'function' && document.execCommand('copy')
+        if (!copied) throw clipboardError || new Error('copy refused')
+      } finally {
+        try {
+          if (typeof area.remove === 'function') area.remove()
+          else document.body.removeChild(area)
+        } catch {
+          /* 已移除 */
+        }
+      }
     }
 
     /**
@@ -9296,15 +9594,36 @@ window.__ModuleLoader__.load({
      * @returns the `value` of the success envelope.
      */
     async function api(method, payload) {
-      const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS)
+      // 0.80.6：旧环境没有 AbortController 时仍须有超时（Promise.race 兜底），
+      // 不能因为构造器缺失让所有 manager API 直接抛错。
+      const controller = typeof AbortController === 'function' ? new AbortController() : null
+      let timedOut = false
+      let timer = null
+      const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true
+          if (controller) {
+            try {
+              controller.abort()
+            } catch {
+              /* abort 失败仍由 race 拒绝 */
+            }
+          }
+          const error = new Error('request timed out')
+          error.name = 'AbortError'
+          reject(error)
+        }, API_TIMEOUT_MS)
+      })
+      let request = null
       try {
-        const response = await fetch(API_BASE + method, {
+        const init = {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(payload ?? {}),
-          signal: controller.signal,
-        })
+        }
+        if (controller) init.signal = controller.signal
+        request = Promise.resolve(fetch(API_BASE + method, init))
+        const response = await Promise.race([request, timeoutPromise])
         let body = null
         try {
           body = await response.json()
@@ -9324,7 +9643,19 @@ window.__ModuleLoader__.load({
         if (error && error.name === 'AbortError') throw new Error(translate('errorTimeout'))
         throw error
       } finally {
-        clearTimeout(timer)
+        if (timer !== null) clearTimeout(timer)
+        if (timedOut && request) request.catch(() => {})
+      }
+    }
+
+    /** 校验并清洗 `agent-tools` 响应（0.80.6）：缺 tools 数组视为不可用而非渲染崩溃。 */
+    function normalizeAgentTools(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.tools)) {
+        throw new Error('invalid agent-tools response')
+      }
+      return {
+        ...value,
+        tools: value.tools.filter(tool => tool && typeof tool === 'object' && typeof tool.id === 'string'),
       }
     }
 
@@ -9746,8 +10077,12 @@ window.__ModuleLoader__.load({
         [translate('toolCalls'), stats.toolCalls ?? 0],
       ]
       const toolEntries = Object.entries(stats.toolCounts ?? {}).sort((a, b) => b[1] - a[1])
-      const fetches = Array.isArray(stats.fetches) ? stats.fetches : []
-      const files = Array.isArray(details.files) ? details.files : []
+      const fetches = Array.isArray(stats.fetches)
+        ? stats.fetches.filter(fetch => fetch && typeof fetch === 'object')
+        : []
+      const files = Array.isArray(details.files)
+        ? details.files.filter(file => file && typeof file === 'object' && typeof file.path === 'string' && file.path !== '')
+        : []
       const lineage = details.lineage ?? {}
       const toggleFile = (path) => {
         setSelectedFiles((previous) => {
@@ -9925,7 +10260,10 @@ window.__ModuleLoader__.load({
         let cancelled = false
         setAgentTools(null)
         api('agent-tools')
-          .then((value) => { if (!cancelled) setAgentTools(value) })
+          .then((value) => {
+            const normalized = normalizeAgentTools(value)
+            if (!cancelled) setAgentTools(normalized)
+          })
           .catch((reason) => {
             if (!cancelled) setAgentTools({ available: false, tools: [], reason: reason instanceof Error ? reason.message : String(reason) })
           })
@@ -9967,7 +10305,12 @@ window.__ModuleLoader__.load({
         setError(null)
         try {
           const value = await api('list')
-          const list = Array.isArray(value?.sessions) ? value.sessions : []
+          if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.sessions)) {
+            throw new Error('invalid session list response')
+          }
+          const list = value.sessions.filter(
+            row => row && typeof row === 'object' && !Array.isArray(row) && typeof row.id === 'string' && row.id !== '',
+          )
           setRows(list)
           setPhase('ready')
         } catch (reason) {
@@ -10085,7 +10428,7 @@ window.__ModuleLoader__.load({
         setAgentToolBusy(tool.id)
         try {
           const value = await api('set-agent-tool', { id: tool.id, enabled })
-          setAgentTools(value)
+          setAgentTools(normalizeAgentTools(value))
           emitToast(translate(enabled ? 'agentToolEnabledToast' : 'agentToolDisabledToast', { tool: tool.tool }))
         } catch (reason) {
           const message = reason instanceof Error ? reason.message : String(reason)
@@ -11255,7 +11598,25 @@ window.__ModuleLoader__.load({
     async function fetchTrashEntries() {
       const r = await readOpsJson(await fetchWithTimeout('/api/message-ops/session/trash', undefined, __readTimeoutMs))
       if (!r.ok) throw opsError(r.status, r.data)
-      return Array.isArray(r.data.entries) ? r.data.entries : []
+      return normalizeTrashEntries(r.data.entries)
+    }
+
+    /**
+     * 过滤畸形回收站条目（0.80.6）：服务端响应 / 旧缓存里的 null、非对象、
+     * 缺少可操作 trashId 的条目会让 TrashRows 渲染抛错，或被当成可点击的死行。
+     * @param {*} entries 响应 `entries` 字段
+     * @returns {Array<object>}
+     */
+    function normalizeTrashEntries(entries) {
+      if (!Array.isArray(entries)) return []
+      return entries.filter(
+        item =>
+          item &&
+          typeof item === 'object' &&
+          !Array.isArray(item) &&
+          ((typeof item.trashId === 'string' && item.trashId !== '') ||
+            (typeof item.trashId === 'number' && Number.isFinite(item.trashId))),
+      )
     }
 
     /** POST restore；返回 readOpsJson 结果（调用方判 `ok`）。 */
@@ -11439,7 +11800,7 @@ window.__ModuleLoader__.load({
      */
     function TrashRows(props) {
       const t = (props && props.t) || __t
-      const entries = Array.isArray(props && props.entries) ? props.entries : []
+      const entries = normalizeTrashEntries(props && props.entries)
       if (entries.length === 0) return React.createElement('div', { className: 'mopsEmpty' }, t('panel.trashEmpty'))
       return React.createElement(
         'div',
@@ -11666,6 +12027,21 @@ window.__ModuleLoader__.load({
           MsgSlotActions,
         ),
       )
+      // 0.80.6：官方用户消息动作槽（0.3.0-rc.3 / 0.4.0 在 Copy 与 Branch 之间渲染
+      // extraActions）。槽声明存在时 inject 才回调；旧宿主无该槽 -> 不回调，
+      // 继续走 80-inject 的 DOM 注入 fallback。
+      ctx.slots.inject(USER_ACTIONS_SLOT, () => {
+        __mopsUserActionsSlotAvailable = true
+        return ctx.slots.register(
+          {
+            name: USER_ACTIONS_SLOT,
+            id: USER_ACTIONS_SLOT_ID,
+            order: 20,
+            ...(__locale ? { locale: NS } : {}),
+          },
+          UserActionsSlot,
+        )
+      })
       // 0.4.0：composer 上方回撤 dock（0.1.x 无此槽自动 no-op）
       // slot 按 priority→order 升序渲染，order 越大越靠近输入卡。
       // 官方/已装 dock 现状：Todo 0、Forge 5、Goal 10、Queue 20、Timeline 20；

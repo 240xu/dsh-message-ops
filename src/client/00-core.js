@@ -665,6 +665,9 @@
         .then(readOpsJson)
         .then(r => {
           if (!r.ok) throw opsError(r.status, r.data)
+          // 0.80.6：结构畸形的 200 响应不得进入 1s 读合并缓存，否则用户点「重试」
+          // 只会复用同一份坏数据、永远发不出新请求。
+          if (!Array.isArray(r.data.messages)) throw new Error('invalid messages response')
           entry.settled = true
           entry.at = Date.now()
           return r.data
@@ -773,12 +776,24 @@
      */
     const mergePanelRows = (cached, data) => {
       const incoming = Array.isArray(data && data.messages) ? data.messages : []
-      if (!cached || !Array.isArray(cached.rows) || (data && data.full === true)) return incoming.slice()
+      // 响应行表清洗（0.80.6）：服务端响应是网络/版本边界。null/非对象行会让面板
+      // 选中/渲染直接抛错（React 无 error boundary → 整页白屏），缺 seq 或非整数
+      // seq 的行无法作为可操作坐标，重复 seq 会产生重复 key 与错误的目标行。
+      const cleanIncoming = rows => {
+        const bySeq = new Map()
+        for (const row of rows) {
+          if (!row || typeof row !== 'object' || Array.isArray(row)) continue
+          if (!Number.isSafeInteger(row.seq)) continue
+          bySeq.set(row.seq, row)
+        }
+        return Array.from(bySeq.values())
+      }
+      if (!cached || !Array.isArray(cached.rows) || (data && data.full === true)) return cleanIncoming(incoming)
       const bySeq = new Map()
       for (const row of cached.rows) if (row && Number.isSafeInteger(row.seq)) bySeq.set(row.seq, row)
       const removed = data && Array.isArray(data.removedSeqs) ? data.removedSeqs : []
       for (const seq of removed) bySeq.delete(seq)
-      for (const row of incoming) if (row && Number.isSafeInteger(row.seq)) bySeq.set(row.seq, row)
+      for (const row of cleanIncoming(incoming)) bySeq.set(row.seq, row)
       return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq)
     }
     /**
