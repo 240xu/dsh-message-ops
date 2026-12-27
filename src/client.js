@@ -261,6 +261,19 @@ window.__ModuleLoader__.load({
      */
     const PANEL_MESSAGES_CACHE_MAX = 8
     const PANEL_TEXT_CACHE_MAX = 400
+    /**
+     * 0.80.10：条数上限之外再按估算字节封顶（行表每行文本可达 MB 级，仅 8 条
+     * 仍可能常驻几十 MB）。估算口径与 server 派生缓存一致：字符串按 UTF-16
+     * 上限 2 字节/字符 + 固定开销，只做一次长度/行数扫描，不序列化。
+     */
+    const PANEL_TEXT_CACHE_MAX_BYTES = 48 * 1024 * 1024
+    const PANEL_MESSAGES_CACHE_MAX_BYTES = 96 * 1024 * 1024
+    const PANEL_TEXT_ENTRY_OVERHEAD_BYTES = 64
+    const PANEL_MESSAGES_ENTRY_OVERHEAD_BYTES = 256
+    const PANEL_MESSAGE_ROW_OVERHEAD_BYTES = 128
+    /** 可注入预算（仅测试钩子改；生产固定用上面的默认值）。 */
+    let __panelTextBudgetBytes = PANEL_TEXT_CACHE_MAX_BYTES
+    let __panelMessagesBudgetBytes = PANEL_MESSAGES_CACHE_MAX_BYTES
     /** 写入并维持上限（Map 的插入序即使用序；命中时不重排，简单足够）。 */
     const capMap = (map, max) => {
       while (map.size > max) {
@@ -269,7 +282,53 @@ window.__ModuleLoader__.load({
         map.delete(oldest)
       }
     }
+    /** 文本缓存条目估算字节（长度 O(1)）。 */
+    const estimatePanelTextBytes = text =>
+      typeof text === 'string' ? text.length * 2 + PANEL_TEXT_ENTRY_OVERHEAD_BYTES : 0
+    /** 单行行表估算字节：行壳 + 文本字段长度（不做 JSON 序列化）。 */
+    const estimatePanelRowBytes = row => {
+      if (!row || typeof row !== 'object') return PANEL_MESSAGE_ROW_OVERHEAD_BYTES
+      let bytes = PANEL_MESSAGE_ROW_OVERHEAD_BYTES
+      for (const key of ['type', 'role', 'id', 'snippet', 'fullText', 'sourceKind']) {
+        const value = row[key]
+        if (typeof value === 'string') bytes += 16 + value.length * 2
+      }
+      if (row.range) bytes += 64
+      if (Array.isArray(row.pendingTurns)) {
+        bytes += 48 * row.pendingTurns.length
+        for (const turn of row.pendingTurns) {
+          if (turn && typeof turn.preview === 'string') bytes += 16 + turn.preview.length * 2
+        }
+      }
+      return bytes
+    }
+    /** 行表缓存条目估算字节（单趟扫描；缓存条目不可变后只算一次）。 */
+    const estimatePanelMessagesEntryBytes = entry => {
+      let bytes = PANEL_MESSAGES_ENTRY_OVERHEAD_BYTES
+      const rows = entry && Array.isArray(entry.rows) ? entry.rows : []
+      for (let i = 0; i < rows.length; i++) bytes += estimatePanelRowBytes(rows[i])
+      return bytes
+    }
     var __panelTextCache = new Map()
+    /** 文本缓存超字节预算时按 LRU 淘汰最旧条目（pinKey=刚写入的条目永不淘汰）。 */
+    const trimPanelTextCache = pinKey => {
+      let bytes = 0
+      for (const text of __panelTextCache.values()) bytes += estimatePanelTextBytes(text)
+      while (bytes > __panelTextBudgetBytes && __panelTextCache.size > 1) {
+        let victimKey = null
+        let victimText = null
+        for (const [key, text] of __panelTextCache) {
+          if (key === pinKey) continue
+          victimKey = key
+          victimText = text
+          break
+        }
+        if (victimKey === null) break
+        __panelTextCache.delete(victimKey)
+        __panelTextMeta.delete(victimKey)
+        bytes -= estimatePanelTextBytes(victimText)
+      }
+    }
     /**
      * 0.55.0：`/text` 的只读尾窗标记（会话日志过大时，尾窗内的 seq 也能取到全文，
      * 但只保证「这条消息在窗口内」，不保证会话上下文完整）。
@@ -362,6 +421,7 @@ window.__ModuleLoader__.load({
             const full = typeof r.data.text === 'string' && r.data.text !== '' ? r.data.text : null
             // 已被作废的请求晚到也不许回填缓存：那份全文可能是写操作前的旧数据。
             if (full != null && !entry.settled) {
+              __panelTextCache.delete(key)
               __panelTextCache.set(key, full)
               capMap(__panelTextCache, PANEL_TEXT_CACHE_MAX)
               capMap(__panelTextMeta, PANEL_TEXT_CACHE_MAX)
@@ -373,6 +433,7 @@ window.__ModuleLoader__.load({
               } else {
                 __panelTextMeta.delete(key)
               }
+              trimPanelTextCache(key)
             }
             return full
           })
@@ -786,6 +847,8 @@ window.__ModuleLoader__.load({
      * 人拉到了权威行表」，能复用就零请求。
      */
     var __panelMessages = new Map()
+    /** 行表缓存条目 → 估算字节（与条目对象同生共死，不写进对外字段）。 */
+    var __panelMessagesEntryBytes = new WeakMap()
     /** 作废代数：await 期间发生写操作 → 本次增量基线过期，必须改走全量。 */
     var __panelMessagesGen = 0
     const barePanelSid = raw => String(raw == null ? '' : raw).replace(/^session-/, '')
@@ -817,7 +880,33 @@ window.__ModuleLoader__.load({
      * @param {'compact'|'full'} [view] 视图（缺省面板的 compact）
      * @returns {object|null} 缓存条目；无则 null
      */
-    var peekPanelMessages = (rawSid, view = 'compact') => __panelMessages.get(panelMessagesKey(view, rawSid)) || null
+    /** 命中刷新 LRU：Map 插入序即使用序（读取/写入都把条目移到末尾）。 */
+    const touchPanelMessages = key => {
+      const entry = __panelMessages.get(key)
+      if (entry === undefined) return null
+      __panelMessages.delete(key)
+      __panelMessages.set(key, entry)
+      return entry
+    }
+    /** 行表缓存超字节预算时按 LRU 淘汰最旧条目（pinKey 永不淘汰）。 */
+    const trimPanelMessagesCache = pinKey => {
+      let bytes = 0
+      for (const entry of __panelMessages.values()) bytes += __panelMessagesEntryBytes.get(entry) || 0
+      while (bytes > __panelMessagesBudgetBytes && __panelMessages.size > 1) {
+        let victimKey = null
+        for (const key of __panelMessages.keys()) {
+          if (key === pinKey) continue
+          victimKey = key
+          break
+        }
+        if (victimKey === null) break
+        const victim = __panelMessages.get(victimKey)
+        __panelMessages.delete(victimKey)
+        bytes -= __panelMessagesEntryBytes.get(victim) || 0
+      }
+    }
+    var peekPanelMessages = (rawSid, view = 'compact') =>
+      touchPanelMessages(panelMessagesKey(view, rawSid))
     /**
      * 0.80.8：会话删除（本页/跨标签页/合并删除客户端）时清理所有按会话保存的
      * 客户端缓存。无 id（旧事件/未知）时保守清空全部；多 id（`sessionIds`）逐个清。
@@ -882,10 +971,16 @@ window.__ModuleLoader__.load({
       if (!bare) return
       const suffix = '|' + bare
       const next = stage && typeof stage === 'object' ? { ...stage } : null
+      const matched = []
       for (const [key, entry] of __panelMessages) {
         if (!key.endsWith(suffix) || !entry) continue
+        matched.push([key, entry])
+      }
+      for (const [key, entry] of matched) {
         entry.stage = next
         entry.at = Date.now()
+        __panelMessages.delete(key)
+        __panelMessages.set(key, entry)
       }
     }
     /**
@@ -981,7 +1076,7 @@ window.__ModuleLoader__.load({
       const key = panelMessagesKey(view, rawSid)
       const base =
         '/api/message-ops/messages?sessionId=' + encodeURIComponent(rawSid) + (view === 'compact' ? '&view=compact' : '')
-      const first = __panelMessages.get(key) || null
+      const first = touchPanelMessages(key)
       const since = first && Number.isSafeInteger(first.cursor) ? first.cursor : null
       const gen = __panelMessagesGen
       let data = null
@@ -1013,7 +1108,7 @@ window.__ModuleLoader__.load({
       // cursor 只在服务端明确给了数字时缓存；`null`（只读尾窗等不可续传的派生）
       // 会清掉条目，下一次自然退回全量。
       if (Number.isSafeInteger(data.cursor)) {
-        __panelMessages.set(key, {
+        const entry = {
           cursor: data.cursor,
           rows: merged,
           at: Date.now(),
@@ -1026,11 +1121,60 @@ window.__ModuleLoader__.load({
           // 旧代码缓存命中分支读不存在的 `cached.data.stage` → 总有 stage:null。
           stage: data.stage && typeof data.stage === 'object' ? data.stage : null,
           stageSupported: data.stageSupported === true,
-        })
+        }
+        __panelMessagesEntryBytes.set(entry, estimatePanelMessagesEntryBytes(entry))
+        __panelMessages.delete(key)
+        __panelMessages.set(key, entry)
         capMap(__panelMessages, PANEL_MESSAGES_CACHE_MAX)
+        trimPanelMessagesCache(key)
       } else __panelMessages.delete(key)
       return { data, rows: merged }
     }
+    /**
+     * 0.80.10 缓存预算测试面（挂在已导出的 `loadPanelText.__internals` 上，
+     * 不改 `__test` 契约）：阈值观测/测试注入、统计与 `loadPanelMessages`。
+     */
+    const panelCacheInternals = {
+      PANEL_TEXT_CACHE_MAX,
+      PANEL_TEXT_CACHE_MAX_BYTES,
+      PANEL_MESSAGES_CACHE_MAX,
+      PANEL_MESSAGES_CACHE_MAX_BYTES,
+      estimatePanelTextBytes,
+      estimatePanelMessagesEntryBytes,
+      loadPanelMessages,
+      peekPanelMessages,
+      dropPanelMessages,
+      setPanelMessagesStage,
+      /** 测试注入预算（只接受正有限数）；立即按新预算裁剪已有缓存。 */
+      setBudgetsForTests(options) {
+        const o = options || {}
+        if (Number.isFinite(o.textMaxBytes) && o.textMaxBytes > 0) __panelTextBudgetBytes = Math.floor(o.textMaxBytes)
+        if (Number.isFinite(o.messagesMaxBytes) && o.messagesMaxBytes > 0) {
+          __panelMessagesBudgetBytes = Math.floor(o.messagesMaxBytes)
+        }
+        if (__panelTextCache.size > 1) trimPanelTextCache()
+        if (__panelMessages.size > 1) trimPanelMessagesCache()
+      },
+      /** 恢复默认生产预算（不改变当前缓存内容）。 */
+      resetBudgetsForTests() {
+        __panelTextBudgetBytes = PANEL_TEXT_CACHE_MAX_BYTES
+        __panelMessagesBudgetBytes = PANEL_MESSAGES_CACHE_MAX_BYTES
+      },
+      /** 当前缓存条目数与估算字节快照。 */
+      getStats() {
+        let textBytes = 0
+        for (const text of __panelTextCache.values()) textBytes += estimatePanelTextBytes(text)
+        let messageBytes = 0
+        for (const entry of __panelMessages.values()) messageBytes += __panelMessagesEntryBytes.get(entry) || 0
+        return {
+          textEntries: __panelTextCache.size,
+          textBytes,
+          messageEntries: __panelMessages.size,
+          messageBytes,
+        }
+      },
+    }
+    loadPanelText.__internals = panelCacheInternals
 
     // ══ 10-i18n · zh / en 字典 ══
 
@@ -2878,13 +3022,17 @@ window.__ModuleLoader__.load({
           const trigger = triggerRef.current
           triggerRef.current = null
           if (trigger && typeof trigger.focus === 'function') {
-            setTimeout(() => {
+            // 0.80.10：回焦定时器纳入 panelTimersRef —— 面板卸载或立即重开时
+            // clearPanelTimers() 能取消它，避免旧面板在卸载后延迟抢走焦点。
+            const id = setTimeout(() => {
+              panelTimersRef.current.delete(id)
               try {
                 trigger.focus()
               } catch {
                 /* detached trigger */
               }
             }, 0)
+            panelTimersRef.current.add(id)
           }
         }
       }, [open, sid])
@@ -10562,20 +10710,54 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** 元素当前是否适合作为焦点归还目标（已卸载/失能/不可见的不算）。 */
+    function canRestoreFocus(el) {
+      if (!el || el.isConnected === false || el.disabled === true || typeof el.focus !== 'function') return false
+      if (typeof el.tagName === 'string' && el.tagName.toUpperCase() === 'BODY') return false
+      if (el.hidden === true) return false
+      if (
+        typeof el.getClientRects === 'function'
+        && el.getClientRects().length === 0
+        && typeof el.offsetWidth === 'number'
+        && !(el.offsetWidth > 0)
+        && !(el.offsetHeight > 0)
+      ) return false
+      return true
+    }
+
+    /** 尝试聚焦；失败或目标不可用返回 false。 */
+    function restoreFocusTo(el) {
+      if (!canRestoreFocus(el)) return false
+      try {
+        el.focus()
+        return true
+      } catch {
+        return false
+      }
+    }
+
     /**
      * Portal dialog shared by the section's confirmations.
-     * @param props - open/title/body/footer/onClose.
+     * @param props - open/title/body/footer/onClose/returnFocus/fallbackFocus.
      * @returns the overlay, or null while closed.
      */
-    function Dialog({ open, title, children, footer, onClose }) {
+    function Dialog({ open, title, children, footer, onClose, returnFocus, fallbackFocus }) {
       const panelRef = useRef(null)
       const overlayRef = useRef(null)
       const triggerRef = useRef(null)
       const onCloseRef = useRef(onClose)
+      const fallbackFocusRef = useRef(fallbackFocus)
       onCloseRef.current = onClose
+      fallbackFocusRef.current = fallbackFocus
       useEffect(() => {
         if (!open) return undefined
-        triggerRef.current = document.activeElement
+        const explicit = returnFocus
+        const active = typeof document !== 'undefined' ? document.activeElement : null
+        triggerRef.current = explicit && explicit.isConnected !== false
+          ? explicit
+          : active && active !== document.body && active !== document.documentElement
+            ? active
+            : null
         const panel = panelRef.current
         try {
           if (panel && typeof panel.focus === 'function') panel.focus()
@@ -10618,12 +10800,11 @@ window.__ModuleLoader__.load({
           if (restoreBackground) restoreBackground()
           const trigger = triggerRef.current
           triggerRef.current = null
-          if (trigger && trigger.isConnected !== false && typeof trigger.focus === 'function') {
-            try {
-              trigger.focus()
-            } catch {
-              /* 触发元素已移除 */
-            }
+          if (!restoreFocusTo(trigger)) {
+            const fallback = typeof fallbackFocusRef.current === 'function'
+              ? fallbackFocusRef.current()
+              : fallbackFocusRef.current
+            restoreFocusTo(fallback)
           }
         }
       }, [open])
@@ -11231,11 +11412,20 @@ window.__ModuleLoader__.load({
         await reload()
       }, [reload])
 
-      const openConfirm = (kind) => {
+      const openConfirm = (kind, event) => {
         const ids = [...selected]
         if (ids.length === 0) return
+        const fromEvent = event && event.currentTarget && typeof event.currentTarget.focus === 'function'
+          ? event.currentTarget
+          : null
+        const active = typeof document !== 'undefined' ? document.activeElement : null
+        const trigger = fromEvent !== null
+          ? fromEvent
+          : active !== null && active !== undefined && active !== document.body && active !== document.documentElement
+            ? active
+            : null
         setAck(false)
-        setConfirm({ kind, ids })
+        setConfirm({ kind, ids, trigger })
       }
 
       const runningSelected = confirm === null ? 0 : rows.filter((row) => confirm.ids.includes(row.id) && (summaryOf(row.id)?.running ?? row.running)).length
@@ -11341,13 +11531,13 @@ window.__ModuleLoader__.load({
             translate('selectAll')),
           React.createElement('span', { className: 'ssm-count' }, translate('selectedCount', { n: selected.size })),
           tab === 'archived'
-            ? React.createElement('button', { type: 'button', className: 'ssm-btn', disabled: selected.size === 0 || busy !== null, onClick: () => openConfirm('unarchive') }, busy === 'unarchiving' ? translate('unarchiving') : translate('unarchive'))
-            : React.createElement('button', { type: 'button', className: 'ssm-btn', disabled: selected.size === 0 || busy !== null, onClick: () => openConfirm('archive') }, busy === 'archiving' ? translate('archiving') : translate('archive')),
+            ? React.createElement('button', { type: 'button', className: 'ssm-btn', disabled: selected.size === 0 || busy !== null, onClick: (event) => openConfirm('unarchive', event) }, busy === 'unarchiving' ? translate('unarchiving') : translate('unarchive'))
+            : React.createElement('button', { type: 'button', className: 'ssm-btn', disabled: selected.size === 0 || busy !== null, onClick: (event) => openConfirm('archive', event) }, busy === 'archiving' ? translate('archiving') : translate('archive')),
           React.createElement('button', {
             type: 'button',
             className: 'ssm-btn ssm-danger',
             disabled: selected.size === 0 || busy !== null,
-            onClick: () => openConfirm('delete'),
+            onClick: (event) => openConfirm('delete', event),
           }, busy === 'deleting' ? translate('deleting') : translate('delete')))
 
         , React.createElement('div', {
@@ -11489,6 +11679,8 @@ window.__ModuleLoader__.load({
             )))
         , React.createElement(Dialog, {
           open: confirm !== null,
+          returnFocus: confirm === null ? null : confirm.trigger,
+          fallbackFocus: () => tabRefs.current[tab] ?? (typeof document !== 'undefined' && typeof document.getElementById === 'function' ? document.getElementById('ssm-tab-' + tab) : null),
           title: confirm === null
             ? ''
             : translate(confirm.kind === 'delete' ? 'deleteConfirmTitle' : confirm.kind === 'archive' ? 'archiveConfirmTitle' : 'unarchiveConfirmTitle'),
@@ -11742,6 +11934,45 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** 元素当前是否适合作为焦点归还目标（已卸载/失能/不可见的不算）。 */
+    function canRestoreFocus(el) {
+      if (!el || el.isConnected === false || el.disabled === true || typeof el.focus !== 'function') return false
+      if (typeof el.tagName === 'string' && el.tagName.toUpperCase() === 'BODY') return false
+      if (el.hidden === true) return false
+      if (
+        typeof el.getClientRects === 'function'
+        && el.getClientRects().length === 0
+        && typeof el.offsetWidth === 'number'
+        && !(el.offsetWidth > 0)
+        && !(el.offsetHeight > 0)
+      ) return false
+      return true
+    }
+
+    /** 尝试聚焦；失败或目标不可用返回 false。 */
+    function restoreFocusTo(el) {
+      if (!canRestoreFocus(el)) return false
+      try {
+        el.focus()
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    /** 菜单项随菜单卸载后，焦点回退到该会话的侧栏行（可聚焦 treeitem）。 */
+    function restoreFocusForSession(sessionId) {
+      if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return false
+      if (typeof sessionId !== 'string' || sessionId === '') return false
+      const escaped = sessionId.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+      const row = document.querySelector(`[data-row-key="session:${escaped}"]`)
+      if (restoreFocusTo(row)) return true
+      if (row && typeof row.querySelector === 'function') {
+        return restoreFocusTo(row.querySelector('button'))
+      }
+      return false
+    }
+
     // --- styles ------------------------------------------------------------------
     const css = `
 .sdel-menuItem{display:flex;align-items:center;gap:8px;width:100%;padding:6px 12px;border:0;background:transparent;color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:13px;line-height:20px;text-align:left;border-radius:6px;cursor:pointer}
@@ -11868,7 +12099,10 @@ window.__ModuleLoader__.load({
         type: 'button',
         role: 'menuitem',
         className: 'sdel-menuItem',
-        onClick: () => {
+        onClick: (event) => {
+          const trigger = event && event.currentTarget && typeof event.currentTarget.focus === 'function'
+            ? event.currentTarget
+            : null
           try {
             if (closeMenu !== null) closeMenu(false)
           } catch {
@@ -11878,6 +12112,7 @@ window.__ModuleLoader__.load({
             sessionId,
             title: summary?.title ?? displayTitle,
             running,
+            trigger,
           })
         },
       }, renderTrash(16), React.createElement('span', null, translate('menu.delete')))
@@ -11942,11 +12177,14 @@ window.__ModuleLoader__.load({
         const handler = (event) => {
           const detail = event?.detail ?? {}
           const sessionId = typeof detail.sessionId === 'string' ? detail.sessionId : ''
+          const trigger = detail.trigger && typeof detail.trigger.focus === 'function'
+            ? detail.trigger
+            : null
           if (sessionId === '') {
-            setTarget({ sessionId: '', title: detail.title ?? null, running: false })
+            setTarget({ sessionId: '', title: detail.title ?? null, running: false, trigger })
             setNotFound(true)
           } else {
-            setTarget({ sessionId, title: detail.title ?? null, running: detail.running === true })
+            setTarget({ sessionId, title: detail.title ?? null, running: detail.running === true, trigger })
             setNotFound(false)
           }
           setAck(false)
@@ -11968,7 +12206,13 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (target === null) return undefined
-        triggerRef.current = document.activeElement
+        const explicit = target.trigger ?? null
+        const active = typeof document !== 'undefined' ? document.activeElement : null
+        triggerRef.current = explicit !== null
+          ? explicit
+          : active && active !== document.body && active !== document.documentElement
+            ? active
+            : null
         const dialog = dialogRef.current
         try {
           if (dialog && typeof dialog.focus === 'function') dialog.focus()
@@ -12014,13 +12258,7 @@ window.__ModuleLoader__.load({
           if (restoreBackground) restoreBackground()
           const trigger = triggerRef.current
           triggerRef.current = null
-          if (trigger && trigger.isConnected !== false && typeof trigger.focus === 'function') {
-            try {
-              trigger.focus()
-            } catch {
-              /* 触发元素已移除 */
-            }
-          }
+          if (!restoreFocusTo(trigger)) restoreFocusForSession(target?.sessionId)
         }
       }, [target])
 

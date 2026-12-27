@@ -172,6 +172,41 @@ export function parseRegisteredRoutes(indexSource) {
   const dynamic = []
   /** 已由调用点字面量还原的辅助函数声明区间（用于消掉「动态路径」告警）。 */
   const helperRegions = []
+  /** 直接包 `host.register` 的局部辅助函数声明（如 0.80.10 的 registerRoute wrapper）。 */
+  const directRegisterHelpers = new Map()
+  for (let i = 1; i < tokens.length - 1; i++) {
+    if (tokens[i].type !== 'id') continue
+    const prev = tokens[i - 1]
+    if (!prev || prev.type !== 'id' || !['const', 'let', 'var'].includes(prev.value)) continue
+    if (tokens[i + 1].type !== 'punct' || tokens[i + 1].value !== '=') continue
+    const decl = declarationRegion(tokens, depths, i)
+    if (!decl) continue
+    const declTokens = tokens.slice(decl.start, decl.end)
+    let hasHostRegister = false
+    for (let k = 0; k < declTokens.length - 2; k++) {
+      if (
+        declTokens[k].type === 'id' &&
+        declTokens[k].value === 'host' &&
+        declTokens[k + 1].value === '.' &&
+        declTokens[k + 2].type === 'id' &&
+        declTokens[k + 2].value === 'register'
+      ) {
+        hasHostRegister = true
+        break
+      }
+    }
+    if (hasHostRegister) directRegisterHelpers.set(tokens[i].value, decl)
+  }
+  const isRegisterHelperDecl = declTokens => {
+    for (let k = 0; k < declTokens.length - 2; k++) {
+      const tk = declTokens[k]
+      if (tk.type === 'id' && tk.value === 'host' && declTokens[k + 1].value === '.' && declTokens[k + 2].value === 'register') {
+        return true
+      }
+      if (tk.type === 'id' && directRegisterHelpers.has(tk.value) && declTokens[k + 1]?.value === '(') return true
+    }
+    return false
+  }
 
   // 1) host.register({ … })
   for (let i = 0; i < tokens.length - 3; i++) {
@@ -240,15 +275,9 @@ export function parseRegisteredRoutes(indexSource) {
     const decl = helperCache.get(name)
     if (!decl) continue
     const declTokens = tokens.slice(decl.start, decl.end)
-    // 只认「helper 体里有 host.register」的辅助函数，避免把普通函数调用当路由
-    let isRegisterHelper = false
-    for (let k = 0; k < declTokens.length - 3; k++) {
-      if (declTokens[k].type === 'id' && declTokens[k].value === 'host' && declTokens[k + 2]?.type === 'id' && declTokens[k + 2].value === 'register') {
-        isRegisterHelper = true
-        break
-      }
-    }
-    if (!isRegisterHelper) continue
+    // 只认「helper 体里有 host.register（或调用直接注册 helper）」的辅助函数，
+    // 避免把普通函数调用当路由。
+    if (!isRegisterHelperDecl(declTokens)) continue
     const body = narrowToFirstArrowBlock(declTokens)
     routes.push({
       path: tokens[i + 2].value,
@@ -256,6 +285,63 @@ export function parseRegisteredRoutes(indexSource) {
       params: queryParamsFromRegion(body),
       line: tokens[i].line,
       kind: 'helper-call',
+    })
+    helperRegions.push(decl)
+  }
+
+  // 3) 对象字面量 wrapper 调用：helper({ kind:'exact', path:'/api/…', handler })
+  //    0.80.10 起主插件路由经 registerRoute(spec) 包一层（GET 带 body 统一
+  //    Connection: close），因此路径/方法从 wrapper 调用点的对象字面量读取。
+  const wrapperCallCache = new Map()
+  for (let i = 0; i < tokens.length - 3; i++) {
+    if (tokens[i].type !== 'id') continue
+    if (tokens[i + 1].type !== 'punct' || tokens[i + 1].value !== '(') continue
+    if (tokens[i + 2].type !== 'punct' || tokens[i + 2].value !== '{') continue
+    const name = tokens[i].value
+    if (name === 'register' || name === 'require' || name === 'import') continue
+    if (!wrapperCallCache.has(name)) wrapperCallCache.set(name, findDeclaration(tokens, depths, i, name))
+    const decl = wrapperCallCache.get(name)
+    if (!decl) continue
+    const declTokens = tokens.slice(decl.start, decl.end)
+    if (!isRegisterHelperDecl(declTokens)) continue
+    const objectOpen = i + 2
+    const closeBrace = matchBracket(tokens, objectOpen)
+    if (closeBrace < 0) continue
+    const propDepth = depths[objectOpen] + 1
+    const propIndices = []
+    for (let k = objectOpen + 1; k < closeBrace; k++) {
+      if (depths[k] === propDepth && tokens[k].type === 'id' && (tokens[k].value === 'path' || tokens[k].value === 'handler')) {
+        propIndices.push(k)
+      }
+    }
+    const readProp = propName => {
+      const at = propIndices.find(k => tokens[k].value === propName)
+      if (at === undefined) return null
+      if (tokens[at + 1].type !== 'punct' || tokens[at + 1].value !== ':') return null
+      const out = []
+      for (let k = at + 2; k < closeBrace; k++) {
+        if (depths[k] === propDepth && tokens[k].type === 'punct' && (tokens[k].value === ',' || tokens[k].value === '}')) break
+        out.push(tokens[k])
+      }
+      return out
+    }
+    const pathTokens = readProp('path')
+    if (!pathTokens || pathTokens.length !== 1 || pathTokens[0].type !== 'str') continue
+    const handlerTokens = readProp('handler')
+    let region = handlerTokens || []
+    if (handlerTokens && handlerTokens.length) {
+      const first = handlerTokens[0]
+      if (first.type === 'id' && first.value !== 'async') {
+        const hdecl = findDeclaration(tokens, depths, i, first.value)
+        if (hdecl) region = narrowToFirstArrowBlock(tokens.slice(hdecl.start, hdecl.end))
+      }
+    }
+    routes.push({
+      path: pathTokens[0].value,
+      methods: methodsFromRegion(region),
+      params: queryParamsFromRegion(region),
+      line: tokens[i].line,
+      kind: 'wrapper-call',
     })
     helperRegions.push(decl)
   }

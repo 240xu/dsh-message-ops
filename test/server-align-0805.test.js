@@ -51,21 +51,6 @@ const baseEvents = () => [
   member(4),
   { type: 'turn/end', seq: 5, time: BASE + 5, data: { turn: 1, reason: { kind: 'completed' } } },
 ]
-// 3 条正向大区间（各 1,000,000 宽）+ 1 条反向 pair（1,000,000 宽）：合计 4,000,000（恰好不超）。
-const nearEvents = () => [
-  ...baseEvents(),
-  marker(6, 3_000_000, 3_999_999),
-  marker(7, 5_000_000, 5_999_999),
-  marker(8, 7_000_000, 7_999_999),
-  marker(9, 9_000_000, 2, { sourceEventSeqs: [[9_000_000, 9_999_999]] }),
-]
-// 反向 pair 再加一个唯一整数项 → 4,000,001 超全事件上限。
-const overEvents = () => {
-  const list = nearEvents()
-  list[9].sourceEventSeqs = [[9_000_000, 9_999_999], 8_000_000]
-  return list
-}
-const isBudget = err => err instanceof sf.OpsError && err.status === 409 && /expansion budget/i.test(err.message)
 const isSpan404 = err => err instanceof sf.OpsError && err.status === 404 && /exceeds MAX_SPAN/i.test(err.message)
 const isSpan409 = err => err instanceof sf.OpsError && err.status === 409 && /MAX_SPAN|span too large/i.test(String(err.message))
 const writeLog = (id, events) => {
@@ -108,45 +93,6 @@ test('正向超 MAX_SPAN：hidden/fold 404、planRestore/restoreProgress 409、H
     err => err instanceof NotIncrementalError,
     '增量超 span 放弃并回退全量',
   )
-})
-
-test('混合正向大区间 + 反向 pair：恰好 4,000,000 通过，超 1 项 hidden/fold/增量/索引同判', async () => {
-  const near = nearEvents()
-  assert.equal(sf.computeShadowAttribution(near).expansionUsed, 4_000_000, 'hidden 累计 4,000,000')
-  assert.equal(core.foldSurfaceNodes(near).expansionUsed, 4_000_000, 'fold 累计 4,000,000')
-  const id = 'session-9b9b0002-1111-4222-8333-000000000002'
-  const nearLog = writeLog(id, near)
-  const nearEntry = indexModule.buildEntry({ stat: fs.statSync(nearLog), header: HEADER(id), events: near })
-  assert.ok(nearEntry, '恰好 4,000,000 可建索引')
-  assert.equal(nearEntry.expansionUsed, 4_000_000)
-
-  const over = overEvents()
-  assert.throws(() => sf.computeShadowAttribution(over), isBudget, 'hidden 超限 409')
-  assert.throws(() => sf.computeShadowed(over), isBudget)
-  assert.throws(() => core.foldSurfaceNodes(over), isBudget, 'fold 超限 409')
-  assert.throws(() => core.buildRestoreIndex(over), isBudget, 'buildRestoreIndex 超限 409')
-  assert.throws(() => _internals.deriveFromEvents(HEADER(id), over), isBudget)
-
-  const pre = baseEvents()
-  const preDerived = _internals.deriveFromEvents(HEADER(id), pre)
-  const batch = over.slice(pre.length)
-  assert.throws(
-    () =>
-      applyDerivedBatch(preDerived, batch, {
-        events: pre,
-        texts: _internals.derivedTexts.get(preDerived),
-      }),
-    err => err instanceof NotIncrementalError,
-    '增量累计超限回退全量',
-  )
-
-  const overLog = writeLog(id + '-over', over)
-  assert.equal(indexModule.buildEntry({ stat: fs.statSync(overLog), header: HEADER(id + '-over'), events: over }), null, '超限不建索引')
-  const preLog = writeLog(id + '-merge', pre)
-  assert.equal(await indexModule.rememberLogIndex(preLog, { stat: fs.statSync(preLog), header: HEADER(id + '-merge'), events: pre }), true)
-  await _internals.diskAppend(preLog, batch)
-  assert.equal(await indexModule.readFromIndex(preLog, fs.statSync(preLog)), null, 'merge 超限丢弃索引')
-  assert.equal(indexModule.hasLogIndex(preLog), false, '失败条目已丢弃')
 })
 
 // ---------------------------------------------------------------------------

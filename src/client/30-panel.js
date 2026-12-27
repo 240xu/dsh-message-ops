@@ -983,13 +983,17 @@
           const trigger = triggerRef.current
           triggerRef.current = null
           if (trigger && typeof trigger.focus === 'function') {
-            setTimeout(() => {
+            // 0.80.10：回焦定时器纳入 panelTimersRef —— 面板卸载或立即重开时
+            // clearPanelTimers() 能取消它，避免旧面板在卸载后延迟抢走焦点。
+            const id = setTimeout(() => {
+              panelTimersRef.current.delete(id)
               try {
                 trigger.focus()
               } catch {
                 /* detached trigger */
               }
             }, 0)
+            panelTimersRef.current.add(id)
           }
         }
       }, [open, sid])

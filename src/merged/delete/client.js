@@ -198,6 +198,45 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** 元素当前是否适合作为焦点归还目标（已卸载/失能/不可见的不算）。 */
+    function canRestoreFocus(el) {
+      if (!el || el.isConnected === false || el.disabled === true || typeof el.focus !== 'function') return false
+      if (typeof el.tagName === 'string' && el.tagName.toUpperCase() === 'BODY') return false
+      if (el.hidden === true) return false
+      if (
+        typeof el.getClientRects === 'function'
+        && el.getClientRects().length === 0
+        && typeof el.offsetWidth === 'number'
+        && !(el.offsetWidth > 0)
+        && !(el.offsetHeight > 0)
+      ) return false
+      return true
+    }
+
+    /** 尝试聚焦；失败或目标不可用返回 false。 */
+    function restoreFocusTo(el) {
+      if (!canRestoreFocus(el)) return false
+      try {
+        el.focus()
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    /** 菜单项随菜单卸载后，焦点回退到该会话的侧栏行（可聚焦 treeitem）。 */
+    function restoreFocusForSession(sessionId) {
+      if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return false
+      if (typeof sessionId !== 'string' || sessionId === '') return false
+      const escaped = sessionId.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+      const row = document.querySelector(`[data-row-key="session:${escaped}"]`)
+      if (restoreFocusTo(row)) return true
+      if (row && typeof row.querySelector === 'function') {
+        return restoreFocusTo(row.querySelector('button'))
+      }
+      return false
+    }
+
     // --- styles ------------------------------------------------------------------
     const css = `
 .sdel-menuItem{display:flex;align-items:center;gap:8px;width:100%;padding:6px 12px;border:0;background:transparent;color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:13px;line-height:20px;text-align:left;border-radius:6px;cursor:pointer}
@@ -324,7 +363,10 @@ window.__ModuleLoader__.load({
         type: 'button',
         role: 'menuitem',
         className: 'sdel-menuItem',
-        onClick: () => {
+        onClick: (event) => {
+          const trigger = event && event.currentTarget && typeof event.currentTarget.focus === 'function'
+            ? event.currentTarget
+            : null
           try {
             if (closeMenu !== null) closeMenu(false)
           } catch {
@@ -334,6 +376,7 @@ window.__ModuleLoader__.load({
             sessionId,
             title: summary?.title ?? displayTitle,
             running,
+            trigger,
           })
         },
       }, renderTrash(16), React.createElement('span', null, translate('menu.delete')))
@@ -398,11 +441,14 @@ window.__ModuleLoader__.load({
         const handler = (event) => {
           const detail = event?.detail ?? {}
           const sessionId = typeof detail.sessionId === 'string' ? detail.sessionId : ''
+          const trigger = detail.trigger && typeof detail.trigger.focus === 'function'
+            ? detail.trigger
+            : null
           if (sessionId === '') {
-            setTarget({ sessionId: '', title: detail.title ?? null, running: false })
+            setTarget({ sessionId: '', title: detail.title ?? null, running: false, trigger })
             setNotFound(true)
           } else {
-            setTarget({ sessionId, title: detail.title ?? null, running: detail.running === true })
+            setTarget({ sessionId, title: detail.title ?? null, running: detail.running === true, trigger })
             setNotFound(false)
           }
           setAck(false)
@@ -424,7 +470,13 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (target === null) return undefined
-        triggerRef.current = document.activeElement
+        const explicit = target.trigger ?? null
+        const active = typeof document !== 'undefined' ? document.activeElement : null
+        triggerRef.current = explicit !== null
+          ? explicit
+          : active && active !== document.body && active !== document.documentElement
+            ? active
+            : null
         const dialog = dialogRef.current
         try {
           if (dialog && typeof dialog.focus === 'function') dialog.focus()
@@ -470,13 +522,7 @@ window.__ModuleLoader__.load({
           if (restoreBackground) restoreBackground()
           const trigger = triggerRef.current
           triggerRef.current = null
-          if (trigger && trigger.isConnected !== false && typeof trigger.focus === 'function') {
-            try {
-              trigger.focus()
-            } catch {
-              /* 触发元素已移除 */
-            }
-          }
+          if (!restoreFocusTo(trigger)) restoreFocusForSession(target?.sessionId)
         }
       }, [target])
 

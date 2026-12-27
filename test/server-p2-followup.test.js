@@ -21,7 +21,7 @@ const {
   computeEditShadowed,
   computeShadowAttribution,
 } = sessionFile
-const { OpsError, planRestore, restoreProgress } = await import('../src/ops-core.js')
+const { planRestore, restoreProgress } = await import('../src/ops-core.js')
 const { _internals } = await import('../src/index.js')
 
 const BASE = 1795000000000
@@ -87,19 +87,8 @@ function seed(sid, events) {
   return { dir, logPath }
 }
 
-const assertBudgetError = (fn, label) => {
-  assert.throws(
-    fn,
-    err =>
-      err instanceof OpsError &&
-      (err.status === 409 || err.status === 404) &&
-      /expansion budget/i.test(err.message),
-    `${label} 必须抛 OpsError(409/404) 且说明 expansion budget`,
-  )
-}
-
 // ---------------------------------------------------------------------------
-// P2-2 · 展开去重 + 总预算
+// P2-2 · 展开去重 + 总预算（重预算用例拆到独立文件，便于 node --test 并行）
 // ---------------------------------------------------------------------------
 test('P2-2 expandEditSourceSeqs 去重重复 pair / 整数项（保持首次出现顺序）', () => {
   assert.equal(typeof sessionFile.expandEditSourceSeqs, 'function', 'expandEditSourceSeqs 需要可测试导出')
@@ -111,51 +100,6 @@ test('P2-2 expandEditSourceSeqs 去重重复 pair / 整数项（保持首次出�
   assert.equal(out.length, 101)
   assert.equal(out[0], 100)
   assert.equal(out[100], 200)
-})
-
-test('P2-2 反向 sourceEventSeqs 展开受单事件预算限制', () => {
-  const marker = replaceMarker(2_000_010, 9, 2, {
-    opsMarker: 'message-ops/edit/v1',
-    text: '[消息编辑] 膨胀',
-    // 600001 + 600002 = 1,200,003 项 > 单事件上限（与 MAX_SPAN 对齐：1,000,001）
-    sourceEventSeqs: [[0, 600_000], [700_000, 1_300_001]],
-  })
-  assertBudgetError(() => computeShadowAttribution([marker]), 'computeShadowAttribution 单事件预算')
-  assertBudgetError(() => computeEditShadowed([marker]), 'computeEditShadowed 单事件预算')
-  assertBudgetError(() => computeShadowed([marker]), 'computeShadowed 单事件预算')
-})
-
-test('P2-2 全事件累计展开预算：大量正向 MAX_SPAN marker 抛错', () => {
-  const markers = []
-  for (let i = 0; i < 5; i += 1) {
-    // 每条宽度 1,000,001（end-start=MAX_SPAN，单条合法），累计 5,000,005 > 全事件上限。
-    markers.push(
-      replaceMarker(3_000_000 + i, 1, 1_000_001, {
-        opsMarker: 'message-ops/edit/v1',
-        text: '[消息编辑] 超大 ' + i,
-      }),
-    )
-  }
-  assertBudgetError(() => computeShadowAttribution(markers), 'computeShadowAttribution 总预算')
-  assertBudgetError(() => computeEditShadowed(markers), 'computeEditShadowed 总预算')
-  assertBudgetError(() => computeShadowed(markers), 'computeShadowed 总预算')
-})
-
-test('P2-2 正常合法事件行为不变：单条 MAX_SPAN 正向区间照常展开；重复 pair 不误触预算', () => {
-  const maxSpan = replaceMarker(2_000_002, 1, 1_000_001, {
-    opsMarker: 'message-ops/edit/v1',
-    text: '[消息编辑] 合法跨度',
-  })
-  assert.equal(computeShadowAttribution([maxSpan]).editShadowed.size, 1_000_001)
-  assert.equal(computeEditShadowed([maxSpan]).size, 1_000_001)
-
-  const repeated = replaceMarker(30, 9, 2, {
-    opsMarker: 'message-ops/edit/v1',
-    text: '[消息编辑] 重复 pair',
-    sourceEventSeqs: Array.from({ length: 5000 }, () => [5, 6]),
-  })
-  assert.deepEqual(sorted(computeEditShadowed([repeated])), [5, 6])
-  assert.deepEqual(sorted(computeShadowAttribution([repeated]).editShadowed), [5, 6])
 })
 
 // ---------------------------------------------------------------------------

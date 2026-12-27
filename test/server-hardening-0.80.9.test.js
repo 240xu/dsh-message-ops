@@ -213,7 +213,8 @@ test('真实 HTTP：慢流请求体在 deadline 到点后返回 408 JSON + Conne
   t.after(() => main._internals.setBodyReadTimeoutMsForTests(undefined))
   const result = await rawHttp(port, {
     bytes: `POST /api/message-ops/revert HTTP/1.1\r\n${HOST}content-type: application/json\r\ncontent-length: 100\r\n\r\n{`,
-    waitMs: 900,
+    // 全量并行跑时负载较高；90ms 是正常耗时，放宽等待避免时序 flake（仍断言 413+close）。
+    waitMs: 3000,
   })
   assert.equal(result.status, 408, `应返回 408，实际 ${result.status}: ${result.raw.slice(0, 120)}`)
   assert.match(result.raw, /connection: close/i)

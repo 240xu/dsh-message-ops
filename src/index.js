@@ -287,6 +287,29 @@ function earlyRejectHeaders(req) {
   return hasRequestBody(req) ? { connection: 'close' } : undefined
 }
 
+const BODYLESS_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+/**
+ * 无需请求体的方法（GET/HEAD/OPTIONS）却声明了 body 时，强制关闭连接。
+ *
+ * GET/HEAD/OPTIONS 的 handler 不读取 body；Node 的 HTTP parser 会继续等待/解析该
+ * body，连接停在 keep-alive 上会被未发完的 body 占住，或把后续请求字节当作 body
+ * 消费（keep-alive 污染）。回 `Connection: close` 并关闭 socket，既不消费不可信
+ * body，也不影响正常无 body 的 GET（保持 keep-alive）。
+ * @param {object} req HTTP 请求
+ * @param {object} res HTTP 响应
+ * @returns {void}
+ */
+function guardBodylessRequest(req, res) {
+  if (!req || !BODYLESS_METHODS.has(req.method) || !hasRequestBody(req)) return
+  if (res && typeof res.setHeader === 'function') {
+    try { res.setHeader('connection', 'close') } catch { /* headers already sent: best effort */ }
+  }
+  if (res && typeof res === 'object') {
+    try { res.shouldKeepAlive = false } catch { /* 旧/桩响应对象没有该属性：忽略 */ }
+  }
+}
+
 function bodyError(message, status, closeConnection) {
   const error = new OpsError(message, status)
   if (closeConnection) error.closeConnection = true
@@ -4379,10 +4402,23 @@ export function apply(ctx, config) {
   }
 
   function registerHttp(host, targetCtx) {
+    // 主插件全部路由统一包一层：无 body 方法带 body 的请求强制 Connection: close。
+    const registerRoute = spec =>
+      host.register({
+        ...spec,
+        handler:
+          spec && typeof spec.handler === 'function'
+            ? async (req, res) => {
+                guardBodylessRequest(req, res)
+                return spec.handler(req, res)
+              }
+            : spec && spec.handler,
+      })
+
     // --- GET /api/message-ops/messages：消息列表（只读） ---------------------
     targetCtx.effect(
       () =>
-        host.register({
+        registerRoute({
           kind: 'exact',
           path: '/api/message-ops/messages',
           handler: async (req, res) => {
@@ -4438,7 +4474,7 @@ export function apply(ctx, config) {
     // --- GET /api/message-ops/search：会话内全文搜索（服务端，匹配 snippet 之外） --
     targetCtx.effect(
       () =>
-        host.register({
+        registerRoute({
           kind: 'exact',
           path: '/api/message-ops/search',
           handler: async (req, res) => {
@@ -4475,7 +4511,7 @@ export function apply(ctx, config) {
     // 0.25.0：改走 opsText —— 复用 loadDerived 的派生缓存，不再每次全量重读日志。
     targetCtx.effect(
       () =>
-        host.register({
+        registerRoute({
           kind: 'exact',
           path: '/api/message-ops/text',
           handler: async (req, res) => {
@@ -4533,7 +4569,7 @@ export function apply(ctx, config) {
 
     targetCtx.effect(
       () =>
-        host.register({
+        registerRoute({
           kind: 'exact',
           path: '/api/message-ops/revert',
           handler: commitHandler('revert'),
@@ -4543,7 +4579,7 @@ export function apply(ctx, config) {
 
     targetCtx.effect(
       () =>
-        host.register({
+        registerRoute({
           kind: 'exact',
           path: '/api/message-ops/delete',
           handler: commitHandler('delete'),
@@ -4553,7 +4589,7 @@ export function apply(ctx, config) {
 
     targetCtx.effect(
       () =>
-        host.register({
+        registerRoute({
           kind: 'exact',
           path: '/api/message-ops/edit',
           handler: commitHandler('edit'),
@@ -4564,7 +4600,7 @@ export function apply(ctx, config) {
     // --- POST restore：回滚恢复（重放语义，见 ops-core.js 注释） --------------
     targetCtx.effect(
       () =>
-        host.register({
+        registerRoute({
           kind: 'exact',
           path: '/api/message-ops/restore',
           handler: async (req, res) => {
@@ -4637,7 +4673,7 @@ export function apply(ctx, config) {
 
     targetCtx.effect(
       () =>
-        host.register({
+        registerRoute({
           kind: 'exact',
           path: '/api/message-ops/stage',
           handler: async (req, res) => {
@@ -4681,7 +4717,7 @@ export function apply(ctx, config) {
 
     targetCtx.effect(
       () =>
-        host.register({
+        registerRoute({
           kind: 'exact',
           path: '/api/message-ops/stage/state',
           handler: async (req, res) => {
@@ -4702,7 +4738,7 @@ export function apply(ctx, config) {
 
     targetCtx.effect(
       () =>
-        host.register({
+        registerRoute({
           kind: 'exact',
           path: '/api/message-ops/stage/commit',
           handler: async (req, res) => {
@@ -4738,7 +4774,7 @@ export function apply(ctx, config) {
 
     targetCtx.effect(
       () =>
-        host.register({
+        registerRoute({
           kind: 'exact',
           path: '/api/message-ops/stage/cancel',
           handler: async (req, res) => {
@@ -4774,7 +4810,7 @@ export function apply(ctx, config) {
     // --- Session trash：删除整条会话（可逆），列表 / 恢复 / 永久清理 ----------
     targetCtx.effect(
       () =>
-        host.register({
+        registerRoute({
           kind: 'exact',
           path: '/api/message-ops/session/trash',
           handler: async (req, res) => {
@@ -4851,7 +4887,7 @@ export function apply(ctx, config) {
     const sessionAction = (path, action) =>
       targetCtx.effect(
         () =>
-          host.register({
+          registerRoute({
             kind: 'exact',
             path,
             handler: async (req, res) => {
@@ -4933,7 +4969,7 @@ export function apply(ctx, config) {
     // 与会话日志无关，因此不需要会话写锁，只走入口围栏 + JSON Content-Type。
     targetCtx.effect(
       () =>
-        host.register({
+        registerRoute({
           kind: 'exact',
           path: '/api/message-ops/prefs',
           handler: async (req, res) => {

@@ -91,7 +91,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { xprocLockBusyError, xprocLockLostError } from './errors.js'
 
 /** 锁文件后缀（挂在日志路径后面，与日志同目录）。 */
@@ -127,6 +127,20 @@ export const DEFAULT_XPROC_LOCK_LIVE_HOLDER_MAX_AGE_MS = 5 * 60_000
  * 2s 再判死。进程在空窗里被杀 → 2s 后锁可回收，不会永久卡死。
  */
 export const PARTIAL_LOCK_GRACE_MS = 2_000
+
+/**
+ * 锁/声明文件最大读取字节数（合法记录只有约 100–200 字节）。
+ *
+ * 读取走 `open(O_RDONLY|O_NOFOLLOW)` + `fstat` 有界读：超长内容按「不可读锁」处理
+ * （按 mtime 宽限后再回收），既不把整份超长文件读进内存，也不允许伪造的合法 JSON
+ * 前缀绕过宽限被立即当作陈旧锁抢走。
+ */
+export const MAX_XPROC_LOCK_FILE_BYTES = 4096
+
+const O_NOFOLLOW = (fs.constants && fs.constants.O_NOFOLLOW) || 0
+const O_NONBLOCK = (fs.constants && fs.constants.O_NONBLOCK) || 0
+const LOCK_READ_FLAGS = fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK
+const LOCK_CREATE_FLAGS = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW
 
 const HOST = os.hostname()
 
@@ -203,36 +217,66 @@ export function xprocLockPathOf(logPath) {
 }
 
 /**
- * 读锁文件（内容 + stat 一起给，供陈旧判定）。
+ * 读锁文件（内容 + fstat 一起给，供陈旧判定）。
  *
- * 内容在文件的生命周期里**只写一次**，所以「先 stat 后读」不存在读到半更新内容的
+ * 内容在文件的生命周期里**只写一次**，所以「先 fstat 后读」不存在读到半更新内容的
  * 问题；只有「创建中」的空文件/半 JSON 需要单独宽限（见 `staleReasonOf`）。
+ *
+ * 安全约束：`O_NOFOLLOW` 拒绝符号链接（ELOOP 视为不可读，绝不跟随）；`O_NONBLOCK`
+ * 防止 FIFO 阻塞；`fstat` 必须确认是普通文件；读取有 `MAX_XPROC_LOCK_FILE_BYTES`
+ * 上限（超长内容按 `content=null` 的不可读锁处理，用前缀哈希 + 大小作为内容键）。
  * @param {string} lockPath 锁文件路径
- * @returns {{raw: string, content: object|null, stat: fs.Stats}|null} 不存在时 null
+ * @returns {{raw: string|null, content: object|null, stat: fs.Stats, key: string, oversized: boolean}|null} 不存在或不可读条目时 null
  */
 function readLock(lockPath) {
-  let stat
+  let fd
   try {
-    stat = fs.statSync(lockPath)
+    fd = fs.openSync(lockPath, LOCK_READ_FLAGS)
   } catch (err) {
     if (err && err.code === 'ENOENT') return null
+    if (err && (err.code === 'ELOOP' || err.code === 'ENXIO' || err.code === 'EINVAL' || err.code === 'ENOTDIR' || err.code === 'EISDIR')) {
+      // symlink / 非普通目录项 / 特殊文件：不跟随，按不可读条目处理。
+      return null
+    }
     throw err
   }
-  let raw
   try {
-    raw = fs.readFileSync(lockPath, 'utf8')
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return null
-    throw err
+    const stat = fs.fstatSync(fd)
+    if (!stat.isFile()) return null
+    const limit = MAX_XPROC_LOCK_FILE_BYTES
+    const chunks = []
+    const buffer = Buffer.allocUnsafe(1024)
+    let total = 0
+    let oversized = stat.size > limit
+    while (total < limit) {
+      const want = Math.min(buffer.length, limit - total)
+      const n = fs.readSync(fd, buffer, 0, want, null)
+      if (n === 0) break
+      total += n
+      chunks.push(Buffer.from(buffer.subarray(0, n)))
+    }
+    const bytes = Buffer.concat(chunks, total)
+    if (!oversized && total >= limit) {
+      // fstat 时大小恰好 <= 上限，但读满后又增长：再探一个字节确认是否超长。
+      const probe = fs.readSync(fd, buffer, 0, 1, null)
+      if (probe > 0) oversized = true
+    }
+    if (oversized) {
+      const digest = createHash('sha256').update(bytes).digest('hex')
+      return { raw: null, content: null, stat, key: `oversized:${stat.size}:${bytes.length}:${digest}`, oversized: true }
+    }
+    const raw = bytes.toString('utf8')
+    let content = null
+    try {
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) content = parsed
+    } catch {
+      content = null
+    }
+    return { raw, content, stat, key: raw, oversized: false }
+  } finally {
+    try { fs.closeSync(fd) } catch { /* best effort */ }
   }
-  let content = null
-  try {
-    const parsed = JSON.parse(raw)
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) content = parsed
-  } catch {
-    content = null
-  }
-  return { raw, content, stat }
 }
 
 /**
@@ -311,8 +355,9 @@ function staleReasonOf(lockPath, info) {
 /**
  * 尝试创建锁文件（排他创建 + 写内容 + 自检）。
  *
- * `fs.openSync(..., 'wx')` 的 O_EXCL 保证「同一路径同时只有一方创建成功」；内容
- * 一次写入后 close。创建成功后**再读一遍路径**：极端竞态里刚建的锁可能已被另一个
+ * `O_CREAT|O_EXCL|O_NOFOLLOW` 保证「同一路径同时只有一方创建成功」，且已有 symlink
+ * 只得到 EEXIST（绝不跟随写入目标）；创建后 `fchmod(0600)`（不受 umask 影响）+
+ * 一次写入 + `fsync`。创建成功后**再读一遍路径**：极端竞态里刚建的锁可能已被另一个
  * 抢占者当陈旧锁移走，此时绝不能继续（返回 null → 忙），这是「双持锁」的最后一道
  * 自检。
  * @param {string} lockPath 锁文件路径
@@ -324,12 +369,13 @@ function tryCreate(lockPath) {
   if (SELF_PROC_START_TICKS !== null) record.procStart = SELF_PROC_START_TICKS
   let fd
   try {
-    fd = fs.openSync(lockPath, 'wx', 0o644)
+    fd = fs.openSync(lockPath, LOCK_CREATE_FLAGS, 0o600)
   } catch (err) {
-    if (err && err.code === 'EEXIST') return null
+    if (err && (err.code === 'EEXIST' || err.code === 'ELOOP')) return null
     throw err
   }
   try {
+    if (typeof fs.fchmodSync === 'function') fs.fchmodSync(fd, 0o600)
     // lock-file metadata, not a session log write —— 这里写的是锁文件内容（pid/host/
     // 租约/token），不是会话日志字节；会话日志的唯一写入入口仍是 index.js 的
     // diskAppend（test/write-entry-invariant.test.js 的静态闸按「写目标」区分两者）。
@@ -342,12 +388,71 @@ function tryCreate(lockPath) {
       if (step === 0) throw new Error('cross-process write lock: short write (0 bytes)')
       written += step
     }
+    fs.fsyncSync(fd)
   } finally {
     fs.closeSync(fd)
   }
   const check = readLock(lockPath)
   if (check === null || check.content === null || check.content.token !== token) return null
   return { lockPath, token }
+}
+
+/** 判断路径本身（不跟随 symlink）是否存在。 */
+function pathEntryExists(targetPath) {
+  try {
+    fs.lstatSync(targetPath)
+    return true
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return false
+    return true
+  }
+}
+
+/**
+ * 只删除**真实普通文件**：lstat 确认不是 symlink/目录/FIFO/设备后才 unlink。
+ * @param {string} targetPath 目标路径
+ * @returns {'unlinked'|'missing'|'not-regular'} 删除结果
+ */
+function unlinkRegularFile(targetPath) {
+  let stat
+  try {
+    stat = fs.lstatSync(targetPath)
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return 'missing'
+    throw err
+  }
+  if (!stat.isFile() || stat.isSymbolicLink()) return 'not-regular'
+  try {
+    fs.unlinkSync(targetPath)
+    return 'unlinked'
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return 'missing'
+    throw err
+  }
+}
+
+/**
+ * 对真实普通文件收紧权限（O_NOFOLLOW 打开 + fchmod；失败吞掉，仅用于回收前收紧）。
+ * @param {string} targetPath 目标路径
+ * @param {number} mode 目标权限
+ * @returns {void}
+ */
+function tightenRegularFileMode(targetPath, mode) {
+  let fd
+  try {
+    fd = fs.openSync(targetPath, LOCK_READ_FLAGS)
+  } catch {
+    return
+  }
+  try {
+    const stat = fs.fstatSync(fd)
+    if (!stat.isFile()) return
+    try { fs.fchmodSync(fd, mode) } catch { /* best effort */ }
+  } catch {
+    /* best effort */
+  } finally {
+    try { fs.closeSync(fd) } catch { /* best effort */ }
+  }
 }
 
 /**
@@ -383,16 +488,21 @@ function acquireStealClaim(lockPath) {
     throw err
   }
   const moved = readLock(movedPath)
-  if (moved === null || moved.raw !== existing.raw) {
+  if (moved === null || moved.key !== existing.key) {
     try {
-      if (!fs.existsSync(claimPath)) fs.renameSync(movedPath, claimPath)
+      if (!pathEntryExists(claimPath)) fs.renameSync(movedPath, claimPath)
     } catch (err) {
       console.warn('[message-ops] could not restore a cross-process write lock claim moved during stale takeover:', err && err.message)
     }
     return null
   }
+  // 回收文件权限同样收紧到 0600（旧版本/外部预置的陈旧声明可能是 0644）。
+  tightenRegularFileMode(movedPath, 0o600)
   try {
-    fs.unlinkSync(movedPath)
+    const outcome = unlinkRegularFile(movedPath)
+    if (outcome === 'not-regular') {
+      console.warn('[message-ops] stale cross-process write lock claim is not a regular file; leaving it in place')
+    }
   } catch (err) {
     if (!err || err.code !== 'ENOENT') {
       console.warn('[message-ops] stale cross-process write lock claim could not be removed:', err && err.message)
@@ -412,7 +522,10 @@ function releaseStealClaim(claim) {
   const content = info.content
   if (content === null || content.v !== 1 || content.token !== claim.token || content.pid !== process.pid) return
   try {
-    fs.unlinkSync(claim.lockPath)
+    const outcome = unlinkRegularFile(claim.lockPath)
+    if (outcome === 'not-regular') {
+      console.warn('[message-ops] could not release the cross-process write lock claim (not a regular file; leaving it in place)')
+    }
   } catch (err) {
     if (!err || err.code !== 'ENOENT') {
       console.warn('[message-ops] could not release the cross-process write lock claim (it will be reclaimed as stale):', err && err.message)
@@ -445,7 +558,7 @@ function stealStale(lockPath, judged) {
     // 1) 声明下再读一次：锁路径必须仍是判定时那把陈旧锁（内容逐字节一致）。
     const again = readLock(lockPath)
     if (again === null) return 'retry'
-    if (again.raw !== judged.raw) return 'retry'
+    if (again.key !== judged.key) return 'retry'
     // 2) 删除前确认声明仍属于本进程，避免陈旧声明回收竞态把控制权交给别人。
     const claimInfo = readLock(claim.lockPath)
     const claimContent = claimInfo === null ? null : claimInfo.content
@@ -453,8 +566,11 @@ function stealStale(lockPath, judged) {
       return 'blocked'
     }
     // 3) 锁路径上仍是判定时的陈旧锁；声明保证没有别的抢占者并发删除它。
+    //    只删真实普通文件：判定与删除之间被换成 symlink/特殊文件时保持原样并按忙退出。
     try {
-      fs.unlinkSync(lockPath)
+      const outcome = unlinkRegularFile(lockPath)
+      if (outcome === 'missing') return 'retry'
+      if (outcome === 'not-regular') return 'blocked'
     } catch (err) {
       if (err && err.code === 'ENOENT') return 'retry'
       throw err
@@ -536,8 +652,12 @@ function releaseLock(handle) {
     return
   }
   try {
-    fs.unlinkSync(handle.lockPath)
-    stats.released += 1
+    const outcome = unlinkRegularFile(handle.lockPath)
+    if (outcome === 'unlinked') {
+      stats.released += 1
+    } else if (outcome === 'not-regular') {
+      console.warn('[message-ops] could not release the cross-process write lock (path is not a regular file; leaving it in place)')
+    }
   } catch (err) {
     if (!err || err.code !== 'ENOENT') {
       console.warn('[message-ops] could not release the cross-process write lock (it will be reclaimed as stale):', err && err.message)

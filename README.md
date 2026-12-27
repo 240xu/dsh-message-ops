@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.9
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.10
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,15 +50,15 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.9**：0.4 真实浏览器端到端验证（槽按钮、编辑、回撤/贴条、worktree 回收站、合并设置/删除弹窗）；
-> 客户端长会话性能优化（行表合并/无 stage 快路径/面板单趟统计/全文真 LRU，微基准 3.8–5.6×）与 RevertDock
-> 错误态可访问性；服务端加固（O_NOFOLLOW/0600·0700、慢流 408/排空/预拒、auth 退避、FIFO 拒绝）；测试
-> 临时目录自动清理与 xproc/客户端测试确定化，CI 固定 cordis-plugin 版本并加缓存/超时。
-> 详见 [验证报告](docs/verification/2026-12-27-0.80.9-e2e-perf-hardening.md)。
+> **最新版本 0.80.10**：补完 0.4 真机交互并修复合并/删除确认弹窗焦点归还；澄清/验证 quietArchive 已通过
+> workspace feed 实时刷新侧栏（无需刷新页面）；xproc-lock 文件 0600/O_NOFOLLOW 有界读与 GET 带 body
+> 关闭连接；客户端文本 48MiB/行表 96MiB 字节预算 LRU、关闭回焦定时器可取消；拆分慢测试（对齐 12.6s→5.1s、
+> p2 3.9s→2.6s）与固定依赖全新安装验证；端点闸支持 registerRoute wrapper。详见
+> [验证报告](docs/verification/2026-12-27-0.80.10-ui-focus-cache-xproc.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.9 验证报告](docs/verification/2026-12-27-0.80.9-e2e-perf-hardening.md)。
-> 版本摘要按版本倒序 → [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.10 验证报告](docs/verification/2026-12-27-0.80.10-ui-focus-cache-xproc.md)。
+> 版本摘要按版本倒序 → [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -206,7 +206,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.9
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.10
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -280,7 +280,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.9
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.10
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2360,6 +2360,31 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.10 变更摘要
+
+- **真机交互补完/UI 遗留**：合并 manager 与侧栏 DeleteSessionDialog 确认弹窗记录实际触发元素
+  （`event.currentTarget`），关闭/取消/Esc 优先归还触发按钮，失能回退当前 tab，菜单项卸载回退会话行；
+  0.4 真机验证铅笔 Save and send（`/edit` 200 → `/messages` → `/session/prompt` 200）、归档/取消归档、
+  Tools 开关回读、Delete selected 弹窗 Esc 焦点归还到触发按钮、DeleteSessionDialog Esc 回退会话行与
+  Move to archive 200；新增 5 条焦点归还测试。
+- **quietArchive 侧栏刷新澄清**：真实 0.4 `registry.setState` → storage-domain `domain/changed` →
+  `WorkspaceFeed` 推 `archived` 帧；真实 `workspace/follow` WS 与 Chrome 浏览器验证删除后约 1.5s 内
+  侧栏隐藏且 worktree 不被回收（无需刷新页面；0.80.9 的“需刷新”观察系时序/误判；仅保留 Trash chip
+  计数可能不即时的客户端小观察）——无生产代码改动。
+- **xproc-lock / GET body 加固**：锁/`.steal`/`.dead-*` 创建走 `O_CREAT|O_EXCL|O_NOFOLLOW` + 0600 +
+  fsync；读锁 `O_RDONLY|O_NOFOLLOW|O_NONBLOCK` + fstat + 4096 字节有界，symlink fail-closed，超长锁内容
+  按不可读锁宽限；释放/回收前 lstat 确认普通文件；保留 `.steal` 独占协议与并发语义。主插件全部路由经
+  `registerRoute` 包装：GET/HEAD/OPTIONS 声明 body 时 `Connection: close`（不消费不可信 body），正常无 body
+  GET 保持 keep-alive；新增 `xproc-lock-fs-hardening` 与 `get-body-keepalive` 测试（13 条）。
+- **客户端缓存字节预算/定时器**：`__panelTextCache` 48MiB、`__panelMessages` 96MiB 双上限 + LRU（保留最新/
+  单条超预算项；O(1)/单趟估算存 WeakMap），行表 LRU 刷新修复；关闭回焦 `setTimeout(0)` 纳入可取消定时器；
+  `loadPanelMessages` 共享行表引用契约与不污染 L1 回归测试；新增 `client-cache-budget-0.80.10.test.js`（7 条）。
+- **慢测试拆分 / CI 可复现**：`server-align-0805` 拆 5 文件（12.61s→5.13s 并行）、`server-p2-followup`
+  拆 4 文件（3.92s→2.60s），断言计数一致；固定 `cordisPlugins` 全新安装 0.3/0.4 各 64 包/17–18s 成功，
+  host-contract 75/75、0.4 兼容闸 4/4；全量集成 1823 pass / 0 fail / 0 skip（约 44s）。端点文档闸支持
+  `registerRoute({ path, handler })` wrapper 调用（19 路由 0 error/0 warning）；`server-hardening` chunked
+  测试等待 900→3000ms 消除并行负载时序 flake。
 
 ## 0.80.9 变更摘要
 

@@ -248,6 +248,19 @@
      */
     const PANEL_MESSAGES_CACHE_MAX = 8
     const PANEL_TEXT_CACHE_MAX = 400
+    /**
+     * 0.80.10：条数上限之外再按估算字节封顶（行表每行文本可达 MB 级，仅 8 条
+     * 仍可能常驻几十 MB）。估算口径与 server 派生缓存一致：字符串按 UTF-16
+     * 上限 2 字节/字符 + 固定开销，只做一次长度/行数扫描，不序列化。
+     */
+    const PANEL_TEXT_CACHE_MAX_BYTES = 48 * 1024 * 1024
+    const PANEL_MESSAGES_CACHE_MAX_BYTES = 96 * 1024 * 1024
+    const PANEL_TEXT_ENTRY_OVERHEAD_BYTES = 64
+    const PANEL_MESSAGES_ENTRY_OVERHEAD_BYTES = 256
+    const PANEL_MESSAGE_ROW_OVERHEAD_BYTES = 128
+    /** 可注入预算（仅测试钩子改；生产固定用上面的默认值）。 */
+    let __panelTextBudgetBytes = PANEL_TEXT_CACHE_MAX_BYTES
+    let __panelMessagesBudgetBytes = PANEL_MESSAGES_CACHE_MAX_BYTES
     /** 写入并维持上限（Map 的插入序即使用序；命中时不重排，简单足够）。 */
     const capMap = (map, max) => {
       while (map.size > max) {
@@ -256,7 +269,53 @@
         map.delete(oldest)
       }
     }
+    /** 文本缓存条目估算字节（长度 O(1)）。 */
+    const estimatePanelTextBytes = text =>
+      typeof text === 'string' ? text.length * 2 + PANEL_TEXT_ENTRY_OVERHEAD_BYTES : 0
+    /** 单行行表估算字节：行壳 + 文本字段长度（不做 JSON 序列化）。 */
+    const estimatePanelRowBytes = row => {
+      if (!row || typeof row !== 'object') return PANEL_MESSAGE_ROW_OVERHEAD_BYTES
+      let bytes = PANEL_MESSAGE_ROW_OVERHEAD_BYTES
+      for (const key of ['type', 'role', 'id', 'snippet', 'fullText', 'sourceKind']) {
+        const value = row[key]
+        if (typeof value === 'string') bytes += 16 + value.length * 2
+      }
+      if (row.range) bytes += 64
+      if (Array.isArray(row.pendingTurns)) {
+        bytes += 48 * row.pendingTurns.length
+        for (const turn of row.pendingTurns) {
+          if (turn && typeof turn.preview === 'string') bytes += 16 + turn.preview.length * 2
+        }
+      }
+      return bytes
+    }
+    /** 行表缓存条目估算字节（单趟扫描；缓存条目不可变后只算一次）。 */
+    const estimatePanelMessagesEntryBytes = entry => {
+      let bytes = PANEL_MESSAGES_ENTRY_OVERHEAD_BYTES
+      const rows = entry && Array.isArray(entry.rows) ? entry.rows : []
+      for (let i = 0; i < rows.length; i++) bytes += estimatePanelRowBytes(rows[i])
+      return bytes
+    }
     var __panelTextCache = new Map()
+    /** 文本缓存超字节预算时按 LRU 淘汰最旧条目（pinKey=刚写入的条目永不淘汰）。 */
+    const trimPanelTextCache = pinKey => {
+      let bytes = 0
+      for (const text of __panelTextCache.values()) bytes += estimatePanelTextBytes(text)
+      while (bytes > __panelTextBudgetBytes && __panelTextCache.size > 1) {
+        let victimKey = null
+        let victimText = null
+        for (const [key, text] of __panelTextCache) {
+          if (key === pinKey) continue
+          victimKey = key
+          victimText = text
+          break
+        }
+        if (victimKey === null) break
+        __panelTextCache.delete(victimKey)
+        __panelTextMeta.delete(victimKey)
+        bytes -= estimatePanelTextBytes(victimText)
+      }
+    }
     /**
      * 0.55.0：`/text` 的只读尾窗标记（会话日志过大时，尾窗内的 seq 也能取到全文，
      * 但只保证「这条消息在窗口内」，不保证会话上下文完整）。
@@ -349,6 +408,7 @@
             const full = typeof r.data.text === 'string' && r.data.text !== '' ? r.data.text : null
             // 已被作废的请求晚到也不许回填缓存：那份全文可能是写操作前的旧数据。
             if (full != null && !entry.settled) {
+              __panelTextCache.delete(key)
               __panelTextCache.set(key, full)
               capMap(__panelTextCache, PANEL_TEXT_CACHE_MAX)
               capMap(__panelTextMeta, PANEL_TEXT_CACHE_MAX)
@@ -360,6 +420,7 @@
               } else {
                 __panelTextMeta.delete(key)
               }
+              trimPanelTextCache(key)
             }
             return full
           })
@@ -773,6 +834,8 @@
      * 人拉到了权威行表」，能复用就零请求。
      */
     var __panelMessages = new Map()
+    /** 行表缓存条目 → 估算字节（与条目对象同生共死，不写进对外字段）。 */
+    var __panelMessagesEntryBytes = new WeakMap()
     /** 作废代数：await 期间发生写操作 → 本次增量基线过期，必须改走全量。 */
     var __panelMessagesGen = 0
     const barePanelSid = raw => String(raw == null ? '' : raw).replace(/^session-/, '')
@@ -804,7 +867,33 @@
      * @param {'compact'|'full'} [view] 视图（缺省面板的 compact）
      * @returns {object|null} 缓存条目；无则 null
      */
-    var peekPanelMessages = (rawSid, view = 'compact') => __panelMessages.get(panelMessagesKey(view, rawSid)) || null
+    /** 命中刷新 LRU：Map 插入序即使用序（读取/写入都把条目移到末尾）。 */
+    const touchPanelMessages = key => {
+      const entry = __panelMessages.get(key)
+      if (entry === undefined) return null
+      __panelMessages.delete(key)
+      __panelMessages.set(key, entry)
+      return entry
+    }
+    /** 行表缓存超字节预算时按 LRU 淘汰最旧条目（pinKey 永不淘汰）。 */
+    const trimPanelMessagesCache = pinKey => {
+      let bytes = 0
+      for (const entry of __panelMessages.values()) bytes += __panelMessagesEntryBytes.get(entry) || 0
+      while (bytes > __panelMessagesBudgetBytes && __panelMessages.size > 1) {
+        let victimKey = null
+        for (const key of __panelMessages.keys()) {
+          if (key === pinKey) continue
+          victimKey = key
+          break
+        }
+        if (victimKey === null) break
+        const victim = __panelMessages.get(victimKey)
+        __panelMessages.delete(victimKey)
+        bytes -= __panelMessagesEntryBytes.get(victim) || 0
+      }
+    }
+    var peekPanelMessages = (rawSid, view = 'compact') =>
+      touchPanelMessages(panelMessagesKey(view, rawSid))
     /**
      * 0.80.8：会话删除（本页/跨标签页/合并删除客户端）时清理所有按会话保存的
      * 客户端缓存。无 id（旧事件/未知）时保守清空全部；多 id（`sessionIds`）逐个清。
@@ -869,10 +958,16 @@
       if (!bare) return
       const suffix = '|' + bare
       const next = stage && typeof stage === 'object' ? { ...stage } : null
+      const matched = []
       for (const [key, entry] of __panelMessages) {
         if (!key.endsWith(suffix) || !entry) continue
+        matched.push([key, entry])
+      }
+      for (const [key, entry] of matched) {
         entry.stage = next
         entry.at = Date.now()
+        __panelMessages.delete(key)
+        __panelMessages.set(key, entry)
       }
     }
     /**
@@ -968,7 +1063,7 @@
       const key = panelMessagesKey(view, rawSid)
       const base =
         '/api/message-ops/messages?sessionId=' + encodeURIComponent(rawSid) + (view === 'compact' ? '&view=compact' : '')
-      const first = __panelMessages.get(key) || null
+      const first = touchPanelMessages(key)
       const since = first && Number.isSafeInteger(first.cursor) ? first.cursor : null
       const gen = __panelMessagesGen
       let data = null
@@ -1000,7 +1095,7 @@
       // cursor 只在服务端明确给了数字时缓存；`null`（只读尾窗等不可续传的派生）
       // 会清掉条目，下一次自然退回全量。
       if (Number.isSafeInteger(data.cursor)) {
-        __panelMessages.set(key, {
+        const entry = {
           cursor: data.cursor,
           rows: merged,
           at: Date.now(),
@@ -1013,8 +1108,57 @@
           // 旧代码缓存命中分支读不存在的 `cached.data.stage` → 总有 stage:null。
           stage: data.stage && typeof data.stage === 'object' ? data.stage : null,
           stageSupported: data.stageSupported === true,
-        })
+        }
+        __panelMessagesEntryBytes.set(entry, estimatePanelMessagesEntryBytes(entry))
+        __panelMessages.delete(key)
+        __panelMessages.set(key, entry)
         capMap(__panelMessages, PANEL_MESSAGES_CACHE_MAX)
+        trimPanelMessagesCache(key)
       } else __panelMessages.delete(key)
       return { data, rows: merged }
     }
+    /**
+     * 0.80.10 缓存预算测试面（挂在已导出的 `loadPanelText.__internals` 上，
+     * 不改 `__test` 契约）：阈值观测/测试注入、统计与 `loadPanelMessages`。
+     */
+    const panelCacheInternals = {
+      PANEL_TEXT_CACHE_MAX,
+      PANEL_TEXT_CACHE_MAX_BYTES,
+      PANEL_MESSAGES_CACHE_MAX,
+      PANEL_MESSAGES_CACHE_MAX_BYTES,
+      estimatePanelTextBytes,
+      estimatePanelMessagesEntryBytes,
+      loadPanelMessages,
+      peekPanelMessages,
+      dropPanelMessages,
+      setPanelMessagesStage,
+      /** 测试注入预算（只接受正有限数）；立即按新预算裁剪已有缓存。 */
+      setBudgetsForTests(options) {
+        const o = options || {}
+        if (Number.isFinite(o.textMaxBytes) && o.textMaxBytes > 0) __panelTextBudgetBytes = Math.floor(o.textMaxBytes)
+        if (Number.isFinite(o.messagesMaxBytes) && o.messagesMaxBytes > 0) {
+          __panelMessagesBudgetBytes = Math.floor(o.messagesMaxBytes)
+        }
+        if (__panelTextCache.size > 1) trimPanelTextCache()
+        if (__panelMessages.size > 1) trimPanelMessagesCache()
+      },
+      /** 恢复默认生产预算（不改变当前缓存内容）。 */
+      resetBudgetsForTests() {
+        __panelTextBudgetBytes = PANEL_TEXT_CACHE_MAX_BYTES
+        __panelMessagesBudgetBytes = PANEL_MESSAGES_CACHE_MAX_BYTES
+      },
+      /** 当前缓存条目数与估算字节快照。 */
+      getStats() {
+        let textBytes = 0
+        for (const text of __panelTextCache.values()) textBytes += estimatePanelTextBytes(text)
+        let messageBytes = 0
+        for (const entry of __panelMessages.values()) messageBytes += __panelMessagesEntryBytes.get(entry) || 0
+        return {
+          textEntries: __panelTextCache.size,
+          textBytes,
+          messageEntries: __panelMessages.size,
+          messageBytes,
+        }
+      },
+    }
+    loadPanelText.__internals = panelCacheInternals

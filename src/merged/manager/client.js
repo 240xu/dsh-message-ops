@@ -803,20 +803,54 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** 元素当前是否适合作为焦点归还目标（已卸载/失能/不可见的不算）。 */
+    function canRestoreFocus(el) {
+      if (!el || el.isConnected === false || el.disabled === true || typeof el.focus !== 'function') return false
+      if (typeof el.tagName === 'string' && el.tagName.toUpperCase() === 'BODY') return false
+      if (el.hidden === true) return false
+      if (
+        typeof el.getClientRects === 'function'
+        && el.getClientRects().length === 0
+        && typeof el.offsetWidth === 'number'
+        && !(el.offsetWidth > 0)
+        && !(el.offsetHeight > 0)
+      ) return false
+      return true
+    }
+
+    /** 尝试聚焦；失败或目标不可用返回 false。 */
+    function restoreFocusTo(el) {
+      if (!canRestoreFocus(el)) return false
+      try {
+        el.focus()
+        return true
+      } catch {
+        return false
+      }
+    }
+
     /**
      * Portal dialog shared by the section's confirmations.
-     * @param props - open/title/body/footer/onClose.
+     * @param props - open/title/body/footer/onClose/returnFocus/fallbackFocus.
      * @returns the overlay, or null while closed.
      */
-    function Dialog({ open, title, children, footer, onClose }) {
+    function Dialog({ open, title, children, footer, onClose, returnFocus, fallbackFocus }) {
       const panelRef = useRef(null)
       const overlayRef = useRef(null)
       const triggerRef = useRef(null)
       const onCloseRef = useRef(onClose)
+      const fallbackFocusRef = useRef(fallbackFocus)
       onCloseRef.current = onClose
+      fallbackFocusRef.current = fallbackFocus
       useEffect(() => {
         if (!open) return undefined
-        triggerRef.current = document.activeElement
+        const explicit = returnFocus
+        const active = typeof document !== 'undefined' ? document.activeElement : null
+        triggerRef.current = explicit && explicit.isConnected !== false
+          ? explicit
+          : active && active !== document.body && active !== document.documentElement
+            ? active
+            : null
         const panel = panelRef.current
         try {
           if (panel && typeof panel.focus === 'function') panel.focus()
@@ -859,12 +893,11 @@ window.__ModuleLoader__.load({
           if (restoreBackground) restoreBackground()
           const trigger = triggerRef.current
           triggerRef.current = null
-          if (trigger && trigger.isConnected !== false && typeof trigger.focus === 'function') {
-            try {
-              trigger.focus()
-            } catch {
-              /* 触发元素已移除 */
-            }
+          if (!restoreFocusTo(trigger)) {
+            const fallback = typeof fallbackFocusRef.current === 'function'
+              ? fallbackFocusRef.current()
+              : fallbackFocusRef.current
+            restoreFocusTo(fallback)
           }
         }
       }, [open])
@@ -1472,11 +1505,20 @@ window.__ModuleLoader__.load({
         await reload()
       }, [reload])
 
-      const openConfirm = (kind) => {
+      const openConfirm = (kind, event) => {
         const ids = [...selected]
         if (ids.length === 0) return
+        const fromEvent = event && event.currentTarget && typeof event.currentTarget.focus === 'function'
+          ? event.currentTarget
+          : null
+        const active = typeof document !== 'undefined' ? document.activeElement : null
+        const trigger = fromEvent !== null
+          ? fromEvent
+          : active !== null && active !== undefined && active !== document.body && active !== document.documentElement
+            ? active
+            : null
         setAck(false)
-        setConfirm({ kind, ids })
+        setConfirm({ kind, ids, trigger })
       }
 
       const runningSelected = confirm === null ? 0 : rows.filter((row) => confirm.ids.includes(row.id) && (summaryOf(row.id)?.running ?? row.running)).length
@@ -1582,13 +1624,13 @@ window.__ModuleLoader__.load({
             translate('selectAll')),
           React.createElement('span', { className: 'ssm-count' }, translate('selectedCount', { n: selected.size })),
           tab === 'archived'
-            ? React.createElement('button', { type: 'button', className: 'ssm-btn', disabled: selected.size === 0 || busy !== null, onClick: () => openConfirm('unarchive') }, busy === 'unarchiving' ? translate('unarchiving') : translate('unarchive'))
-            : React.createElement('button', { type: 'button', className: 'ssm-btn', disabled: selected.size === 0 || busy !== null, onClick: () => openConfirm('archive') }, busy === 'archiving' ? translate('archiving') : translate('archive')),
+            ? React.createElement('button', { type: 'button', className: 'ssm-btn', disabled: selected.size === 0 || busy !== null, onClick: (event) => openConfirm('unarchive', event) }, busy === 'unarchiving' ? translate('unarchiving') : translate('unarchive'))
+            : React.createElement('button', { type: 'button', className: 'ssm-btn', disabled: selected.size === 0 || busy !== null, onClick: (event) => openConfirm('archive', event) }, busy === 'archiving' ? translate('archiving') : translate('archive')),
           React.createElement('button', {
             type: 'button',
             className: 'ssm-btn ssm-danger',
             disabled: selected.size === 0 || busy !== null,
-            onClick: () => openConfirm('delete'),
+            onClick: (event) => openConfirm('delete', event),
           }, busy === 'deleting' ? translate('deleting') : translate('delete')))
 
         , React.createElement('div', {
@@ -1730,6 +1772,8 @@ window.__ModuleLoader__.load({
             )))
         , React.createElement(Dialog, {
           open: confirm !== null,
+          returnFocus: confirm === null ? null : confirm.trigger,
+          fallbackFocus: () => tabRefs.current[tab] ?? (typeof document !== 'undefined' && typeof document.getElementById === 'function' ? document.getElementById('ssm-tab-' + tab) : null),
           title: confirm === null
             ? ''
             : translate(confirm.kind === 'delete' ? 'deleteConfirmTitle' : confirm.kind === 'archive' ? 'archiveConfirmTitle' : 'unarchiveConfirmTitle'),
