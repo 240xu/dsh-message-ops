@@ -10,12 +10,13 @@
  *  - 尾部半帧不该让所有读路由 500（宿主当作未提交丢弃）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-serverfix-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-serverfix-')
 
 const { encodeSessionFile, readSessionFile } = await import('../src/session-file.js')
 const { planRestore, isOwnMarkerEvent, planRevertFromEvents, planDeleteFromEvents, livePhaseError } = await import('../src/ops-core.js')

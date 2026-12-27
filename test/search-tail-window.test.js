@@ -6,13 +6,14 @@
  * 「尾窗里没有」与「整份日志里没有」。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-search-tail-'))
+const home = makeTempDir('mops-search-tail-')
 process.env.DSH_HOME = home
 const { encodeSessionFile } = await import('../src/session-file.js')
 const zlib = await import('node:zlib')

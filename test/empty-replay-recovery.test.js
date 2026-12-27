@@ -7,12 +7,13 @@
  * 现在非 discard 恒写 []，空重放只是「本轮 0 条」，下一轮仍可继续。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-empty-replay-'))
+process.env.DSH_HOME = makeTempDir('mops-empty-replay-')
 
 const { encodeSessionFile, readSessionFileAsync, listMessages } = await import('../src/session-file.js')
 const { restoreProgress } = await import('../src/ops-core.js')

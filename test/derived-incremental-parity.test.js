@@ -14,12 +14,13 @@
  *    合并」。阈值放宽到 50ms 只是为了 CI 抖动（规范要求 ≤2ms 量级），不是性能目标。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-incr-parity-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-incr-parity-')
 
 const { encodeSessionFile, listMessages } = await import('../src/session-file.js')
 const { _internals } = await import('../src/index.js')

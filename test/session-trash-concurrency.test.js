@@ -5,12 +5,13 @@
  * 掉成功方的墓碑」并留下 ghost 条目；delete 与 revert 并发会让日志写入丢失。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-trash-race-'))
+process.env.DSH_HOME = makeTempDir('mops-trash-race-')
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { _internals } = await import('../src/index.js')
 const trash = await import('../src/session-trash.js')

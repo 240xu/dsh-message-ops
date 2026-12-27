@@ -20,6 +20,7 @@
  * 隔离：独立 `DSH_HOME`；每例新建会话；断言文件 sha256/帧数/大小不变。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -27,7 +28,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { constants, zstdCompressSync } from 'node:zlib'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-corrupt-guard-'))
+process.env.DSH_HOME = makeTempDir('mops-corrupt-guard-')
 const HOME = process.env.DSH_HOME
 
 const { encodeSessionFile, readSessionFile, readSessionFileAsync, scanZstdFrames, checkEventSeqDensity } = await import(

@@ -3,13 +3,14 @@
  * 覆盖：帧扫描/读写往返、消息列表、遮蔽推导、分支规划与落盘（临时目录）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-')
 
 const { scanZstdFrames, readSessionFile, readSessionHeader, encodeSessionFile, findSessionDirs, listMessages, computeShadowed } =
   await import('../src/session-file.js')

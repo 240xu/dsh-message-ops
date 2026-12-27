@@ -8,12 +8,13 @@
  * 一致性要求（与 HTTP 同口径）：同样过滤已回滚内容、同样走尾窗、同样带状态码报错。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-tool-read-'))
+const home = makeTempDir('mops-tool-read-')
 process.env.DSH_HOME = home
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { createMessageOpsTool, _internals } = await import('../src/index.js')

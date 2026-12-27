@@ -17,6 +17,7 @@
  * 其它会话逐字段零改动」。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -98,7 +99,7 @@ function workspaceUnit({ sessionIds, archivedSessionIds = [], pinnedSessionIds =
  * 不做会话存在性校验；detachSession 走「domain 写链」= 先落盘再改内存快照）。
  */
 function makeHost(t, { sessionIds = [SID, OTHER], archived = [], pinned = [], live = false } = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-purge-meta-'))
+  const home = makeTempDir('mops-purge-meta-')
   const prev = process.env.DSH_HOME
   process.env.DSH_HOME = home
   t.after(() => {

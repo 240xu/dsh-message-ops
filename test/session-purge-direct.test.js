@@ -9,12 +9,13 @@
  * 拿不到就降级为「移入回收站 + 重启清理」，绝不假装删净。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-purge-direct-'))
+const HOME = makeTempDir('mops-purge-direct-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile } = await import('../src/session-file.js')

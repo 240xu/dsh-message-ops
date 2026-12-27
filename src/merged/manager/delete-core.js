@@ -578,6 +578,9 @@ export async function deleteProducedFile(ctx, pathValue, sessionIdValue) {
     throw new OpsError('file not found (it may already be deleted)', 404, 'file-not-found')
   }
   if (info.isDirectory()) throw new OpsError('only files can be deleted, not directories', 403, 'not-a-file')
+  if (!info.isFile()) {
+    throw new OpsError('only regular files can be deleted (directories, FIFOs, sockets, and devices are refused)', 403, 'not-a-file')
+  }
   const details = await buildDetails(ctx, id)
   const known = new Set()
   for (const file of details.files) {

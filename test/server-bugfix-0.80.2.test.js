@@ -17,6 +17,7 @@
  *   P2-9 /revert /delete 对 edit marker 的 409 文案
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -24,7 +25,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { constants, zstdCompressSync } from 'node:zlib'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'iso-fix-mops-0.80.2-'))
+const HOME = makeTempDir('iso-fix-mops-0.80.2-')
 process.env.DSH_HOME = HOME
 test.after(() => fs.rmSync(HOME, { recursive: true, force: true }))
 

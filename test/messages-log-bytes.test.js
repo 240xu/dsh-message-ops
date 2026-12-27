@@ -6,12 +6,13 @@
  * （`logBytes=None`）。这是「字段在代码里存在但没有端到端断言」的典型缺口，本用例锁住。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-logbytes-'))
+const HOME = makeTempDir('mops-logbytes-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile } = await import('../src/session-file.js')

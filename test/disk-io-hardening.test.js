@@ -9,13 +9,14 @@
  * 完整帧内的撕裂 JSON 行必须让写路径拒绝。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { constants, zstdCompressSync } from 'node:zlib'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-disk-hardening-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-disk-hardening-')
 
 const { encodeSessionFile, readSessionFile, readSessionFileAsync } = await import('../src/session-file.js')
 const { _internals } = await import('../src/index.js')

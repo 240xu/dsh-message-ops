@@ -9,13 +9,14 @@
  *   4. 连续两次 opsList 幂等（applyLiveCommitted 只改每请求浅拷贝）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
 // index.js 的 findSessionDirs 在 import 时/调用时按 DSH_HOME 定位，必须先设。
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-live-derived-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-live-derived-')
 
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { _internals } = await import('../src/index.js')

@@ -7,12 +7,13 @@
  * → 父会话删除失败。残留目录应被跳过；header.id 与目录名不一致的目录同样不算。
  */
 import test, { beforeEach } from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'iso-compatfix-cascade-'))
+const HOME = makeTempDir('iso-compatfix-cascade-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile } = await import('../src/session-file.js')

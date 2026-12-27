@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.8
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.9
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,17 +50,15 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.8**：持续改进——服务端索引/增量派生对拍修复（tool/result 目标、edit marker 文案、
-> 未来 seq 的 pendingTurns）；API 安全加固（串行化失败/二次写头保护、30s 慢流体 408、chunked 超限
-> 排空上限、Content-Length 预拒、JSON 深度上限、auth secret 轮换重探测、prefs symlink、管理端错误脱敏）；
-> 客户端跨标签页删除缓存清理、manager 请求 abort、面板定时器取消、回收站/manager 畸形字段清洗；
-> RevertDock 跨会话在途隔离与旧响应竞态；隔离 0.3 真机交互验证并修编辑框 a11y；0.4 完整 profile
-> worktree 回收站全流程验证与 quietArchive 规范 id 修复；索引增量共享有界解压与 maxLogBytes 前置闸。
-> 详见 [验证报告](docs/verification/2026-12-27-0.80.8-fuzz-sec-real-ui.md)。
+> **最新版本 0.80.9**：0.4 真实浏览器端到端验证（槽按钮、编辑、回撤/贴条、worktree 回收站、合并设置/删除弹窗）；
+> 客户端长会话性能优化（行表合并/无 stage 快路径/面板单趟统计/全文真 LRU，微基准 3.8–5.6×）与 RevertDock
+> 错误态可访问性；服务端加固（O_NOFOLLOW/0600·0700、慢流 408/排空/预拒、auth 退避、FIFO 拒绝）；测试
+> 临时目录自动清理与 xproc/客户端测试确定化，CI 固定 cordis-plugin 版本并加缓存/超时。
+> 详见 [验证报告](docs/verification/2026-12-27-0.80.9-e2e-perf-hardening.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.8 验证报告](docs/verification/2026-12-27-0.80.8-fuzz-sec-real-ui.md)。
-> 版本摘要按版本倒序 → [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.9 验证报告](docs/verification/2026-12-27-0.80.9-e2e-perf-hardening.md)。
+> 版本摘要按版本倒序 → [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -208,7 +206,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.8
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.9
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -282,7 +280,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.8
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.9
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2362,6 +2360,28 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.9 变更摘要
+
+- **0.4 真实浏览器 E2E**：隔离 0.4 profile + 真实 git worktree，真机验证官方槽 Copy→回撤→铅笔、铅笔打开/
+  Cancel/焦点归还、回撤 POST 200 与 hidden/贴条、丢弃确认 alertdialog Tab/Esc/焦点、真实 restore/discard、
+  worktree 会话通过面板删除进回收站（worktree 目录/分支保留、归档集写入、刷新后侧栏隐藏+Trash chip 出现）、
+  恢复后条目/侧栏/worktree 保持、设置页三 tabs/详情/删除确认弹窗焦点/inert/Esc、侧栏删除菜单、消息面板；
+  console 0 error（仅宿主 composer 表单字段 issue）。0.3 隔离环境启动/插件加载/侧栏菜单已验证，点击回归未完成。
+- **客户端性能/a11y**：`applyStageToRows` 无 stage 快路径（约 4×）；`mergePanelRows` 全量单趟拷贝/增量 append-only
+  concat（全量 3.8×、增量 5.6×）并移除返回整表拷贝；`loadPanelText` 真 LRU；`turnInfo` O(n) 倒序扫描；
+  面板选中行推导合并单趟 + useMemo；RevertDock 错误态重试按钮 aria-busy/aria-disabled 防重、成功焦点归还
+  贴条头部、失败保留焦点、切会话复位（不抢初始焦点）。
+- **服务端加固**：415/405/401/403 前置拒绝对声明 body 回 `Connection: close`（管理端 400/404/405/415 同）；
+  `writeManifest` O_NOFOLLOW+0600+fsync、目录 0700；stage-store 读 O_NOFOLLOW+fstat+有界、写 O_EXCL|O_NOFOLLOW；
+  trash manifest 读有界 4MB+O_NOFOLLOW；prefs 目录 0700/文件 0600+有界读；`deleteProducedFile` 拒 FIFO/socket/
+  设备；auth 重探测失败退避防风暴；真实 HTTP 验证慢流 408、chunked 超限排空复用、>5MB 413+close 等。
+- **测试/CI**：新增 `test/_tmp.js` 让 112 个测试文件的临时 DSH_HOME 自动清理（隔离 TMPDIR 残留 85→0，
+  仅 Node compile cache）；`clean-test-residue` 导出 PREFIXES/`--dry-run` 并补 17 个 iso-* 前缀+覆盖测试；
+  xproc 抢占/释放改文件握手不再固定睡眠；客户端三处 sleep(1100) 改 `withClockOffset`；CI host-contract
+  固定 `cordis-plugin-{group,loader,include}` 版本（0.3→1.2.1、0.4→1.2.2-alpha.4）并加 npm 缓存/超时；
+  `write-entry-invariant` 允许 prefs/stage 的 O_NOFOLLOW fd 写并保留标记/目标约束。
+- 验证：全量 1795 pass / 0 fail / 0 skip；三闸 PASS；bench 14/14；宿主契约 74/74×2 + 模拟 75/75×2+4/4。
 
 ## 0.80.8 变更摘要
 

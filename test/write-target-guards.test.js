@@ -12,12 +12,13 @@
  * 手法：真写 zstd 会话日志 → 走 `_internals.opsCommit` / `opsRestore` 真执行。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-write-targets-'))
+process.env.DSH_HOME = makeTempDir('mops-write-targets-')
 
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { _internals } = await import('../src/index.js')

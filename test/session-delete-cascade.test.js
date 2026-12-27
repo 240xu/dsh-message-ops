@@ -8,12 +8,13 @@
  *   · 永久删除同样级联，且不留回收站条目。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-delete-cascade-'))
+const HOME = makeTempDir('mops-delete-cascade-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile } = await import('../src/session-file.js')

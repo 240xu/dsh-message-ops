@@ -11,6 +11,7 @@
  * 隔离目录前缀固定 `iso-stor4-*`；不触碰真实 host / profile / 会话。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -25,7 +26,7 @@ const { resetCapturedServicesForTests: resetManagerCaptured } = await import('..
 const BASE = 1799000000000
 
 function tempHome(t) {
-  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'iso-stor4-')))
+  const home = fs.realpathSync(makeTempDir('iso-stor4-'))
   const prev = process.env.DSH_HOME
   process.env.DSH_HOME = home
   t.after(() => {

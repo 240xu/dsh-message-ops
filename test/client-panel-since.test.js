@@ -15,7 +15,7 @@ import test, { after as afterAll, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { mountClient } from './_render.js'
 import { readSource } from './_source.js'
-import { quarantineTimers } from './_timers.js'
+import { quarantineTimers, withClockOffset } from './_timers.js'
 
 let fileTimers = null
 before(() => {
@@ -166,8 +166,6 @@ test('服务端回 full:true（非追加变更）：整表替换，旧行不得�
   const be = backend({ rows, cursor: 5 })
   const h = mount(be)
   await openSettle(h)
-  // 越过 fetchMessagesJson 的 1s 读合并窗：让第二发一定是真网络，请求数才有判别力
-  await new Promise(r => setTimeout(r, 1100))
   pressWindowKey(h, 'Escape')
   await h.settle()
 
@@ -176,7 +174,8 @@ test('服务端回 full:true（非追加变更）：整表替换，旧行不得�
   be.state.cursor = 2
   // 服务端契约：游标不可验证（日志被重写/截断）→ full:true
   be.state.forceFull = true
-  await openSettle(h)
+  // 越过 fetchMessagesJson 的 1s 读合并窗：让第二发一定是真网络，请求数才有判别力
+  await withClockOffset(1100, () => openSettle(h))
 
   const messagesCalls = be.calls.filter(u => u.startsWith('/api/message-ops/messages'))
   assert.equal(messagesCalls.length, 2, `full:true 必须就地替换，不得再补一发全量（实际 ${messagesCalls.length} 发）`)
@@ -216,11 +215,10 @@ test('服务端 cursor:null（只读尾窗）：不缓存游标，下一次仍�
   be.state.cursor = null // 尾窗：不可续传
   const h = mount(be)
   await openSettle(h)
-  // 越过 fetchMessagesJson 的 1s 读合并窗，保证第二次打开是**真网络**请求
-  await new Promise(r => setTimeout(r, 1100))
   pressWindowKey(h, 'Escape')
   await h.settle()
-  await openSettle(h)
+  // 越过 fetchMessagesJson 的 1s 读合并窗，保证第二次打开是**真网络**请求
+  await withClockOffset(1100, () => openSettle(h))
 
   const messagesCalls = be.calls.filter(u => u.startsWith('/api/message-ops/messages'))
   assert.equal(messagesCalls.length, 2, 'cursor:null 时两次打开都必须全量')

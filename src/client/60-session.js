@@ -382,6 +382,19 @@
       const kind = stage && stage.kind
       // restore 是「追加内容」，不改变任何既有行的可见性。
       if (kind === 'restore') return rows
+      // 0.80.9：无 stage 是常态（每次加载都调用）—— 单趟扫到没有本地 staged 行
+      // 就直接返回原引用，避免为整张行表分配 map 结果数组。
+      if (!kind) {
+        let hasStaged = false
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i]
+          if (row && row.staged === true) {
+            hasStaged = true
+            break
+          }
+        }
+        if (!hasStaged) return rows
+      }
       let touched = false
       const next = rows.map(row => {
         if (!row || !Number.isSafeInteger(row.seq)) return row

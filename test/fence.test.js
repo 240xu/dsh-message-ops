@@ -4,12 +4,13 @@
  * 运行时探测（P1 前向雷）、异步逐帧读取与 partial 语义（P1）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-fence-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-fence-')
 
 const { isTrustedApiRequest, isJsonContentType, applySurfaceReplace, _resetReplaceShape, OpsError } =
   await import('../src/ops-core.js')

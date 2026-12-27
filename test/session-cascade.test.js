@@ -7,6 +7,7 @@
  *   · 深先顺序（先孙后子）；防环；深度上限。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -15,7 +16,7 @@ import path from 'node:path'
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { buildLineageIndex, subagentDescendantsOf } = await import('../src/session-cascade.js')
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-cascade-'))
+const HOME = makeTempDir('mops-cascade-')
 const ROOT = path.join(HOME, 'sessions')
 
 /** 写一个只有 header 的最小会话日志。 */

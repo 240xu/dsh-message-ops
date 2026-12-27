@@ -32,13 +32,14 @@
  * 宿主混流 60 组（每组 50–200 事件 + 3–5 个写批次）。目标整文件 < 5s。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-derived-fuzz-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-derived-fuzz-')
 
 const { _internals } = await import('../src/index.js')
 const { applyDerivedBatch, derivedTextsOf, NotIncrementalError } = await import('../src/derived-incremental.js')

@@ -16,6 +16,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -61,16 +62,20 @@ jobs:
 
   host-contract:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
           - host: '0.3.0-rc.3'
             cordis: '4.2.1'
+            cordisPlugins: '1.2.1'
           - host: '0.4.0-alpha.1'
-            # cordis-plugin-group resolved from ~1.2.2-alpha.3 now resolves to
-            # 1.2.2-alpha.4, whose peer requires cordis ~4.2.2-alpha.4.
+            # dsh-* 0.4 packages peer-depend on cordis-plugin-* ~1.2.2-alpha.3;
+            # unpinned npm peer resolution floated to alpha.4, which required
+            # cordis ~4.2.2-alpha.4. Pin the plugin family to the matching alpha.
             cordis: '4.2.2-alpha.4'
+            cordisPlugins: '1.2.2-alpha.4'
     env:
       DSH_HOST_VERSION: ${{ matrix.host }}
     steps:
@@ -78,6 +83,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Cache npm downloads for host install
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-host-${{ runner.os }}-${{ matrix.host }}-${{ matrix.cordis }}-${{ matrix.cordisPlugins }}-v1
       - name: Install DSH host (contract-test subset)
         # Full @deepseek-ai/dsh installs ~660 packages / ~860MB; the contract tests
         # only need the session/format/lease/boot packages (~64 packages / ~35MB).
@@ -86,6 +96,9 @@ jobs:
           host_dir="$RUNNER_TEMP/dsh-host"
           npm install --prefix "$host_dir" --no-audit --no-fund --ignore-scripts \
             "@deepseek-ai/cordis@${{ matrix.cordis }}" \
+            "@deepseek-ai/cordis-plugin-group@${{ matrix.cordisPlugins }}" \
+            "@deepseek-ai/cordis-plugin-loader@${{ matrix.cordisPlugins }}" \
+            "@deepseek-ai/cordis-plugin-include@${{ matrix.cordisPlugins }}" \
             "@deepseek-ai/dsh-session@${{ matrix.host }}" \
             "@deepseek-ai/dsh-session-store@${{ matrix.host }}" \
             "@deepseek-ai/dsh-session-data@${{ matrix.host }}" \

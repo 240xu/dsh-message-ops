@@ -4,12 +4,13 @@
  * 隔离目录固定使用 /tmp/iso-srvp2-*，不触碰真实宿主/profile/会话。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'iso-srvp2-'))
+const HOME = makeTempDir('iso-srvp2-')
 process.env.DSH_HOME = HOME
 test.after(() => fs.rmSync(HOME, { recursive: true, force: true }))
 

@@ -6,13 +6,14 @@
  * 下一次 GET 零读盘，且结果与全量重建逐字段等价。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { zstdCompressSync, constants } from 'node:zlib'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-incr-adopt-'))
+process.env.DSH_HOME = makeTempDir('mops-incr-adopt-')
 
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { _internals } = await import('../src/index.js')

@@ -203,6 +203,8 @@
       const [note, setNote] = useState('')
       // 0.80.7：非 404 加载失败的错误态（404 仍是「会话已不存在」→ 清空贴条，不报错误）。
       const [loadError, setLoadError] = useState(null)
+      // 0.80.9：错误态重试的 busy 状态与焦点归宿（重试成功 → 头部按钮）。
+      const [retrying, setRetrying] = useState(false)
       const [styleInjected, setStyleInjected] = useState(false)
       // 0.80.3（P2-2）：丢弃确认条的键盘/焦点管理。React 在提交阶段先写 ref 再跑
       // effect，因此 effect 里可以直接聚焦确认条按钮；取消/确认/关闭时按意图归还焦点。
@@ -212,6 +214,13 @@
       const discardCancelRef = useRef(null)
       const confirmBoxRef = useRef(null)
       const discardFocusIntentRef = useRef(null)
+      const dockRef = useRef(null)
+      const retryRef = useRef(null)
+      // 重试成功后的焦点归还意图；retrySeqRef 区分同一组件内先后发起的重试，
+      // 避免旧会话/旧重试的结算覆盖新状态。
+      const retryFocusIntentRef = useRef(false)
+      const retrySeqRef = useRef(0)
+      const retryingRef = useRef(false)
 
       /**
        * 标记是否至少能渲染出一行（有待恢复轮或合法 range）。标记被外部刷新清空 /
@@ -245,6 +254,17 @@
         const target = intent === 'link' ? discardLinkRef.current : headRef.current
         if (target && typeof target.focus === 'function') target.focus()
       }, [confirmDiscard])
+
+      // 0.80.9：重试成功（错误横幅卸载）后把焦点交还给头部按钮；重试失败时
+      // 忽略该意图——错误横幅仍在，焦点本来就留在重试按钮上。错误出现本身
+      // 不抢焦点（role=alert 负责播报），展开/收起与 Esc 行为保持不变。
+      useEffect(() => {
+        if (!retryFocusIntentRef.current || retrying) return
+        retryFocusIntentRef.current = false
+        if (loadError) return
+        const target = headRef.current || (markersRenderable ? dockRef.current : null)
+        if (target && typeof target.focus === 'function') target.focus()
+      }, [loadError, retrying, markersRenderable])
 
       // 0.33.3：把会话切换广播出去。面板是独立 slot（拿不到 sessionId），没有这个
       // 信号就会一直展示旧会话的列表并对其执行写操作。必须放在 ref 声明之后的
@@ -295,6 +315,7 @@
           '.mopsRdError{display:flex;align-items:center;gap:8px;padding:6px 12px 8px;font-size:12px;line-height:1.5;color:var(--dsw-alias-state-error-primary,#c63b32)}',
           '.mopsRdErrorText{flex:1;min-width:0;overflow-wrap:anywhere}',
           '.mopsRdRetry{flex:none;font:inherit;font-size:12px;line-height:18px;padding:2px 10px;border-radius:6px;cursor:pointer;color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12));border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2))}',
+          '.mopsRdRetry[aria-disabled="true"]{opacity:.55;cursor:default}',
           // 列表：24px 行 + neutral 小按钮（非文字链）
           '.mopsRdList{display:flex;flex-direction:column;gap:8px;max-height:168px;overflow-y:auto;padding:1px 12px 12px}',
           '.mopsRdRow{display:flex;height:24px;min-width:0;align-items:center;gap:8px}',
@@ -326,6 +347,10 @@
         setRestoring(null)
         setNote('')
         setLoadError(null)
+        retryingRef.current = false
+        setRetrying(false)
+        retryFocusIntentRef.current = false
+        retrySeqRef.current += 1
         setOpen(false)
         setConfirmDiscard(false)
         discardFocusIntentRef.current = null
@@ -500,20 +525,42 @@
       }, [note])
 
       // 0.80.7：错误横幅（非 404 加载失败）与重试入口。404 已在 load 的 catch 中清空。
+      // 0.80.9：重试期间按钮 aria-busy/aria-disabled（不用原生 disabled，避免焦点
+      // 掉到 body）；同步防重避免连点重复 GET；成功/失败/切会话均复位。
+      const retryLoad = () => {
+        if (retrying || retryingRef.current) return
+        retryingRef.current = true
+        const startedSid = sidRef.current
+        const token = ++retrySeqRef.current
+        retryFocusIntentRef.current = true
+        setRetrying(true)
+        Promise.resolve()
+          .then(() => {
+            const retry = loadRef.current
+            return typeof retry === 'function' ? retry() : undefined
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (token !== retrySeqRef.current) return
+            if (bareSessionId(sidRef.current) !== bareSessionId(startedSid)) return
+            retryingRef.current = false
+            setRetrying(false)
+          })
+      }
       const errorBanner = loadError
         ? React.createElement(
             'div',
-            { className: 'mopsRdError', role: 'alert' },
+            { className: 'mopsRdError', role: 'alert', 'aria-busy': retrying ? 'true' : undefined },
             React.createElement('span', { className: 'mopsRdErrorText' }, loadError),
             React.createElement(
               'button',
               {
                 type: 'button',
                 className: 'mopsRdRetry',
-                onClick: () => {
-                  const retry = loadRef.current
-                  if (typeof retry === 'function') retry()
-                },
+                ref: retryRef,
+                'aria-busy': retrying ? 'true' : undefined,
+                'aria-disabled': retrying ? 'true' : undefined,
+                onClick: retryLoad,
               },
               t('panel.retry'),
             ),
@@ -529,7 +576,7 @@
         if (!errorBanner) return null
         return React.createElement(
           'div',
-          { className: 'mopsRd', role: 'region', 'aria-label': t('panel.loadFail') },
+          { className: 'mopsRd', role: 'region', 'aria-label': t('panel.loadFail'), ref: dockRef, tabIndex: -1 },
           errorBanner,
         )
       }
@@ -795,7 +842,7 @@
         if (!errorBanner) return null
         return React.createElement(
           'div',
-          { className: 'mopsRd', role: 'region', 'aria-label': t('panel.loadFail') },
+          { className: 'mopsRd', role: 'region', 'aria-label': t('panel.loadFail'), ref: dockRef, tabIndex: -1 },
           errorBanner,
         )
       }
@@ -828,7 +875,7 @@
 
       return React.createElement(
         'div',
-        { className: 'mopsRd', role: 'region', 'aria-label': label },
+        { className: 'mopsRd', role: 'region', 'aria-label': label, ref: dockRef },
         React.createElement(
           'button',
           {

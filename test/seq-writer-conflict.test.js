@@ -12,12 +12,13 @@
  *   ② live 路径：磁盘领先于宿主内存时直接 409，绝不让引擎按旧序号重发。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-seq-conflict-'))
+const HOME = makeTempDir('mops-seq-conflict-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile, readSessionFile, checkEventSeqDensity } = await import('../src/session-file.js')

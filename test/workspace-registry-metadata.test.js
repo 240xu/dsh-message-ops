@@ -12,6 +12,7 @@
  * unpin 会同步快照（与 0.3 / 0.4 源码一致）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -49,7 +50,7 @@ function seedSession(home, id = SID, title = TITLE) {
  * workspaces 表是持久层。直接写表不会更新实体快照。
  */
 function makeHost(t, { sessionIds = [SID, OTHER], archived = [], pinned = [], withArchive = true, staleGlobal = null, seed = [SID] } = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'iso-compatfix-meta-'))
+  const home = makeTempDir('iso-compatfix-meta-')
   const prev = process.env.DSH_HOME
   process.env.DSH_HOME = home
   t.after(() => {
@@ -318,7 +319,7 @@ test('restoreMetadata 不覆盖 registry 的归档/pin 状态：manifest 未归�
 })
 
 test('无 registry 降级路径仍工作，并显式回报 degraded warning', async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'iso-compatfix-meta-noreg-'))
+  const home = makeTempDir('iso-compatfix-meta-noreg-')
   const prev = process.env.DSH_HOME
   process.env.DSH_HOME = home
   t.after(() => {

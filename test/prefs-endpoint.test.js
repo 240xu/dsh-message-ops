@@ -6,12 +6,13 @@
  * （假宿主 + mock req/res 直接喂真实 handler）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-prefs-ep-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-prefs-ep-')
 const { apply } = await import('../src/index.js')
 const { prefsPath } = await import('../src/prefs.js')
 

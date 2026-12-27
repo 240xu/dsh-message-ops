@@ -14,6 +14,7 @@
  * 那两组测试；这里额外断言 shadowed 在缓存前后逐位一致。
  */
 import test from "node:test"
+import { makeTempDir } from './_tmp.js'
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
@@ -22,7 +23,7 @@ import url from "node:url"
 import { zstdCompressSync, constants } from "node:zlib"
 
 const ROOT = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), "..")
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-msgops-cache-"))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-cache-')
 
 const { encodeSessionFile, listMessages } = await import("../src/session-file.js")
 const { _internals } = await import("../src/index.js")

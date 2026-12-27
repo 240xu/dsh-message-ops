@@ -7,12 +7,13 @@
  *   ② 会话日志字节**逐字节不变**（绝不因为一次坏请求留下半帧或空 marker）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-extreme-inputs-'))
+const HOME = makeTempDir('mops-extreme-inputs-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile, readSessionFile, checkEventSeqDensity } = await import('../src/session-file.js')

@@ -9,12 +9,13 @@
  * ④ live 路径不得把宿主的 surface 改写（compaction checkpoint）当删除目标。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-restore-edge-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-restore-edge-')
 
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { _internals } = await import('../src/index.js')

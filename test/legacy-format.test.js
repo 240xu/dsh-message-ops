@@ -3,13 +3,14 @@
  * 必须与 v3 多帧走同一读取路径（帧 0 是整段 NDJSON，不是单行 header）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { constants, zstdCompressSync } from 'node:zlib'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-legacy-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-legacy-')
 
 const { readSessionFile, readSessionFileAsync, encodeSessionFile, findSessionDirs, listMessages } =
   await import('../src/session-file.js')
@@ -123,7 +124,7 @@ test('磁盘写：无 version / 字符串 version 的日志一律 409（srv-audi
   // 旧实现只挡「整数且 ≠4」→ header 无 version 或 "4" 会被放行，并按 v3 形状写出
   // marker（正文进 message.content、无 opsMarker）—— v4 宿主会当系统提示注入模型。
   const { _internals } = await import('../src/index.js')
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-format-admission-'))
+  const home = makeTempDir('mops-format-admission-')
   process.env.DSH_HOME = home
   t.after(() => fs.rmSync(home, { recursive: true, force: true }))
 

@@ -12,6 +12,7 @@
  *   · 普通 pending-move（未标 purgePending）保持旧语义：只清清单，不碰会话目录。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -24,7 +25,7 @@ const OTHER = 'session-99999999-8888-4777-8666-555555555555'
 const TRASH_ID = `${Date.now() - 8 * 24 * 60 * 60 * 1000}-abcdef12`
 
 function setup(t, { live = false, purgePending = true, expired = true } = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'iso-compatfix-expire-'))
+  const home = makeTempDir('iso-compatfix-expire-')
   const prev = process.env.DSH_HOME
   process.env.DSH_HOME = home
   t.after(() => {

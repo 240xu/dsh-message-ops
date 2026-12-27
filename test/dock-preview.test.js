@@ -17,6 +17,7 @@
  *   两本字典一起删 + 删 title 行即可绕过，title 会退化成字面量 `dock.restoreHint`）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -25,7 +26,7 @@ import url from 'node:url'
 import { zstdCompressSync } from 'node:zlib'
 
 const ROOT = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '..')
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-preview-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-preview-')
 
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { _internals } = await import('../src/index.js')

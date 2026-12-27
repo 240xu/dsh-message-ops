@@ -12,13 +12,14 @@
  * 日志），写操作一律走生产入口 `_internals.opsCommit`（磁盘路径），不碰任何私有宿主 API。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { constants, zstdCompressSync } from 'node:zlib'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-log-index-'))
+process.env.DSH_HOME = makeTempDir('mops-log-index-')
 const HOME = process.env.DSH_HOME
 
 const { encodeSessionFile, readSessionFile, checkEventSeqDensity } = await import('../src/session-file.js')

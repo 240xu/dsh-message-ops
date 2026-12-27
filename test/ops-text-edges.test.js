@@ -18,12 +18,13 @@
  * 段拼接、legacy `data.text`、v3 嵌套形状、非消息行、冷/热路径一致性。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-text-edges-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-text-edges-')
 
 const { _internals } = await import('../src/index.js')
 const { encodeSessionFile, readSessionFileAsync, listMessages, messageText, messageTextFull } = await import('../src/session-file.js')

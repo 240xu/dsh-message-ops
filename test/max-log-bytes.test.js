@@ -7,12 +7,13 @@
  * 文案给出实际大小、上限、以及放宽方式。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-maxlog-'))
+const home = makeTempDir('mops-maxlog-')
 process.env.DSH_HOME = home
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { _internals, validateConfig } = await import('../src/index.js')

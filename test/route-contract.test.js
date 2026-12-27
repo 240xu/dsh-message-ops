@@ -5,12 +5,13 @@
  * 覆盖真实机器不便稳定复现的分支（405 / 415 / 400 / 404 / 空回收站）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-routes-'))
+process.env.DSH_HOME = makeTempDir('mops-routes-')
 
 const { apply, _internals } = await import('../src/index.js')
 const { encodeSessionFile, OpsError } = await import('../src/session-file.js')

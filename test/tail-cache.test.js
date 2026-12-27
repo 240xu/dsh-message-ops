@@ -17,13 +17,14 @@
  * 把 maxLogBytes 压到 1024 触发尾窗（比构造 >64MB 真实日志更实际）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { zstdCompressSync, constants } from 'node:zlib'
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-tail-cache-'))
+const home = makeTempDir('mops-tail-cache-')
 process.env.DSH_HOME = home
 
 const { _internals } = await import('../src/index.js')

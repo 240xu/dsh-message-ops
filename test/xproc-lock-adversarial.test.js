@@ -16,6 +16,7 @@
  * 已声明的限制，不是实现缺陷）。
  */
 import test, { after } from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -23,7 +24,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-xproc-adversarial-'))
+const HOME = makeTempDir('mops-xproc-adversarial-')
 process.env.DSH_HOME = HOME
 
 const {
@@ -142,7 +143,7 @@ const CHILD_HELPER = path.join(HOME, 'adversarial-child.mjs')
 fs.writeFileSync(
   CHILD_HELPER,
   `import fs from 'node:fs'
-const [, , logPath, holdMsRaw, barrierFile] = process.argv
+const [, , logPath, holdMsRaw, barrierFile, releaseFile] = process.argv
 const mod = await import(process.env.XPROC_LOCK_MODULE)
 if (barrierFile) {
   // 起跑栅栏：两边都就绪后由父进程放行，避免「子进程冷启动时间差」把并发变成顺序。
@@ -159,7 +160,19 @@ if (barrierFile) {
 try {
   const value = await mod.withXprocLock(logPath, async () => {
     process.stdout.write('INSIDE\\n')
-    await new Promise(resolve => setTimeout(resolve, Number(holdMsRaw)))
+    if (releaseFile) {
+      // 持锁到父进程显式放行（替换锁 / 等另一进程收到锁忙之后再释放），不赌固定睡眠。
+      const deadline = Date.now() + 30_000
+      while (!fs.existsSync(releaseFile)) {
+        if (Date.now() > deadline) {
+          process.stdout.write('RESULT ' + JSON.stringify({ ok: false, code: 'RELEASE_TIMEOUT' }) + '\\n')
+          process.exit(4)
+        }
+        await new Promise(resolve => setTimeout(resolve, 2))
+      }
+    } else {
+      await new Promise(resolve => setTimeout(resolve, Number(holdMsRaw)))
+    }
     process.stdout.write('OUTSIDE\\n')
     return 'done'
   })
@@ -171,8 +184,8 @@ try {
 )
 
 /** 起一个持锁子进程；`barrier` 为真时等待起跑栅栏。 */
-function spawnHolder(logPath, { holdMs = 500, barrier = null } = {}) {
-  const child = spawn(process.execPath, [CHILD_HELPER, logPath, String(holdMs), barrier || ''], {
+function spawnHolder(logPath, { holdMs = 500, barrier = null, release = null } = {}) {
+  const child = spawn(process.execPath, [CHILD_HELPER, logPath, String(holdMs), barrier || '', release || ''], {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, XPROC_LOCK_MODULE },
   })
@@ -553,13 +566,24 @@ test('抢占竞态 20 轮：两个进程同时判定同一把陈旧锁 → 每�
     const lockPath = xprocLockPathOf(logPath)
     writeLockFile(lockPath, lockRecord(dead, { startedAt: Date.now() - DEFAULT_XPROC_LOCK_STALE_MS - 5_000 }))
     const barrier = path.join(dir, 'go')
-    const one = spawnHolder(logPath, { holdMs: 80, barrier })
-    const two = spawnHolder(logPath, { holdMs: 80, barrier })
+    const release = path.join(dir, 'release')
+    const one = spawnHolder(logPath, { holdMs: 80, barrier, release })
+    const two = spawnHolder(logPath, { holdMs: 80, barrier, release })
     await Promise.all([one.waitReady(), two.waitReady()])
     fs.writeFileSync(barrier, 'go')
+    // 赢家持锁后停在 INSIDE 等放行；等输家先收到锁忙退出，再放行赢家释放 ——
+    // 不再用 80ms 固定睡眠赌「输家能在赢家释放前赶到」，慢机也不会出现双成功。
+    await Promise.race([one.waitInside(), two.waitInside()])
+    const winner = one.inside ? one : two
+    const loser = winner === one ? two : one
+    let guard = null
+    const timeout = new Promise((_, reject) => { guard = setTimeout(() => reject(new Error('输家未在赢家持锁期间退出')), 10_000) })
+    await Promise.race([loser.exit, timeout])
+    clearTimeout(guard)
+    fs.writeFileSync(release, 'go')
     const [oneExit, twoExit] = await Promise.all([one.exit, two.exit])
     const successes = [oneExit.done, twoExit.done].filter(done => done && done.ok === true).length
-    const leftovers = fs.readdirSync(dir).filter(name => name !== 'go')
+    const leftovers = fs.readdirSync(dir).filter(name => name !== 'go' && name !== 'release')
     rounds.push({
       round,
       successes,
@@ -574,7 +598,7 @@ test('抢占竞态 20 轮：两个进程同时判定同一把陈旧锁 → 每�
   assert.deepEqual(rounds.filter(r => r.successes !== 1).map(r => r.round), [], '每轮必须恰好 1 个成功；失败明细：' + JSON.stringify(rounds.filter(r => r.successes !== 1)))
   assert.deepEqual(rounds.filter(r => r.inside !== 1).map(r => r.round), [], '每轮必须恰好 1 个进临界区；失败明细：' + JSON.stringify(rounds.filter(r => r.inside !== 1)))
   assert.deepEqual(rounds.filter(r => r.residue !== 0).map(r => r.round), [], '.stale-* 不得残留；失败明细：' + JSON.stringify(rounds.filter(r => r.residue !== 0)))
-  assert.deepEqual(rounds.filter(r => r.leftovers.length !== 0).map(r => r.round), [], '每轮结束后只应剩栅栏文件（锁/声明/残留都不得留下）；失败明细：' + JSON.stringify(rounds.filter(r => r.leftovers.length !== 0)))
+  assert.deepEqual(rounds.filter(r => r.leftovers.length !== 0).map(r => r.round), [], '每轮结束后只应剩栅栏/放行文件（锁/声明/残留都不得留下）；失败明细：' + JSON.stringify(rounds.filter(r => r.leftovers.length !== 0)))
   assert.deepEqual(rounds.filter(r => r.lockAfter).map(r => r.round), [], '赢家释放后不得留锁')
 })
 
@@ -633,11 +657,13 @@ test('跨进程：原持有者醒来释放时，不删掉抢占者（模拟时�
   const dir = tempDir('mops-xproc-adv-release-')
   const logPath = logPathIn(dir)
   const lockPath = xprocLockPathOf(logPath)
-  const holder = spawnHolder(logPath, { holdMs: 2_500 })
+  const release = path.join(dir, 'release')
+  const holder = spawnHolder(logPath, { holdMs: 2_500, release })
   await holder.waitInside()
   // 模拟「另一个进程把 A 的锁抢走并写入自己的记录」
   fs.unlinkSync(lockPath)
   writeLockFile(lockPath, lockRecord(process.pid, { token: 'cafebabe' }))
+  fs.writeFileSync(release, 'go')
   const exit = await holder.exit
   assert.equal(fs.existsSync(lockPath), true, 'A 的释放绝不能删掉抢占者的锁')
   assert.equal(readLockFile(lockPath).token, 'cafebabe')

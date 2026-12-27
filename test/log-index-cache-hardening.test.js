@@ -7,13 +7,14 @@
  *   3. buildEntry/mergeEntry 在分配 types/nodes 之前检查 1MB 预算，超预算不建/不合并。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { constants, zstdCompressSync } from 'node:zlib'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-iso-sgap8-'))
+process.env.DSH_HOME = makeTempDir('mops-iso-sgap8-')
 const HOME = process.env.DSH_HOME
 
 const { encodeSessionFile, readSessionFile, decompressFrame } = await import('../src/session-file.js')

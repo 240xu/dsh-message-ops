@@ -78,8 +78,10 @@ const METADATA_WRITERS = new Map([
     {
       // 0.66.0（opencode 级回撤）：待提交动作的 stage 元数据。只写
       // <DSH_HOME>/message-ops/stage/<id>.json 与其 tmp 文件，与会话日志字节无关。
+      // 0.80.9：写路径改为 O_EXCL|O_NOFOLLOW 打开的 fd（防 symlink/TOCTOU），
+      // fd 只可能来自该 tmp/file 路径。
       marker: 'stage-file metadata, not a session log write',
-      target: /\(\s*(?:tmp|file)\s*[,)]/,
+      target: /\(\s*(?:fd|tmp|file)\s*[,)]/,
     },
   ],
   [
@@ -87,8 +89,9 @@ const METADATA_WRITERS = new Map([
     {
       // 0.64.0：界面偏好（回收站入口显示位置）。只写 <DSH_HOME>/message-ops/prefs.json
       // 与其 tmp 文件，与会话日志字节无关；不允许从会话 id 推日志路径。
+      // 0.80.9：写路径改为 O_EXCL|O_NOFOLLOW 打开的 fd（防 symlink/TOCTOU）。
       marker: 'prefs-file metadata, not a session log write',
-      target: /\(\s*(?:tmpPath|file)\s*[,)]/,
+      target: /\(\s*(?:fd|tmpPath|file)\s*[,)]/,
     },
   ],
 ])

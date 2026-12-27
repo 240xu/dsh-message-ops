@@ -13,7 +13,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mountClient } from './_render.js'
 import { readSource, blockAt } from './_source.js'
-import { quarantineTimers, waitFor } from './_timers.js'
+import { quarantineTimers, waitFor, withClockOffset } from './_timers.js'
 
 const src = readSource()
 const BARE = '77777777-1111-4222-8333-444455556666'
@@ -200,15 +200,16 @@ test('搜索：跨标签页刷新触发 /messages 失败后仍会重跑查询，
       return state.searchCalls === 1 && /搜索命中1/.test(h.text())
     }, { timeoutMs: 2000 }), true, '前置：首轮搜索已落地')
 
-    // 等 1s 读合并窗口过期，保证接下来的 /messages 刷新真的打到会失败的网络路径
-    await new Promise(resolve => setTimeout(resolve, 1100))
+    // 拨快 1s 越过读合并窗口，保证接下来的 /messages 刷新真的打到会失败的网络路径
     state.failMessages = true
     const sender = new (h.g.window.BroadcastChannel)('dsh-message-ops')
-    sender.postMessage({ v: 1, type: 'changed', source: 'external-tab', sessionId: BARE, kind: 'revert' })
-    assert.equal(await waitFor(async () => {
-      await h.settle()
-      return state.searchCalls >= 2
-    }, { timeoutMs: 2500 }), true, '/messages 刷新失败后必须重跑当前搜索（不能永久停在搜索中）')
+    await withClockOffset(1100, async () => {
+      sender.postMessage({ v: 1, type: 'changed', source: 'external-tab', sessionId: BARE, kind: 'revert' })
+      assert.equal(await waitFor(async () => {
+        await h.settle()
+        return state.searchCalls >= 2
+      }, { timeoutMs: 2500 }), true, '/messages 刷新失败后必须重跑当前搜索（不能永久停在搜索中）')
+    })
     await h.settle()
     assert.match(h.text(), /搜索命中2/, '重跑后的搜索结果应正常显示')
     const list = h.findAll(n => n.props && n.props.className === 'mopsList' && n.props['aria-label'])[0]

@@ -15,12 +15,13 @@
  *  7. 工具面（message_ops）不加 since 参数，模型上下文不受影响。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-messages-since-'))
+const HOME = makeTempDir('mops-messages-since-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile } = await import('../src/session-file.js')

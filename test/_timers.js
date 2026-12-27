@@ -128,3 +128,30 @@ export async function waitFor(condition, { timeoutMs = 3000, stepMs = 20 } = {})
     await new Promise(resolve => setTimeout(resolve, stepMs))
   }
 }
+
+
+/**
+ * 临时把 `Date.now()` 向前拨 `ms`，执行 `fn` 后恢复真实时钟。
+ *
+ * 用于客户端 `MSG_COALESCE_MS=1000` 读合并窗这类只比较墙钟时间的缓存判定：
+ * 真实 `sleep(1100)` 既慢又受调度抖动影响，拨钟让"窗口已过期"成为确定状态
+ * （仅影响 Date.now，不改 setTimeout 调度）。
+ * @param {number} ms 毫秒偏移
+ * @param {() => any} fn 在偏移后的时钟下执行的同步或异步函数
+ * @returns {any} fn 的返回值
+ */
+export function withClockOffset(ms, fn) {
+  const realNow = Date.now
+  Date.now = () => realNow() + ms
+  const restore = () => { Date.now = realNow }
+  let result
+  try {
+    result = fn()
+  } catch (error) {
+    restore()
+    throw error
+  }
+  if (result && typeof result.then === 'function') return Promise.resolve(result).finally(restore)
+  restore()
+  return result
+}

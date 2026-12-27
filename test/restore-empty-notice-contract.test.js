@@ -17,12 +17,13 @@
  * restore 必须能重放全部候选；最终日志用安装版宿主校验器验格式。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-empty-notice-'))
+process.env.DSH_HOME = makeTempDir('mops-empty-notice-')
 const HOME = process.env.DSH_HOME
 
 const { encodeSessionFile, readSessionFileAsync } = await import('../src/session-file.js')

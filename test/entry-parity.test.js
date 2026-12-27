@@ -22,6 +22,7 @@
  * 工具走 `_internals.registerToolTolerantly` 注册的**真实** ops 表（不是手搭桩）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -29,7 +30,7 @@ import os from 'node:os'
 import path from 'node:path'
 import url from 'node:url'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-entry-parity-'))
+const HOME = makeTempDir('mops-entry-parity-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile } = await import('../src/session-file.js')

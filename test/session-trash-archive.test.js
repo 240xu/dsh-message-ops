@@ -6,6 +6,7 @@
  * 删除只 archive 并标记 pending-move，purge 时若仍 live 则 409。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -25,7 +26,7 @@ const {
 const SID = 'session-55555555-6666-4777-8888-999999999999'
 
 function setup(t, { live = false, archiveFails = false, unarchiveRejects = false } = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-trash-archive-'))
+  const home = makeTempDir('mops-trash-archive-')
   const prev = process.env.DSH_HOME
   process.env.DSH_HOME = home
   const dir = path.join(home, 'sessions', '--tmp-project--', SID)
@@ -216,7 +217,7 @@ test('标题兜底只读前缀：大日志不得全量解压（0.39.2）', () =>
   // 审计实测：131MB / 46480 事件会话全量读要 +15–35s。兜底只需首条用户消息，
   // 而它总在头几帧 —— readSessionPrefix 命中即停，并用 framesRead 自证「没读全」。
   const { readSessionPrefix } = sessionFile
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-prefix-'))
+  const home = makeTempDir('mops-prefix-')
   const dir = path.join(home, 'sessions', '--tmp-project--', 'session-99999999-9999-4999-8999-999999999999')
   fs.mkdirSync(dir, { recursive: true })
   const ev = (seq, type, data) => ({ type, seq, time: 1 + seq, data })

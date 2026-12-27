@@ -13,6 +13,7 @@
  * 宿主缺失时整文件跳过（与 test/host-gate.test.js 同口径）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -61,7 +62,7 @@ async function waitForLine(holder, prefix, timeoutMs = 10_000) {
 }
 
 test('宿主跨进程写 lease：另一进程的 write open 必须被拒，释放后可重开', { skip: hostSkip }, async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-host-lease-'))
+  const home = makeTempDir('mops-host-lease-')
   const root = path.join(home, 'sessions')
   const sid = 'session-3c5f0a52-1d7b-4a6e-9a3e-2b4c5d6e7f80'
   const dir = path.join(root, '_no-cwd', sid)

@@ -7,13 +7,14 @@
  * 去取首条用户消息 —— 137MB 会话等于为取个标题再读 137MB。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { zstdCompressSync, constants } from 'node:zlib'
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-title-dedupe-'))
+const home = makeTempDir('mops-title-dedupe-')
 process.env.DSH_HOME = home
 const { encodeSessionFile, readSessionPrefix, readSessionFile, listMessages } = await import('../src/session-file.js')
 const { resolveSessionTitle } = await import('../src/session-trash.js')

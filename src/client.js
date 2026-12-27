@@ -309,7 +309,18 @@ window.__ModuleLoader__.load({
       if (!sid || seq == null) return Promise.resolve(null)
       const key = sid + '|' + String(seq)
       const hit = __panelTextCache.get(key)
-      if (hit != null) return Promise.resolve(hit)
+      if (hit != null) {
+        // 0.80.9：命中即刷新使用序（真 LRU），避免「刚看过的全文下一次写入就被
+        // 按插入序淘汰」。旁路元数据同步移到最后，两个 Map 的淘汰顺序保持一致。
+        __panelTextCache.delete(key)
+        __panelTextCache.set(key, hit)
+        if (__panelTextMeta.has(key)) {
+          const meta = __panelTextMeta.get(key)
+          __panelTextMeta.delete(key)
+          __panelTextMeta.set(key, meta)
+        }
+        return Promise.resolve(hit)
+      }
       const inflight = __panelTextInflight.get(key)
       if (inflight) return inflight.promise
       // 尾随防抖：被更新的一次选择取代时，上一次的 promise 以 null 收尾
@@ -894,6 +905,25 @@ window.__ModuleLoader__.load({
       // 选中/渲染直接抛错（React 无 error boundary → 整页白屏），缺 seq 或非整数
       // seq 的行无法作为可操作坐标，重复 seq 会产生重复 key 与错误的目标行。
       const cleanIncoming = rows => {
+        // 0.80.9：正常响应是已按 seq 严格递增、无重复的合法行表；走单趟校验 +
+        // 原引用拷贝，避免为 3000+ 行建 Map/Array.from（实测约占首拉合并的一半）。
+        const out = new Array(rows.length)
+        let lastSeq = null
+        let simple = true
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i]
+          if (!row || typeof row !== 'object' || Array.isArray(row) || !Number.isSafeInteger(row.seq)) {
+            simple = false
+            break
+          }
+          if (lastSeq !== null && row.seq <= lastSeq) {
+            simple = false
+            break
+          }
+          lastSeq = row.seq
+          out[i] = row
+        }
+        if (simple) return out
         const bySeq = new Map()
         for (const row of rows) {
           if (!row || typeof row !== 'object' || Array.isArray(row)) continue
@@ -903,9 +933,35 @@ window.__ModuleLoader__.load({
         return Array.from(bySeq.values())
       }
       if (!cached || !Array.isArray(cached.rows) || (data && data.full === true)) return cleanIncoming(incoming)
+      const removed = data && Array.isArray(data.removedSeqs) ? data.removedSeqs : []
+      // 0.80.9：增量追加（since 常见路径：无 removedSeqs、缓存有序、incoming 全部
+      // 大于缓存尾 seq 且严格递增）直接 concat，省掉整表 Map 重建 + O(n log n) 排序。
+      if (removed.length === 0) {
+        let lastCached = -Infinity
+        let ordered = true
+        for (let i = 0; i < cached.rows.length; i++) {
+          const row = cached.rows[i]
+          if (!row || !Number.isSafeInteger(row.seq) || row.seq <= lastCached) {
+            ordered = false
+            break
+          }
+          lastCached = row.seq
+        }
+        if (ordered) {
+          let prev = lastCached
+          let appendOnly = true
+          for (const row of incoming) {
+            if (!row || typeof row !== 'object' || Array.isArray(row) || !Number.isSafeInteger(row.seq) || row.seq <= prev) {
+              appendOnly = false
+              break
+            }
+            prev = row.seq
+          }
+          if (appendOnly) return incoming.length === 0 ? cached.rows.slice() : cached.rows.concat(incoming)
+        }
+      }
       const bySeq = new Map()
       for (const row of cached.rows) if (row && Number.isSafeInteger(row.seq)) bySeq.set(row.seq, row)
-      const removed = data && Array.isArray(data.removedSeqs) ? data.removedSeqs : []
       for (const seq of removed) bySeq.delete(seq)
       for (const row of cleanIncoming(incoming)) bySeq.set(row.seq, row)
       return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq)
@@ -973,7 +1029,7 @@ window.__ModuleLoader__.load({
         })
         capMap(__panelMessages, PANEL_MESSAGES_CACHE_MAX)
       } else __panelMessages.delete(key)
-      return { data, rows: merged.slice() }
+      return { data, rows: merged }
     }
 
     // ══ 10-i18n · zh / en 字典 ══
@@ -2933,12 +2989,13 @@ window.__ModuleLoader__.load({
       //     记录时标签直接滚出屏幕）。
       const turnInfo = useMemo(() => {
         const numberOf = new Map() // turnStartSeq -> 1-based 轮号（时间顺序）
-        const ordered = rows.slice().sort((a, b) => a.seq - b.seq)
         let currentKey = null
         let n = 0
         const keyOf = m => (m.turnStartSeq === undefined || m.turnStartSeq === null ? 'x' + m.seq : String(m.turnStartSeq))
-        for (const m of ordered) {
-          const key = keyOf(m)
+        // 0.80.9：rows 已按 seq 降序（显示顺序），倒序遍历即时间顺序 —— 省掉
+        // rows.slice().sort() 的整表拷贝与 O(n log n) 排序。
+        for (let i = rows.length - 1; i >= 0; i--) {
+          const key = keyOf(rows[i])
           if (key !== currentKey) {
             currentKey = key
             n += 1
@@ -3557,11 +3614,28 @@ window.__ModuleLoader__.load({
         return n
       }, [staged, stagedLive, messages])
 
+      // 0.80.9：选中行推导进 useMemo —— 滚动 setScrollTop 每帧重渲染时不再做
+      // O(n) 的 find/filter/reduce（有选中行时 3000 行每帧约 2 次全表扫描）。
+      const pickedDerived = useMemo(() => {
+        if (!open || !picked) return { live: null, impact: [], count: 0, visibleCount: 0, end: 0 }
+        const live = messages.find(m => m && m.seq === picked.seq) || picked
+        const impact = []
+        let visibleCount = 0
+        let end = Number.isFinite(live.seq) ? live.seq : 0
+        for (const m of messages) {
+          if (!m || m.role === 'system' || m.shadowed || !(m.seq >= live.seq)) continue
+          impact.push(m)
+          if (m.visible) visibleCount += 1
+          if (m.seq > end) end = m.seq
+        }
+        return { live, impact, count: impact.length, visibleCount, end }
+      }, [open, messages, picked])
+
       if (!open) return null
 
       // 0.54.0：回收站专用入口下 target 为 null，所有渲染期 `target.*` 取值统一走它。
       const targetRunning = !!(target && target.running === true)
-      const pickedLive = picked ? messages.find(m => m && m.seq === picked.seq) || picked : null
+      const pickedLive = pickedDerived.live
       // 0.52.0：尾窗只读模式下所有写动作禁用（服务端会 413）。
       const canAct = !busy && !targetRunning && !partialInfo && pickedLive && !pickedLive.shadowed && pickedLive.editShadowed !== true
       // 0.20.0（bug-hunt H-1 / M-3）：AI 消息回滚已在 0.19.0 从动作区下线
@@ -3569,12 +3643,10 @@ window.__ModuleLoader__.load({
       // 「能回滚 AI 消息却静默不回填」的旁路，故回滚按钮同样限定为用户消息。
       // 删除按钮仍用 canAct —— 删单条 AI 消息是合理能力，不受此限。
       const canRevert = canAct && pickedLive && pickedLive.role === 'user'
-      const revertImpact = pickedLive
-        ? messages.filter(m => m && m.role !== 'system' && !m.shadowed && m.seq >= pickedLive.seq)
-        : []
-      const revertCount = revertImpact.length
-      const revertVisibleCount = revertImpact.filter(m => m.visible).length
-      const revertEnd = revertImpact.reduce((max, m) => Math.max(max, m.seq), pickedLive ? pickedLive.seq : 0)
+      const revertImpact = pickedDerived.impact
+      const revertCount = pickedDerived.count
+      const revertVisibleCount = pickedDerived.visibleCount
+      const revertEnd = pickedDerived.end
       const expectedDeleteTitle = (target && target.expectedTitle) || ''
       // 0.12.0：分叉/编辑只对**用户消息**成立（与 opencode 一致：fork 的语义是
       // 「这句话说错了，拿回去重说」，AI 消息没有可回填的原文）。
@@ -6110,6 +6182,19 @@ window.__ModuleLoader__.load({
       const kind = stage && stage.kind
       // restore 是「追加内容」，不改变任何既有行的可见性。
       if (kind === 'restore') return rows
+      // 0.80.9：无 stage 是常态（每次加载都调用）—— 单趟扫到没有本地 staged 行
+      // 就直接返回原引用，避免为整张行表分配 map 结果数组。
+      if (!kind) {
+        let hasStaged = false
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i]
+          if (row && row.staged === true) {
+            hasStaged = true
+            break
+          }
+        }
+        if (!hasStaged) return rows
+      }
       let touched = false
       const next = rows.map(row => {
         if (!row || !Number.isSafeInteger(row.seq)) return row
@@ -6697,6 +6782,8 @@ window.__ModuleLoader__.load({
       const [note, setNote] = useState('')
       // 0.80.7：非 404 加载失败的错误态（404 仍是「会话已不存在」→ 清空贴条，不报错误）。
       const [loadError, setLoadError] = useState(null)
+      // 0.80.9：错误态重试的 busy 状态与焦点归宿（重试成功 → 头部按钮）。
+      const [retrying, setRetrying] = useState(false)
       const [styleInjected, setStyleInjected] = useState(false)
       // 0.80.3（P2-2）：丢弃确认条的键盘/焦点管理。React 在提交阶段先写 ref 再跑
       // effect，因此 effect 里可以直接聚焦确认条按钮；取消/确认/关闭时按意图归还焦点。
@@ -6706,6 +6793,13 @@ window.__ModuleLoader__.load({
       const discardCancelRef = useRef(null)
       const confirmBoxRef = useRef(null)
       const discardFocusIntentRef = useRef(null)
+      const dockRef = useRef(null)
+      const retryRef = useRef(null)
+      // 重试成功后的焦点归还意图；retrySeqRef 区分同一组件内先后发起的重试，
+      // 避免旧会话/旧重试的结算覆盖新状态。
+      const retryFocusIntentRef = useRef(false)
+      const retrySeqRef = useRef(0)
+      const retryingRef = useRef(false)
 
       /**
        * 标记是否至少能渲染出一行（有待恢复轮或合法 range）。标记被外部刷新清空 /
@@ -6739,6 +6833,17 @@ window.__ModuleLoader__.load({
         const target = intent === 'link' ? discardLinkRef.current : headRef.current
         if (target && typeof target.focus === 'function') target.focus()
       }, [confirmDiscard])
+
+      // 0.80.9：重试成功（错误横幅卸载）后把焦点交还给头部按钮；重试失败时
+      // 忽略该意图——错误横幅仍在，焦点本来就留在重试按钮上。错误出现本身
+      // 不抢焦点（role=alert 负责播报），展开/收起与 Esc 行为保持不变。
+      useEffect(() => {
+        if (!retryFocusIntentRef.current || retrying) return
+        retryFocusIntentRef.current = false
+        if (loadError) return
+        const target = headRef.current || (markersRenderable ? dockRef.current : null)
+        if (target && typeof target.focus === 'function') target.focus()
+      }, [loadError, retrying, markersRenderable])
 
       // 0.33.3：把会话切换广播出去。面板是独立 slot（拿不到 sessionId），没有这个
       // 信号就会一直展示旧会话的列表并对其执行写操作。必须放在 ref 声明之后的
@@ -6789,6 +6894,7 @@ window.__ModuleLoader__.load({
           '.mopsRdError{display:flex;align-items:center;gap:8px;padding:6px 12px 8px;font-size:12px;line-height:1.5;color:var(--dsw-alias-state-error-primary,#c63b32)}',
           '.mopsRdErrorText{flex:1;min-width:0;overflow-wrap:anywhere}',
           '.mopsRdRetry{flex:none;font:inherit;font-size:12px;line-height:18px;padding:2px 10px;border-radius:6px;cursor:pointer;color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12));border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2))}',
+          '.mopsRdRetry[aria-disabled="true"]{opacity:.55;cursor:default}',
           // 列表：24px 行 + neutral 小按钮（非文字链）
           '.mopsRdList{display:flex;flex-direction:column;gap:8px;max-height:168px;overflow-y:auto;padding:1px 12px 12px}',
           '.mopsRdRow{display:flex;height:24px;min-width:0;align-items:center;gap:8px}',
@@ -6820,6 +6926,10 @@ window.__ModuleLoader__.load({
         setRestoring(null)
         setNote('')
         setLoadError(null)
+        retryingRef.current = false
+        setRetrying(false)
+        retryFocusIntentRef.current = false
+        retrySeqRef.current += 1
         setOpen(false)
         setConfirmDiscard(false)
         discardFocusIntentRef.current = null
@@ -6994,20 +7104,42 @@ window.__ModuleLoader__.load({
       }, [note])
 
       // 0.80.7：错误横幅（非 404 加载失败）与重试入口。404 已在 load 的 catch 中清空。
+      // 0.80.9：重试期间按钮 aria-busy/aria-disabled（不用原生 disabled，避免焦点
+      // 掉到 body）；同步防重避免连点重复 GET；成功/失败/切会话均复位。
+      const retryLoad = () => {
+        if (retrying || retryingRef.current) return
+        retryingRef.current = true
+        const startedSid = sidRef.current
+        const token = ++retrySeqRef.current
+        retryFocusIntentRef.current = true
+        setRetrying(true)
+        Promise.resolve()
+          .then(() => {
+            const retry = loadRef.current
+            return typeof retry === 'function' ? retry() : undefined
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (token !== retrySeqRef.current) return
+            if (bareSessionId(sidRef.current) !== bareSessionId(startedSid)) return
+            retryingRef.current = false
+            setRetrying(false)
+          })
+      }
       const errorBanner = loadError
         ? React.createElement(
             'div',
-            { className: 'mopsRdError', role: 'alert' },
+            { className: 'mopsRdError', role: 'alert', 'aria-busy': retrying ? 'true' : undefined },
             React.createElement('span', { className: 'mopsRdErrorText' }, loadError),
             React.createElement(
               'button',
               {
                 type: 'button',
                 className: 'mopsRdRetry',
-                onClick: () => {
-                  const retry = loadRef.current
-                  if (typeof retry === 'function') retry()
-                },
+                ref: retryRef,
+                'aria-busy': retrying ? 'true' : undefined,
+                'aria-disabled': retrying ? 'true' : undefined,
+                onClick: retryLoad,
               },
               t('panel.retry'),
             ),
@@ -7023,7 +7155,7 @@ window.__ModuleLoader__.load({
         if (!errorBanner) return null
         return React.createElement(
           'div',
-          { className: 'mopsRd', role: 'region', 'aria-label': t('panel.loadFail') },
+          { className: 'mopsRd', role: 'region', 'aria-label': t('panel.loadFail'), ref: dockRef, tabIndex: -1 },
           errorBanner,
         )
       }
@@ -7289,7 +7421,7 @@ window.__ModuleLoader__.load({
         if (!errorBanner) return null
         return React.createElement(
           'div',
-          { className: 'mopsRd', role: 'region', 'aria-label': t('panel.loadFail') },
+          { className: 'mopsRd', role: 'region', 'aria-label': t('panel.loadFail'), ref: dockRef, tabIndex: -1 },
           errorBanner,
         )
       }
@@ -7322,7 +7454,7 @@ window.__ModuleLoader__.load({
 
       return React.createElement(
         'div',
-        { className: 'mopsRd', role: 'region', 'aria-label': label },
+        { className: 'mopsRd', role: 'region', 'aria-label': label, ref: dockRef },
         React.createElement(
           'button',
           {

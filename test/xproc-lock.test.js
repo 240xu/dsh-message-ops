@@ -14,6 +14,7 @@
  * 这是「跨进程」唯一可信的证据 —— 同进程两次获取本来就看不到对方的 in-memory 状态。
  */
 import test, { after } from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -21,7 +22,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-xproc-lock-'))
+const HOME = makeTempDir('mops-xproc-lock-')
 process.env.DSH_HOME = HOME
 
 const {

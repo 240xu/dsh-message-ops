@@ -282,10 +282,21 @@ export async function webAuthGate(ctx, req) {
     if (__webAuthProbe === null && now - __webAuthRecheckAt >= WEB_AUTH_RECHECK_MS) {
       __webAuthRecheckAt = now
       __webAuthProbe = loadBrowserAuthSecret(credentials)
-        .then(secret => {
-          __webAuthSecret = secret
-          return secret
-        })
+        .then(
+          secret => {
+            // 探测失败（null）不保留旧 secret（fail-closed），同时记入冷路径的 10s
+            // 负缓存时间：否则下一次请求立刻再触发一次 credentials 读取。
+            if (secret === null) __webAuthProbeAt = Date.now()
+            else __webAuthProbeAt = 0
+            __webAuthSecret = secret
+            return secret
+          },
+          () => {
+            __webAuthProbeAt = Date.now()
+            __webAuthSecret = null
+            return null
+          },
+        )
         .finally(() => {
           __webAuthProbe = null
         })

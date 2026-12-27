@@ -7,6 +7,7 @@
  * domains. Restore must put all of it back; purge must be explicit.
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -66,7 +67,7 @@ function makeCtx({ running = false, onDelete } = {}) {
 }
 
 function setup(t, ctxOptions = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-trash-'))
+  const home = makeTempDir('mops-trash-')
   const prev = process.env.DSH_HOME
   process.env.DSH_HOME = home
   const dir = path.join(home, 'sessions', '--tmp-project--', SID)

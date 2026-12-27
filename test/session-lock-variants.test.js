@@ -15,12 +15,13 @@
  * 另有一条直接驱动锁入口的确定性用例（改坏规范化必红）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-session-lock-'))
+process.env.DSH_HOME = makeTempDir('mops-session-lock-')
 const HOME = process.env.DSH_HOME
 
 const { encodeSessionFile, readSessionFileAsync } = await import('../src/session-file.js')

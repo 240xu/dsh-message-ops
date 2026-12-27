@@ -17,6 +17,7 @@
  *   6. /search 与 /messages 共用同一层缓存：先 list 再 search 不得再读盘。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -27,7 +28,7 @@ import { zstdCompressSync, constants } from 'node:zlib'
 const ROOT = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '..')
 // 必须在 import src/index.js **之前**定好 DSH_HOME（sessionsRoot 每次调用现读 env，
 // 但这里显式隔离，避免污染开发者本机 ~/.dsh）。
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-textcache-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-textcache-')
 
 const { encodeSessionFile, readSessionFileAsync, messageTextFull, listMessages } = await import('../src/session-file.js')
 const { _internals, apply } = await import('../src/index.js')

@@ -9,12 +9,13 @@
  * 这里锁显式的强删路径；两者共用同一夹具。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-force-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-force-')
 const { purgeTrash, trashRoot } = await import('../src/session-trash.js')
 
 const SID = 'session-f0640000-0000-4000-8000-000000000001'

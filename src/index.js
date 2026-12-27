@@ -240,6 +240,8 @@ function sendJson(res, status, body, extraHeaders) {
 const MAX_BODY_BYTES = 1024 * 1024 // 评审 P2：无上限的 body 缓存可打爆进程
 /** 请求体总读取时限（毫秒）：慢速/半关闭流不能永久占住 handler。 */
 const BODY_READ_TIMEOUT_MS = 30_000
+/** 运行期可调（仅测试钩子；生产默认 30s 不变）。 */
+let __bodyReadTimeoutMs = BODY_READ_TIMEOUT_MS
 /** 超限后最多继续排空这么多字节，超过则停止读取并关闭连接。 */
 const BODY_DRAIN_LIMIT_BYTES = 4 * 1024 * 1024
 /** JSON 最大嵌套深度：避免后续递归指纹/处理栈溢出。 */
@@ -261,6 +263,28 @@ function declaredContentLength(req) {
   if (!/^\d+$/.test(text)) return undefined
   const value = Number(text)
   return Number.isSafeInteger(value) ? value : Number.MAX_SAFE_INTEGER
+}
+
+/**
+ * 请求是否声明了尚未消费的请求体（content-length > 0 或 chunked）。
+ * 前置拒绝（415/405/401/403）未读取 body 时必须回 Connection: close，
+ * 否则慢/未发完的 body 会占住 keep-alive 连接直到 Node 自身超时。
+ * @param {object} req HTTP 请求
+ * @returns {boolean} 有未消费请求体时为 true
+ */
+function hasRequestBody(req) {
+  const headers = req && req.headers
+  if (!headers || typeof headers !== 'object') return false
+  const encoding = headers['transfer-encoding']
+  if (encoding !== undefined && String(encoding).trim() !== '') return true
+  const length = headers['content-length']
+  if (length === undefined) return false
+  const text = String(length).trim()
+  return text !== '' && text !== '0'
+}
+
+function earlyRejectHeaders(req) {
+  return hasRequestBody(req) ? { connection: 'close' } : undefined
 }
 
 function bodyError(message, status, closeConnection) {
@@ -286,7 +310,7 @@ function jsonDepthExceeds(value, maxDepth) {
 
 async function readJsonBody(req, options = {}) {
   const maxBytes = Number.isSafeInteger(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : MAX_BODY_BYTES
-  const timeoutMs = Number.isSafeInteger(options.timeoutMs) && options.timeoutMs >= 0 ? options.timeoutMs : BODY_READ_TIMEOUT_MS
+  const timeoutMs = Number.isSafeInteger(options.timeoutMs) && options.timeoutMs >= 0 ? options.timeoutMs : __bodyReadTimeoutMs
   const drainLimit = Number.isSafeInteger(options.drainLimit) && options.drainLimit >= 0 ? options.drainLimit : BODY_DRAIN_LIMIT_BYTES
   const bodyTooLarge = close => {
     const suffix = close ? '' : '; send only the sessionId/seq/discard fields'
@@ -392,7 +416,7 @@ async function fence(targetCtx, req, res) {
     if (!admitFailed) {
       if (admission && admission.rejection !== undefined && admission.rejection !== null) {
         const status = typeof admission.rejection === 'number' ? admission.rejection : 403
-        sendJson(res, status, { ok: false, error: status === 401 ? 'unauthorized' : 'untrusted request origin (host connection rejected)' })
+        sendJson(res, status, { ok: false, error: status === 401 ? 'unauthorized' : 'untrusted request origin (host connection rejected)' }, earlyRejectHeaders(req))
         return false
       }
       return true
@@ -407,7 +431,7 @@ async function fence(targetCtx, req, res) {
     }
     if (rejection !== undefined && rejection !== null && rejection !== false) {
       const status = typeof rejection === 'number' ? rejection : 403
-      sendJson(res, status, { ok: false, error: status === 401 ? 'unauthorized' : 'untrusted request origin (host connection rejected)' })
+      sendJson(res, status, { ok: false, error: status === 401 ? 'unauthorized' : 'untrusted request origin (host connection rejected)' }, earlyRejectHeaders(req))
       return false
     }
     return true
@@ -424,7 +448,7 @@ async function fence(targetCtx, req, res) {
   // cookie，取数不受影响。无 credentials 服务 = 老宿主旧围栏；有服务但
   // 记录不可读 = 401 fail-closed（webAuthGate 内部告警一次）。
   if (!(await webAuthGate(targetCtx, req))) {
-    sendJson(res, 401, { ok: false, error: 'unauthorized (browser auth cookie required; reopen the URL printed by dsh web)' })
+    sendJson(res, 401, { ok: false, error: 'unauthorized (browser auth cookie required; reopen the URL printed by dsh web)' }, earlyRejectHeaders(req))
     return false
   }
   return true
@@ -453,7 +477,7 @@ function noteAdmitFallback(err) {
 async function writeFence(targetCtx, req, res) {
   if (!(await fence(targetCtx, req, res))) return false
   if (!isJsonContentType(req)) {
-    sendJson(res, 415, { ok: false, error: 'content-type must be application/json' })
+    sendJson(res, 415, { ok: false, error: 'content-type must be application/json' }, earlyRejectHeaders(req))
     return false
   }
   return true
@@ -3457,6 +3481,10 @@ export const _internals = {
   setStageCommitDelayMsForTests: ms => {
     __stageCommitDelayMs = Number.isSafeInteger(ms) && ms >= 0 ? ms : DEFAULT_STAGE_COMMIT_DELAY_MS
   },
+  // 请求体读取 deadline 的测试钩子（undefined/非法值恢复生产默认 30s）。
+  setBodyReadTimeoutMsForTests: ms => {
+    __bodyReadTimeoutMs = Number.isSafeInteger(ms) && ms >= 0 ? ms : BODY_READ_TIMEOUT_MS
+  },
   notePendingLiveWriteForTests: (logPath, events) => notePendingLiveWrite(logPath, events),
   // 0.66.0（seq 单基准 2.0）：模拟「宿主在插件读盘之后追加了一批事件」。
   setPreAppendHookForTests: hook => {
@@ -4358,7 +4386,7 @@ export function apply(ctx, config) {
           kind: 'exact',
           path: '/api/message-ops/messages',
           handler: async (req, res) => {
-            if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+            if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
             if (!(await fence(targetCtx, req, res))) return
             try {
               const url = new URL(req.url, 'http://localhost')
@@ -4414,7 +4442,7 @@ export function apply(ctx, config) {
           kind: 'exact',
           path: '/api/message-ops/search',
           handler: async (req, res) => {
-            if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+            if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
             if (!(await fence(targetCtx, req, res))) return
             try {
               const url = new URL(req.url, 'http://localhost')
@@ -4451,7 +4479,7 @@ export function apply(ctx, config) {
           kind: 'exact',
           path: '/api/message-ops/text',
           handler: async (req, res) => {
-            if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+            if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
             if (!(await fence(targetCtx, req, res))) return
             try {
               const url = new URL(req.url, 'http://localhost')
@@ -4482,7 +4510,7 @@ export function apply(ctx, config) {
 
     // --- POST revert / delete：live-session surface replace ------------------
     const commitHandler = mode => async (req, res) => {
-      if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+      if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
       if (!(await writeFence(targetCtx, req, res))) return
       const body = await readFencedBody(req, res)
       if (body === undefined) return
@@ -4540,7 +4568,7 @@ export function apply(ctx, config) {
           kind: 'exact',
           path: '/api/message-ops/restore',
           handler: async (req, res) => {
-            if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+            if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
             if (!(await writeFence(targetCtx, req, res))) return
             const body = await readFencedBody(req, res)
             if (body === undefined) return
@@ -4614,7 +4642,7 @@ export function apply(ctx, config) {
           path: '/api/message-ops/stage',
           handler: async (req, res) => {
             if (req.method !== 'POST') {
-              return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+              return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
             }
             {
               const body = await stageBody(req, res)
@@ -4657,7 +4685,7 @@ export function apply(ctx, config) {
           kind: 'exact',
           path: '/api/message-ops/stage/state',
           handler: async (req, res) => {
-            if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+            if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
             if (!(await fence(targetCtx, req, res))) return
             try {
               const url = new URL(req.url, 'http://localhost')
@@ -4678,7 +4706,7 @@ export function apply(ctx, config) {
           kind: 'exact',
           path: '/api/message-ops/stage/commit',
           handler: async (req, res) => {
-            if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+            if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
             const body = await stageBody(req, res)
             if (body === undefined) return undefined
             if (typeof body.sessionId !== 'string' || body.sessionId.length === 0 || !isSessionId(body.sessionId)) {
@@ -4714,7 +4742,7 @@ export function apply(ctx, config) {
           kind: 'exact',
           path: '/api/message-ops/stage/cancel',
           handler: async (req, res) => {
-            if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+            if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
             const body = await stageBody(req, res)
             if (body === undefined) return undefined
             if (typeof body.sessionId !== 'string' || body.sessionId.length === 0 || !isSessionId(body.sessionId)) {
@@ -4750,7 +4778,7 @@ export function apply(ctx, config) {
           kind: 'exact',
           path: '/api/message-ops/session/trash',
           handler: async (req, res) => {
-            if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+            if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
             if (!(await fence(targetCtx, req, res))) return
             try {
               // 0.33.7（sec L2）：GET 不得有删除副作用。过期条目的清理改在
@@ -4827,7 +4855,7 @@ export function apply(ctx, config) {
             kind: 'exact',
             path,
             handler: async (req, res) => {
-              if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+              if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
               if (!(await writeFence(targetCtx, req, res))) return
               const body = await readFencedBody(req, res)
               if (body === undefined) return
@@ -4911,7 +4939,7 @@ export function apply(ctx, config) {
           handler: async (req, res) => {
             try {
               if (req.method !== 'GET' && req.method !== 'POST') {
-                return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+                return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
               }
               if (req.method === 'GET') {
                 if (!(await fence(targetCtx, req, res))) return

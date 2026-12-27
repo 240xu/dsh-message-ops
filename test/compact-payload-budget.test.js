@@ -11,12 +11,13 @@
  * 用合成夹具（300 行，正文 ~300 字符）测量，结果与真实会话同量级。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-compact-budget-'))
+const home = makeTempDir('mops-compact-budget-')
 process.env.DSH_HOME = home
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { _internals } = await import('../src/index.js')

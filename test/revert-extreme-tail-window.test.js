@@ -6,12 +6,13 @@
  * 缺少完整上下文（算不出窗口外的 replace），必须一律拒绝而不是写一半。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-extreme-tail-'))
+const HOME = makeTempDir('mops-extreme-tail-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile, readSessionFile } = await import('../src/session-file.js')

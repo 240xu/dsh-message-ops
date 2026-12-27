@@ -6,12 +6,13 @@
  * 现在要求：409 且磁盘上**什么都不留**（文件仍然是不存在，不是一个坏文件）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-vanish-'))
+const HOME = makeTempDir('mops-vanish-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile, checkEventSeqDensity, readSessionFile } = await import('../src/session-file.js')

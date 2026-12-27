@@ -10,13 +10,14 @@
  * 与 session.append —— 与前一轮 marker-guard-live.test.js 同一手法。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
 // ⚠️ 必须在 import src/index.js 之前设 DSH_HOME（findSessionDirs 按它定位日志）。
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-restore-close-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-restore-close-')
 
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { _internals } = await import('../src/index.js')

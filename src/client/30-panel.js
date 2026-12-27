@@ -1094,12 +1094,13 @@
       //     记录时标签直接滚出屏幕）。
       const turnInfo = useMemo(() => {
         const numberOf = new Map() // turnStartSeq -> 1-based 轮号（时间顺序）
-        const ordered = rows.slice().sort((a, b) => a.seq - b.seq)
         let currentKey = null
         let n = 0
         const keyOf = m => (m.turnStartSeq === undefined || m.turnStartSeq === null ? 'x' + m.seq : String(m.turnStartSeq))
-        for (const m of ordered) {
-          const key = keyOf(m)
+        // 0.80.9：rows 已按 seq 降序（显示顺序），倒序遍历即时间顺序 —— 省掉
+        // rows.slice().sort() 的整表拷贝与 O(n log n) 排序。
+        for (let i = rows.length - 1; i >= 0; i--) {
+          const key = keyOf(rows[i])
           if (key !== currentKey) {
             currentKey = key
             n += 1
@@ -1718,11 +1719,28 @@
         return n
       }, [staged, stagedLive, messages])
 
+      // 0.80.9：选中行推导进 useMemo —— 滚动 setScrollTop 每帧重渲染时不再做
+      // O(n) 的 find/filter/reduce（有选中行时 3000 行每帧约 2 次全表扫描）。
+      const pickedDerived = useMemo(() => {
+        if (!open || !picked) return { live: null, impact: [], count: 0, visibleCount: 0, end: 0 }
+        const live = messages.find(m => m && m.seq === picked.seq) || picked
+        const impact = []
+        let visibleCount = 0
+        let end = Number.isFinite(live.seq) ? live.seq : 0
+        for (const m of messages) {
+          if (!m || m.role === 'system' || m.shadowed || !(m.seq >= live.seq)) continue
+          impact.push(m)
+          if (m.visible) visibleCount += 1
+          if (m.seq > end) end = m.seq
+        }
+        return { live, impact, count: impact.length, visibleCount, end }
+      }, [open, messages, picked])
+
       if (!open) return null
 
       // 0.54.0：回收站专用入口下 target 为 null，所有渲染期 `target.*` 取值统一走它。
       const targetRunning = !!(target && target.running === true)
-      const pickedLive = picked ? messages.find(m => m && m.seq === picked.seq) || picked : null
+      const pickedLive = pickedDerived.live
       // 0.52.0：尾窗只读模式下所有写动作禁用（服务端会 413）。
       const canAct = !busy && !targetRunning && !partialInfo && pickedLive && !pickedLive.shadowed && pickedLive.editShadowed !== true
       // 0.20.0（bug-hunt H-1 / M-3）：AI 消息回滚已在 0.19.0 从动作区下线
@@ -1730,12 +1748,10 @@
       // 「能回滚 AI 消息却静默不回填」的旁路，故回滚按钮同样限定为用户消息。
       // 删除按钮仍用 canAct —— 删单条 AI 消息是合理能力，不受此限。
       const canRevert = canAct && pickedLive && pickedLive.role === 'user'
-      const revertImpact = pickedLive
-        ? messages.filter(m => m && m.role !== 'system' && !m.shadowed && m.seq >= pickedLive.seq)
-        : []
-      const revertCount = revertImpact.length
-      const revertVisibleCount = revertImpact.filter(m => m.visible).length
-      const revertEnd = revertImpact.reduce((max, m) => Math.max(max, m.seq), pickedLive ? pickedLive.seq : 0)
+      const revertImpact = pickedDerived.impact
+      const revertCount = pickedDerived.count
+      const revertVisibleCount = pickedDerived.visibleCount
+      const revertEnd = pickedDerived.end
       const expectedDeleteTitle = (target && target.expectedTitle) || ''
       // 0.12.0：分叉/编辑只对**用户消息**成立（与 opencode 一致：fork 的语义是
       // 「这句话说错了，拿回去重说」，AI 消息没有可回填的原文）。

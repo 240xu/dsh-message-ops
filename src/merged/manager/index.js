@@ -56,6 +56,8 @@ const API_METHODS = new Set(['list', 'details', 'archive', 'unarchive', 'delete'
 const MAX_BODY_BYTES = 1024 * 1024
 /** 请求体总读取时限（毫秒）：慢速/半关闭流不能永久占住 handler。 */
 const BODY_READ_TIMEOUT_MS = 30_000
+/** 运行期可调（仅测试钩子；生产默认 30s 不变）。 */
+let __bodyReadTimeoutMs = BODY_READ_TIMEOUT_MS
 /** 超限后最多继续排空这么多字节，超过则停止读取并关闭连接。 */
 const BODY_DRAIN_LIMIT_BYTES = 4 * 1024 * 1024
 /** JSON 最大嵌套深度：避免后续递归处理/指纹计算栈溢出。 */
@@ -153,6 +155,18 @@ function declaredContentLength(req) {
   return Number.isSafeInteger(value) ? value : Number.MAX_SAFE_INTEGER
 }
 
+/** 请求是否声明了尚未消费的请求体（前置拒绝时必须 Connection: close）。 */
+function hasRequestBody(req) {
+  const headers = req && req.headers
+  if (!headers || typeof headers !== 'object') return false
+  const encoding = headers['transfer-encoding']
+  if (encoding !== undefined && String(encoding).trim() !== '') return true
+  const length = headers['content-length']
+  if (length === undefined) return false
+  const text = String(length).trim()
+  return text !== '' && text !== '0'
+}
+
 function bodyError(message, status, code, closeConnection) {
   const error = new OpsError(message, status, code)
   if (closeConnection) error.closeConnection = true
@@ -183,10 +197,11 @@ function jsonDepthExceeds(value, maxDepth) {
 async function readJsonBody(req, options = {}) {
   const contentType = headerValue(req.headers, 'content-type')
   if (contentType !== undefined && !/^application\/json\b/i.test(contentType.trim())) {
-    throw new OpsError('content-type must be application/json', 415, 'unsupported-media-type')
+    // 未读取 body 的 415：关闭连接，避免声明了 body 的客户端让连接挂到超时。
+    throw bodyError('content-type must be application/json', 415, 'unsupported-media-type', true)
   }
   const maxBytes = Number.isSafeInteger(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : MAX_BODY_BYTES
-  const timeoutMs = Number.isSafeInteger(options.timeoutMs) && options.timeoutMs >= 0 ? options.timeoutMs : BODY_READ_TIMEOUT_MS
+  const timeoutMs = Number.isSafeInteger(options.timeoutMs) && options.timeoutMs >= 0 ? options.timeoutMs : __bodyReadTimeoutMs
   const drainLimit = Number.isSafeInteger(options.drainLimit) && options.drainLimit >= 0 ? options.drainLimit : BODY_DRAIN_LIMIT_BYTES
   const declared = declaredContentLength(req)
   if (declared !== undefined && declared > maxBytes) {
@@ -443,25 +458,31 @@ async function dispatch(ctx, method, payload) {
  * @param res - response to own.
  * @returns nothing.
  */
+function sendEarlyFailure(req, res, status, code, message) {
+  const error = new OpsError(message, status, code)
+  if (hasRequestBody(req)) error.closeConnection = true
+  sendFailure(res, error)
+}
+
 async function handleRequest(ctx, req, res) {
   if (req.method !== 'POST') {
-    sendFailure(res, new OpsError('method not allowed', 405, 'method-error'))
+    sendEarlyFailure(req, res, 405, 'method-error', 'method not allowed')
     return
   }
   let pathname
   try {
     pathname = new URL(req.url ?? '/', 'http://dsh.internal').pathname
   } catch {
-    sendFailure(res, new OpsError('malformed request URL', 400, 'bad-request'))
+    sendEarlyFailure(req, res, 400, 'bad-request', 'malformed request URL')
     return
   }
   const method = pathname.startsWith('/session-manager/api/') ? pathname.slice('/session-manager/api/'.length) : ''
   if (method === '' || method.includes('/')) {
-    sendFailure(res, new OpsError('unknown session manager method', 404, 'not-found'))
+    sendEarlyFailure(req, res, 404, 'not-found', 'unknown session manager method')
     return
   }
   if (!API_METHODS.has(method)) {
-    sendFailure(res, new OpsError(`unknown session manager method "${method}"`, 404, 'not-found'))
+    sendEarlyFailure(req, res, 404, 'not-found', `unknown session manager method "${method}"`)
     return
   }
   try {
@@ -497,6 +518,13 @@ function apply(ctx) {
 }
 
 /** 内部测试钩子（非公开包导出）。 */
-export const _internals = { readJsonBody, sendJson }
+export const _internals = {
+  readJsonBody,
+  sendJson,
+  // 请求体读取 deadline 的测试钩子（undefined/非法值恢复生产默认 30s）。
+  setBodyReadTimeoutMsForTests: ms => {
+    __bodyReadTimeoutMs = Number.isSafeInteger(ms) && ms >= 0 ? ms : BODY_READ_TIMEOUT_MS
+  },
+}
 
 export { Config, apply, inject, name }

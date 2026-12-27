@@ -18,6 +18,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import { fileURLToPath } from 'node:url'
 
 import { findInstallDocProblems } from '../scripts/verify-install-docs.mjs'
@@ -107,7 +108,7 @@ function validReadme({ installCommand = DEFAULT_CMD, migrationAdd = `dsh plugin 
 
 /** 建一个只含闸所需文件的临时仓库副本，返回根目录。 */
 function makeSandbox(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-install-gate-'))
+  const root = makeTempDir('mops-install-gate-')
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   fs.copyFileSync(README, path.join(root, 'README.md'))
   fs.copyFileSync(PACKAGE_JSON, path.join(root, 'package.json'))

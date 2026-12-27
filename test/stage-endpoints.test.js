@@ -9,12 +9,13 @@
  * 无 stage 提交 404、非法参数 400、定时自动提交。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-stage-'))
+const HOME = makeTempDir('mops-stage-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile, readSessionFile, checkEventSeqDensity } = await import('../src/session-file.js')

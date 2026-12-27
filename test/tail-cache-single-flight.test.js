@@ -14,13 +14,14 @@
  * `chmod 000`（非 root 下读窗口必然 EACCES，且 stat 仍可用 → 失败点落在计算内部）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { zstdCompressSync, constants } from 'node:zlib'
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-tail-single-flight-'))
+const home = makeTempDir('mops-tail-single-flight-')
 process.env.DSH_HOME = home
 
 const { apply, _internals } = await import('../src/index.js')

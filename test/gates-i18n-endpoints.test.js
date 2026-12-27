@@ -17,6 +17,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import { fileURLToPath } from 'node:url'
 
 import { findEndpointDocProblems } from '../scripts/verify-endpoint-docs.mjs'
@@ -53,7 +54,7 @@ function runGate(script, args = []) {
 
 /** 建一个只含闸所需文件的临时仓库副本，返回根目录。 */
 function makeSandbox(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-gates-'))
+  const root = makeTempDir('mops-gates-')
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   fs.mkdirSync(path.join(root, 'src', 'client'), { recursive: true })
   const clientDir = path.join(ROOT, 'src', 'client')

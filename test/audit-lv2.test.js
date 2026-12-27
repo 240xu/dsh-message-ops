@@ -7,6 +7,7 @@
  * 假绿（常量定义行还在文件里，`assert.match(src, /xzv4MW_actions/)` 照样通过）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { readSource, blockAt, flat } from './_source.js'
@@ -296,7 +297,7 @@ test('§1.6+§2.2 端到端：opsCommit 失败时错误消息含「为什么解�
   const fs = await import('node:fs')
   const os = await import('node:os')
   const path = await import('node:path')
-  process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-auditlv2-'))
+  process.env.DSH_HOME = makeTempDir('dsh-msgops-auditlv2-')
   const { encodeSessionFile } = await import('../src/session-file.js')
   const { _internals } = await import('../src/index.js')
   const { OpsError } = await import('../src/ops-core.js')

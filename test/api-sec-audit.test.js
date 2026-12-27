@@ -12,13 +12,14 @@
  *  8. 管理端 set-agent-tool 409 回显宿主原始错误（含绝对路径）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createHash, createHmac } from 'node:crypto'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'iso-sec8-'))
+const HOME = makeTempDir('iso-sec8-')
 process.env.DSH_HOME = HOME
 
 const { apply, _internals } = await import('../src/index.js')

@@ -12,7 +12,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mountClient } from './_render.js'
 import { readSource, blockAt } from './_source.js'
-import { quarantineTimers, captureTimers } from './_timers.js'
+import { quarantineTimers, captureTimers, withClockOffset } from './_timers.js'
 
 const src = readSource()
 const CHANGED_EVENT = 'dsh-message-ops:changed'
@@ -185,15 +185,16 @@ test('面板 partialInfo：重新加载失败后清空旧 partial 横幅', async
     await h.settle()
     assert.ok(partialBanner(h), '前置：会话 A 渲染只读尾窗横幅')
 
-    // 读合并窗口（MSG_COALESCE_MS=1000）已结算的 /messages 会复用缓存；等窗口过去，
+    // 读合并窗口（MSG_COALESCE_MS=1000）已结算的 /messages 会复用缓存；拨快时钟越过窗口，
     // 广播触发的静默重拉才会真的发请求并命中失败。
-    await new Promise(r => setTimeout(r, 1050))
     be.state.fail = true
     // 另一标签页广播触发本面板的静默重拉；重拉失败必须清掉旧 partial 状态。
     const sender = new factory('dsh-message-ops')
-    sender.postMessage({ v: 1, type: 'changed', source: 'other-tab', sessionId: BARE_A, kind: 'edit' })
-    await timers.flush()
-    await h.settle()
+    await withClockOffset(1050, async () => {
+      sender.postMessage({ v: 1, type: 'changed', source: 'other-tab', sessionId: BARE_A, kind: 'edit' })
+      await timers.flush()
+      await h.settle()
+    })
     assert.equal(partialBanner(h), undefined, '重新加载失败后不得残留旧的 partial 横幅')
   } finally {
     h.dispose()

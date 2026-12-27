@@ -22,12 +22,13 @@
  *     —— 旧实现对 'İ' 之前的命中会整体右移窗口，片段里连命中词都不剩（本文件回归锁）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-search-semantics-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-search-semantics-')
 
 const { _internals } = await import('../src/index.js')
 const { encodeSessionFile } = await import('../src/session-file.js')

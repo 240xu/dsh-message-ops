@@ -29,6 +29,7 @@
 
 | 日期 | 版本 | 主题 | 报告 |
 | --- | --- | --- | --- |
+| 2026-12-27 | 0.80.9 | 0.4 真机端到端、长会话性能与 RevertDock a11y、服务端 O_NOFOLLOW/慢流/权限加固、测试清理与 CI 固定依赖 | [2026-12-27-0.80.9-e2e-perf-hardening.md](2026-12-27-0.80.9-e2e-perf-hardening.md) |
 | 2026-12-27 | 0.80.8 | 持续改进：fuzz/索引/增量派生修复、API 安全加固、客户端核心清理、隔离 0.3 真机交互与 RevertDock 竞态、0.4 worktree 全流程 | [2026-12-27-0.80.8-fuzz-sec-real-ui.md](2026-12-27-0.80.8-fuzz-sec-real-ui.md) |
 | 2026-12-27 | 0.80.7 | 0.4 完整 profile + 真实 worktree 全流程（quietArchive 回收站墓碑、恢复、官方归档对比、独立隔离宿主）与文档对齐；修 quietArchive 非宿主拼写写入归档集 | [2026-12-27-0.80.7-0.4-full-flow.md](2026-12-27-0.80.7-0.4-full-flow.md) |
 | 2026-12-27 | 0.80.7 | 残余清理：xproc-lock 双持锁竞态修复、解压高压缩大帧/文案/日志、客户端 LRU/请求代次/错误态、槽边界、0.4 worktree quiet archive | [2026-12-27-0.80.7-residual-cleanup.md](2026-12-27-0.80.7-residual-cleanup.md) |

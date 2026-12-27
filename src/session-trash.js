@@ -43,6 +43,8 @@ import {
 import { cascadeDescendantsOf } from './session-cascade.js'
 
 export const TRASH_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
+/** 清单读取上限（合法清单是会话/回收站元数据；超限按损坏条目处理，避免整份读入）。 */
+const MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 const TRASH_ID_RE = /^\d{10,}-[0-9a-f]{8}$/
 /** `purgeExpired` 只自动清理这两种正常态；其余状态（尤其 moving）是人工恢复孤儿。 */
 const AUTO_PURGE_STATES = new Set(['trashed', 'pending-move'])
@@ -890,7 +892,7 @@ async function restoreMetadata(ctx, sessionId, meta, warnings = []) {
  * @returns {void}
  */
 function moveDir(src, dst) {
-  fs.mkdirSync(path.dirname(dst), { recursive: true })
+  fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 })
   try {
     fs.renameSync(src, dst)
     return
@@ -925,18 +927,42 @@ function moveDir(src, dst) {
  * @returns {void}
  * @throws {OpsError} 磁盘满/无权限/IO 错误（带恢复建议）
  */
+function writeAllFd(fd, text) {
+  const buffer = Buffer.from(text, 'utf8')
+  let offset = 0
+  while (offset < buffer.length) {
+    offset += fs.writeSync(fd, buffer, offset, buffer.length - offset)
+  }
+}
+
 function writeManifest(dir, manifest) {
   assertTrashRootUsable('write the trash manifest')
   const tmp = path.join(dir, 'manifest.json.tmp')
   const target = path.join(dir, 'manifest.json')
   try {
-    fs.mkdirSync(dir, { recursive: true })
-    const fd = fs.openSync(tmp, 'w')
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(dir, 0o700)
+      } catch (error) {
+        if (!(error && error.code === 'ENOENT')) throw error
+      }
+    }
+    // O_NOFOLLOW：预置的 manifest.json.tmp symlink 不得把写入引向外部文件；
+    // 0600 + fchmod 收紧权限；目录已存在（manifest.json.tmp 是目录）时按原行为失败。
+    const flags =
+      fs.constants.O_WRONLY |
+      fs.constants.O_CREAT |
+      fs.constants.O_TRUNC |
+      (fs.constants.O_NOFOLLOW || 0)
+    let fd
     try {
-      fs.writeSync(fd, JSON.stringify(manifest, null, 2))
+      fd = fs.openSync(tmp, flags, 0o600)
+      fs.fchmodSync(fd, 0o600)
+      writeAllFd(fd, JSON.stringify(manifest, null, 2))
       fs.fsyncSync(fd)
     } finally {
-      fs.closeSync(fd)
+      if (fd !== undefined) fs.closeSync(fd)
     }
     fs.renameSync(tmp, target)
   } catch (error) {
@@ -989,13 +1015,30 @@ function readManifestEntry(trashId) {
   }
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw new OpsError('trash entry not found', 404)
   let raw
+  let fd
   try {
     const manifestPath = path.join(root, 'manifest.json')
-    const manifestStat = fs.lstatSync(manifestPath)
-    if (!manifestStat.isFile() || manifestStat.isSymbolicLink()) return { corrupt: true }
-    raw = fs.readFileSync(manifestPath, 'utf8')
+    // O_NOFOLLOW + fstat 封住 lstat→readFile 的 symlink 替换窗口；有界读取防止超大清单占内存。
+    fd = fs.openSync(manifestPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
+    const manifestStat = fs.fstatSync(fd)
+    if (!manifestStat.isFile() || manifestStat.size > MAX_MANIFEST_BYTES) return { corrupt: true }
+    const chunks = []
+    let total = 0
+    const buffer = Buffer.allocUnsafe(8192)
+    for (;;) {
+      const n = fs.readSync(fd, buffer, 0, buffer.length, null)
+      if (n === 0) break
+      total += n
+      if (total > MAX_MANIFEST_BYTES) return { corrupt: true }
+      chunks.push(Buffer.from(buffer.subarray(0, n)))
+    }
+    raw = Buffer.concat(chunks, total).toString('utf8')
   } catch {
     return { corrupt: true }
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd) } catch { /* best effort */ }
+    }
   }
   try {
     const parsed = JSON.parse(raw)

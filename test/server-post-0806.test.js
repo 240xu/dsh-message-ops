@@ -4,13 +4,14 @@
  * 隔离 DSH_HOME，不碰真实宿主/profile/会话。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { constants, zstdCompressSync } from 'node:zlib'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'iso-srv7-'))
+const HOME = makeTempDir('iso-srv7-')
 process.env.DSH_HOME = HOME
 test.after(() => fs.rmSync(HOME, { recursive: true, force: true }))
 

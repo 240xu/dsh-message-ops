@@ -105,6 +105,32 @@ function warnOnce(file, message, detail) {
   return true
 }
 
+/** 有界读取 fd（最多 maxBytes；超限返回 null，不把整份文件读进内存）。 */
+function readBoundedUtf8(fd, maxBytes) {
+  const chunks = []
+  let total = 0
+  const buffer = Buffer.allocUnsafe(8192)
+  for (;;) {
+    const n = fs.readSync(fd, buffer, 0, buffer.length, null)
+    if (n === 0) break
+    total += n
+    if (total > maxBytes) return null
+    chunks.push(Buffer.from(buffer.subarray(0, n)))
+  }
+  return Buffer.concat(chunks, total).toString('utf8')
+}
+
+/** 目录权限收紧到 0700（既有目录可能由更宽松 umask 创建）。 */
+function tightenPrivateDir(dir) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (process.platform === 'win32') return
+  try {
+    fs.chmodSync(dir, 0o700)
+  } catch (err) {
+    if (!(err && err.code === 'ENOENT')) throw err
+  }
+}
+
 export function readStage(sessionId, options = {}) {
   let file
   try {
@@ -112,9 +138,22 @@ export function readStage(sessionId, options = {}) {
   } catch {
     return null
   }
+  let fd
   try {
-    const info = fs.lstatSync(file)
-    if (!info.isFile() || info.isSymbolicLink()) {
+    // O_NOFOLLOW 封住 lstat 与 open 之间的 symlink 替换窗口；fstat 再判普通文件/大小。
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
+  } catch (err) {
+    if (err && err.code === 'ELOOP') {
+      warnOnce(file, '[message-ops] stage entry is not a regular file, ignoring:', file)
+      return null
+    }
+    if (!(err && err.code === 'ENOENT')) warnOnce(file, '[message-ops] stage stat failed:', String((err && err.message) || err))
+    return null
+  }
+  let raw
+  try {
+    const info = fs.fstatSync(fd)
+    if (!info.isFile()) {
       warnOnce(file, '[message-ops] stage entry is not a regular file, ignoring:', file)
       return null
     }
@@ -122,17 +161,21 @@ export function readStage(sessionId, options = {}) {
       warnOnce(file, '[message-ops] stage file is too large, ignoring:', `${info.size} bytes`)
       return null
     }
-  } catch (err) {
-    if (!(err && err.code === 'ENOENT')) warnOnce(file, '[message-ops] stage stat failed:', String((err && err.message) || err))
-    return null
-  }
-  let raw
-  try {
-    raw = fs.readFileSync(file, 'utf8')
+    raw = readBoundedUtf8(fd, MAX_STAGE_FILE_BYTES)
+    if (raw === null) {
+      warnOnce(file, '[message-ops] stage file is too large, ignoring:', `>${MAX_STAGE_FILE_BYTES} bytes`)
+      return null
+    }
   } catch (err) {
     // 没有 stage 是常态；但 EACCES/EIO 之类必须留痕，否则「点回撤毫无反应」无从排查。
     if (!(err && err.code === 'ENOENT')) warnOnce(file, '[message-ops] stage read failed:', String((err && err.message) || err))
     return null
+  } finally {
+    try {
+      fs.closeSync(fd)
+    } catch {
+      /* best effort */
+    }
   }
   try {
     const parsed = JSON.parse(raw)
@@ -153,28 +196,41 @@ let tmpSequence = 0
 export function writeStage(input) {
   const stage = validateStage(input)
   const file = stagePath(stage.sessionId)
-  fs.mkdirSync(stageDir(), { recursive: true, mode: 0o700 })
+  tightenPrivateDir(path.dirname(stageDir()))
+  tightenPrivateDir(stageDir())
   // tmp 名必须**进程内唯一且可重入**：旧实现只用 `pid + Date.now()`，
   // 同一毫秒内两次 stage（两个标签页几乎同时点回滚）会撞同一路径，
   // 第二个 `open(...,'wx')` 抛 EEXIST —— 表现为随机的 500，且第一次的
   // 内容还在 tmp 里没被 rename。序号 + 随机后缀同时解决撞名与跨进程同名。
   tmpSequence = (tmpSequence + 1) % 1_000_000
   const tmp = `${file}.${process.pid}.${Date.now()}.${tmpSequence}.${Math.random().toString(36).slice(2, 8)}.tmp`
-  // 先以 `wx` 独占创建（0600）证明路径未被占用，再整体写 tmp，最后原子 rename。
-  // ⚠️ 未做 fsync：进程崩溃可能丢 stage（丢失是**安全**方向：日志未改动），
-  // 崩溃也可能留下 tmp（`listStages` 只认 .json，不会被误读）。要强持久化再加 fsync。
-  const fd = fs.openSync(tmp, 'wx', 0o600)
-  fs.closeSync(fd)
+  // 独占创建 + O_NOFOLLOW + 0600；写入/关闭都走同一个 fd，避免关闭后按路径重开
+  // 被替换成 symlink。未做 fsync（丢失是安全方向；崩溃残留 tmp 不会被 listStages 误读）。
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0)
+  let fd
   try {
-    fs.writeFileSync(tmp, JSON.stringify(stage, null, 2) + '\n')
-    fs.renameSync(tmp, file)
+    fd = fs.openSync(tmp, flags, 0o600)
+    fs.fchmodSync(fd, 0o600)
+    fs.writeFileSync(fd, JSON.stringify(stage, null, 2) + '\n')
   } catch (error) {
-    // 失败必须清掉自己创建的 tmp：留着会在 stage 目录里堆积垃圾（`listStages`
-    // 只认 `.json`，不会误读，但磁盘会慢慢变脏）。
+    if (fd !== undefined) {
+      try { fs.closeSync(fd) } catch { /* best effort */ }
+    }
     try {
       fs.unlinkSync(tmp)
     } catch {
       /* tmp 已被 rename 或本就不存在 */
+    }
+    throw error
+  }
+  try {
+    fs.closeSync(fd)
+    fs.renameSync(tmp, file)
+  } catch (error) {
+    try {
+      fs.unlinkSync(tmp)
+    } catch {
+      /* best effort */
     }
     throw error
   }
@@ -241,7 +297,7 @@ export function listStageFiles() {
     const full = path.join(stageDir(), entry.name)
     let stat
     try {
-      stat = fs.statSync(full)
+      stat = fs.lstatSync(full)
     } catch {
       continue
     }

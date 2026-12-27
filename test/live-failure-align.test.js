@@ -9,12 +9,13 @@
  *      unhandled rejection 打死进程，也不能把已成功的写改成失败。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-live-align-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-live-align-')
 
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { _internals } = await import('../src/index.js')

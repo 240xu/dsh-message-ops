@@ -21,6 +21,7 @@
  *     409 "session is between steps"）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -28,7 +29,7 @@ import path from 'node:path'
 
 // ⚠️ 必须在 import src/index.js **之前**设 DSH_HOME：findSessionDirs/sessionsRoot
 // 按它定位日志（本文件在 node --test 下独占一个子进程，不会污染其它测试）。
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-marker-guard-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-marker-guard-')
 
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { _internals } = await import('../src/index.js')

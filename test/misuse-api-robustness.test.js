@@ -13,12 +13,13 @@
  *     fail-closed。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'iso-misuse-api-'))
+const HOME = makeTempDir('iso-misuse-api-')
 process.env.DSH_HOME = HOME
 
 const stageStore = await import('../src/stage-store.js')

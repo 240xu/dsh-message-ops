@@ -15,13 +15,14 @@
  * 压到小值（比构造 >64MB 真实日志更实际）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { zstdCompressSync, constants } from 'node:zlib'
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-tail-window-'))
+const home = makeTempDir('mops-tail-window-')
 process.env.DSH_HOME = home
 
 const { apply, _internals } = await import('../src/index.js')

@@ -6,12 +6,13 @@
  * `exposeAgentTool: true` 才恢复 0.61.0 的行为。这里锁的就是这个默认值与开关语义。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-toolgate-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-toolgate-')
 const { apply, _internals } = await import('../src/index.js')
 const { validateConfig } = _internals
 

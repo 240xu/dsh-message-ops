@@ -17,12 +17,13 @@
  *      且篡改 ownShadowed / editShadowed 必须 NotIncrementalError。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-attr-'))
+const HOME = makeTempDir('shadow-attr-')
 process.env.DSH_HOME = HOME
 test.after(() => fs.rmSync(HOME, { recursive: true, force: true }))
 

@@ -7,12 +7,13 @@
  *  - live 缺 header 时用 sessionId 兜底，不崩。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-live-derived-'))
+process.env.DSH_HOME = makeTempDir('mops-live-derived-')
 
 const { _internals } = await import('../src/index.js')
 const opsList = _internals.opsList

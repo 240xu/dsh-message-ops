@@ -9,12 +9,13 @@
  * 第二个请求在第一个落盘后被重新规划（不 200 双写），或直接 409。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-live-lock-'))
+process.env.DSH_HOME = makeTempDir('mops-live-lock-')
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { _internals } = await import('../src/index.js')
 

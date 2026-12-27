@@ -17,13 +17,14 @@
  * 宿主校验器用 test/_host.js 探测的安装版宿主；缺失时相关用例 skip（不硬红）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-round12-bughunt-'))
+const HOME = makeTempDir('mops-round12-bughunt-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile, readSessionFile, checkEventSeqDensity } = await import('../src/session-file.js')

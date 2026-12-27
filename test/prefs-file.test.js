@@ -5,12 +5,13 @@
  * 那样 fail loud，也不能静默删用户文件）；写入必须原子（tmp + rename），不留 tmp。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-prefs-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-prefs-')
 const { readPrefs, writePrefs, prefsPath, TRASH_LOCATIONS, DEFAULT_PREFS } = await import('../src/prefs.js')
 
 const file = prefsPath()

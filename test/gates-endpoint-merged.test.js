@@ -14,6 +14,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import { fileURLToPath } from 'node:url'
 
 import { findEndpointDocProblems } from '../scripts/verify-endpoint-docs.mjs'
@@ -129,7 +130,7 @@ test('合并路由纯函数：非 webServer 的 register 调用（如 ctx.tools.
 
 /** 建只含闸所需文件的临时副本。 */
 function makeSandbox(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iso-compat5-gate-'))
+  const root = makeTempDir('iso-compat5-gate-')
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   fs.mkdirSync(path.join(root, 'src', 'merged', 'manager'), { recursive: true })
   fs.mkdirSync(path.join(root, 'src', 'merged', 'delete'), { recursive: true })

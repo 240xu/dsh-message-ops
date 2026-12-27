@@ -12,13 +12,14 @@
  *     跟随并写入 DSH_HOME 之外；必须 409 拒绝且文件零改动。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { constants, zstdCompressSync } from 'node:zlib'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'iso-extreme-robust-'))
+const HOME = makeTempDir('iso-extreme-robust-')
 process.env.DSH_HOME = HOME
 test.after(() => fs.rmSync(HOME, { recursive: true, force: true }))
 

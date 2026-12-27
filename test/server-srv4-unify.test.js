@@ -10,12 +10,13 @@
  *  4. 单事件展开预算在 fold / planRestore / restoreProgress / hidden 同为 409。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'iso-srv4-unify-'))
+const HOME = makeTempDir('iso-srv4-unify-')
 process.env.DSH_HOME = HOME
 test.after(() => fs.rmSync(HOME, { recursive: true, force: true }))
 

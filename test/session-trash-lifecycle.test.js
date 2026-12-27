@@ -10,6 +10,7 @@
  * 制造（不是手写枚举），锁住「旧行为红、新行为绿」的差异。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -34,7 +35,7 @@ const TRASH_ID_RE = /^\d{10,}-[0-9a-f]{8}$/
 const listCtx = { get: () => undefined }
 
 function tempHome(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-trash-life-'))
+  const home = makeTempDir('mops-trash-life-')
   const prev = process.env.DSH_HOME
   process.env.DSH_HOME = home
   t.after(() => {

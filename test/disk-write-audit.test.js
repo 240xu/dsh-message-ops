@@ -14,13 +14,14 @@
  * 帧内垃圾字节必须被识别成「日志状态」（409 + 修复指引）而不是内部 500。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { constants, zstdCompressSync } from 'node:zlib'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-disk-audit-'))
+process.env.DSH_HOME = makeTempDir('mops-disk-audit-')
 const HOME = process.env.DSH_HOME
 const { encodeSessionFile, readSessionFile, readSessionFileAsync } = await import('../src/session-file.js')
 const { _internals } = await import('../src/index.js')

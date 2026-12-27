@@ -11,18 +11,20 @@
  *   · `--dry-run` 不删任何东西。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { PREFIXES } from '../scripts/clean-test-residue.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const script = path.join(repoRoot, 'scripts', 'clean-test-residue.mjs')
 
 function makeTemp(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'iso-compatfix-residue-'))
+  const dir = makeTempDir('iso-compatfix-residue-')
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   return dir
 }
@@ -66,4 +68,17 @@ test('--dry-run 只报告不删除', (t) => {
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /removed 1 dir/, 'dry-run 仍应统计候选数')
   assert.equal(fs.existsSync(dir), true, 'dry-run 不得真的删除')
+})
+
+test('清理前缀覆盖 test/ 下所有临时目录夹具前缀（防止新增前缀漏清）', () => {
+  const testDir = path.join(repoRoot, 'test')
+  const used = new Set()
+  for (const name of fs.readdirSync(testDir)) {
+    if (!name.endsWith('.js')) continue
+    const src = fs.readFileSync(path.join(testDir, name), 'utf8')
+    for (const m of src.matchAll(/(?:makeTempDir|mkdtempSync\(path\.join\(os\.tmpdir\(\),)\s*[\x27"]([^\x27"]+)[\x27"]/g)) used.add(m[1])
+    for (const m of src.matchAll(/tempDir\(t,\s*prefix\s*=\s*[\x27"]([^\x27"]+)[\x27"]/g)) used.add(m[1])
+  }
+  const uncovered = [...used].filter(prefix => !PREFIXES.some(p => prefix.startsWith(p)))
+  assert.deepEqual(uncovered, [], 'test/ 使用了未登记在 clean-test-residue PREFIXES 里的临时目录前缀')
 })

@@ -16,13 +16,14 @@
  *  ⑤ 观测口只给计数/毫秒：等待时间、超时次数、队列深度，**不含会话 id/路径/内容**。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { EventEmitter } from 'node:events'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-lock-timeout-'))
+const HOME = makeTempDir('mops-lock-timeout-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile, readSessionFileAsync } = await import('../src/session-file.js')

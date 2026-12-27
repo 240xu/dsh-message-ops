@@ -11,12 +11,13 @@
  * 测试钩子给假条目打上指定字节数，再驱动真实的 `trimDerivedCache`。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-cache-budget-'))
+process.env.DSH_HOME = makeTempDir('mops-cache-budget-')
 
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { _internals } = await import('../src/index.js')

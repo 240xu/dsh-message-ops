@@ -12,6 +12,7 @@
  *    也不能删别人的数据；读侧容忍 torn tail、写入口 409 会挡住后续追加）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -21,7 +22,7 @@ const { _internals } = await import('../src/index.js')
 const rollbackAppend = _internals.rollbackAppend
 
 function probe(prefix, tail) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-rollback-'))
+  const dir = makeTempDir('mops-rollback-')
   const file = path.join(dir, 'log.bin')
   fs.writeFileSync(file, prefix)
   if (tail) fs.appendFileSync(file, tail)

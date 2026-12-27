@@ -10,6 +10,7 @@
  *     unarchive 失败（409）时投影行已经写回，留下「有行、仍归档」的幽灵状态。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -30,7 +31,7 @@ function seedPayload(dir, id) {
 }
 
 function setupTrash(t, { state = 'trashed', mode = 'archive', archived = true } = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'iso-compatfix-restore-'))
+  const home = makeTempDir('iso-compatfix-restore-')
   const prev = process.env.DSH_HOME
   process.env.DSH_HOME = home
   t.after(() => {

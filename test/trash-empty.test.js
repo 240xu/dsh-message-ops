@@ -5,12 +5,13 @@
  * 单条失败不中断整批。live 会话默认延后（`deferred`），显式 `force` 才强删。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-purge-all-'))
+const HOME = makeTempDir('mops-purge-all-')
 process.env.DSH_HOME = HOME
 
 const { purgeAllTrash, listTrash, MAX_PURGE_ALL } = await import('../src/session-trash.js')
@@ -21,7 +22,7 @@ let CURRENT = HOME
 const TRASH = () => path.join(CURRENT, 'trash', 'session-ops')
 const SESSIONS = () => path.join(CURRENT, 'sessions')
 function freshHome() {
-  CURRENT = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-purge-all-case-'))
+  CURRENT = makeTempDir('mops-purge-all-case-')
   process.env.DSH_HOME = CURRENT
   return CURRENT
 }

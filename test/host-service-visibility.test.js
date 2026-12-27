@@ -6,6 +6,7 @@
  * 磁盘会话搬目录。这里用「服务只在 inject 命名空间里可见」的假 ctx 锁住行为。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -61,7 +62,7 @@ test('phase 闸：服务只经 inject 可见时 maintenance 也必须 409（live
 })
 
 test('回收站：服务只经 inject 可见时 live 会话必须走 pending-move（不得搬目录）', async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-live-inject-'))
+  const home = makeTempDir('mops-live-inject-')
   const prev = process.env.DSH_HOME
   process.env.DSH_HOME = home
   t.after(() => {

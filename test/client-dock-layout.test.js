@@ -16,6 +16,7 @@
  * 负控都在 mkdtemp 临时副本上做，不碰工作区真文件；参见 gates-i18n-endpoints.test.js。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -131,7 +132,7 @@ function dockLayoutProblems(source) {
 
 /** 把改坏的源码写进 mkdtemp 副本再从磁盘读回，模拟真实文件（不改工作区真文件）。 */
 function mutatedCopy(t, transform) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-dock-layout-'))
+  const dir = makeTempDir('mops-dock-layout-')
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const file = path.join(dir, 'client.js')
   const next = transform(src)

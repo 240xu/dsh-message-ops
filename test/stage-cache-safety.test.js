@@ -10,12 +10,13 @@
  *      否则「一个人点回滚 → 所有客户端的 since 缓存作废」。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-stage-cache-'))
+const HOME = makeTempDir('mops-stage-cache-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile, checkEventSeqDensity } = await import('../src/session-file.js')

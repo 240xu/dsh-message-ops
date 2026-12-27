@@ -6,12 +6,13 @@
  * 详情都依赖它）。错的描述会诱导模型认为拿不到原文，进而做出错误的下一步动作。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-tool-contract-'))
+const home = makeTempDir('mops-tool-contract-')
 process.env.DSH_HOME = home
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { createMessageOpsTool, _internals } = await import('../src/index.js')

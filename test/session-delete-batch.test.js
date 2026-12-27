@@ -5,12 +5,13 @@
  * 后代（深先），fork 独立会话不连带但要点名；上限 200；items 形状非法直接 400。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-batch-'))
+const HOME = makeTempDir('mops-batch-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile } = await import('../src/session-file.js')

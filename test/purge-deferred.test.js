@@ -7,12 +7,13 @@
  * 任何会话，可以安全搬掉。本文件用假宿主真执行这两条路径。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-deferred-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-deferred-')
 const { purgeTrash, listTrash, sweepDeferredPurges, trashRoot } = await import('../src/session-trash.js')
 const { apply } = await import('../src/index.js')
 

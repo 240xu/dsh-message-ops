@@ -59,7 +59,21 @@ export function readPrefs() {
       console.warn('[message-ops] prefs file is invalid or too large, using defaults:', `${opened.size} bytes`)
       return { ...DEFAULT_PREFS }
     }
-    raw = fs.readFileSync(fd, 'utf8')
+    // 有界读取：fstat 后文件若被并发追加，也不能把超过上限的内容整份读入。
+    const chunks = []
+    let total = 0
+    const buffer = Buffer.allocUnsafe(8192)
+    for (;;) {
+      const n = fs.readSync(fd, buffer, 0, buffer.length, null)
+      if (n === 0) break
+      total += n
+      if (total > MAX_PREFS_BYTES) {
+        console.warn('[message-ops] prefs file is invalid or too large, using defaults:', `>${MAX_PREFS_BYTES} bytes`)
+        return { ...DEFAULT_PREFS }
+      }
+      chunks.push(Buffer.from(buffer.subarray(0, n)))
+    }
+    raw = Buffer.concat(chunks, total).toString('utf8')
   } catch (err) {
     if (err && err.code === 'ENOENT') return { ...DEFAULT_PREFS }
     console.warn('[message-ops] prefs read failed:', String((err && err.message) || err))
@@ -111,13 +125,22 @@ export function writePrefs(patch) {
   const next = normalizePrefs({ ...readPrefs(), ...(patch && typeof patch === 'object' ? patch : {}) })
   const file = prefsPath()
   const dir = path.dirname(file)
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  ensurePrivateDir(dir)
   const tmpPath = path.join(dir, `.prefs.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`)
   const body = JSON.stringify(next, null, 2) + '\n'
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0)
+  let fd
   try {
-    fs.writeFileSync(tmpPath, body, { mode: 0o600, flag: 'wx' })
+    fd = fs.openSync(tmpPath, flags, 0o600)
+    fs.fchmodSync(fd, 0o600)
+    fs.writeFileSync(fd, body)
+    fs.closeSync(fd)
+    fd = undefined
     fs.renameSync(tmpPath, file)
   } catch (err) {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd) } catch { /* best effort */ }
+    }
     try {
       fs.rmSync(tmpPath, { force: true })
     } catch {
@@ -126,4 +149,15 @@ export function writePrefs(patch) {
     throw err
   }
   return next
+}
+
+/** 创建并收紧目录到 0700（既有目录可能由更宽松 umask 创建）。 */
+function ensurePrivateDir(dir) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (process.platform === 'win32') return
+  try {
+    fs.chmodSync(dir, 0o700)
+  } catch (err) {
+    if (!(err && err.code === 'ENOENT')) throw err
+  }
 }

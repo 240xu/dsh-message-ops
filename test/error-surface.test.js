@@ -16,13 +16,14 @@
  * 工具，不启动真实服务器。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { constants, zstdCompressSync } from 'node:zlib'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-error-surface-'))
+const HOME = makeTempDir('mops-error-surface-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile } = await import('../src/session-file.js')

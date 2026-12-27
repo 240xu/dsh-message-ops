@@ -13,12 +13,13 @@
  *   · 真正存在但删除失败的子代理仍 fail-closed。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'iso-compatfix-atomic-'))
+const HOME = makeTempDir('iso-compatfix-atomic-')
 const prevHome = process.env.DSH_HOME
 process.env.DSH_HOME = HOME
 test.after(() => {

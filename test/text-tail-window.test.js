@@ -19,6 +19,7 @@
  *    用来测**路由级**的「窗口外 413（带真实窗口起点）」。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
@@ -26,7 +27,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { zstdCompressSync, constants } from 'node:zlib'
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-text-tail-'))
+const home = makeTempDir('mops-text-tail-')
 process.env.DSH_HOME = home
 
 const { apply, _internals } = await import('../src/index.js')

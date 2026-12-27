@@ -8,12 +8,13 @@
  * 以及：启动诊断日志不该无条件刷屏；宿主若重放 apply，清扫不得跟着重跑。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-boot-sweep-'))
+const HOME = makeTempDir('mops-boot-sweep-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile, checkEventSeqDensity, readSessionFile } = await import('../src/session-file.js')

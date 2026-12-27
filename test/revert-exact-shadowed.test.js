@@ -9,12 +9,13 @@
  *   ② 回撤中间那条时，之前的消息**不在**集合里（这正是用户报的错位）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-exact-shadowed-'))
+const HOME = makeTempDir('mops-exact-shadowed-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile } = await import('../src/session-file.js')

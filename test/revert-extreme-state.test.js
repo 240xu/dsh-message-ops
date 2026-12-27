@@ -5,12 +5,13 @@
  * 逐字节不变」，绝不允许出现第三种结果（半帧 / 空 marker / 卡死）。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-extreme-state-'))
+const HOME = makeTempDir('mops-extreme-state-')
 process.env.DSH_HOME = HOME
 
 const { encodeSessionFile, readSessionFile, checkEventSeqDensity } = await import('../src/session-file.js')

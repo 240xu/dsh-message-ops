@@ -12,12 +12,13 @@
  * 每条用例都对应一句可证伪的行为契约；失败信息写清「期望 vs 实际」。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-msgops-dock-audit-'))
+process.env.DSH_HOME = makeTempDir('dsh-msgops-dock-audit-')
 const HOME = process.env.DSH_HOME
 
 const { encodeSessionFile, readSessionFile, computeShadowed } = await import('../src/session-file.js')

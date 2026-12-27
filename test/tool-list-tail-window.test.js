@@ -7,13 +7,14 @@
  * 改为只读尾窗后：模型能看到最近 N 条 + 明确被告知这是只读/不完整视图；写动作仍然 413。
  */
 import test from 'node:test'
+import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mops-tool-tail-'))
+const home = makeTempDir('mops-tool-tail-')
 process.env.DSH_HOME = home
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { createMessageOpsTool, _internals } = await import('../src/index.js')

@@ -296,7 +296,18 @@
       if (!sid || seq == null) return Promise.resolve(null)
       const key = sid + '|' + String(seq)
       const hit = __panelTextCache.get(key)
-      if (hit != null) return Promise.resolve(hit)
+      if (hit != null) {
+        // 0.80.9：命中即刷新使用序（真 LRU），避免「刚看过的全文下一次写入就被
+        // 按插入序淘汰」。旁路元数据同步移到最后，两个 Map 的淘汰顺序保持一致。
+        __panelTextCache.delete(key)
+        __panelTextCache.set(key, hit)
+        if (__panelTextMeta.has(key)) {
+          const meta = __panelTextMeta.get(key)
+          __panelTextMeta.delete(key)
+          __panelTextMeta.set(key, meta)
+        }
+        return Promise.resolve(hit)
+      }
       const inflight = __panelTextInflight.get(key)
       if (inflight) return inflight.promise
       // 尾随防抖：被更新的一次选择取代时，上一次的 promise 以 null 收尾
@@ -881,6 +892,25 @@
       // 选中/渲染直接抛错（React 无 error boundary → 整页白屏），缺 seq 或非整数
       // seq 的行无法作为可操作坐标，重复 seq 会产生重复 key 与错误的目标行。
       const cleanIncoming = rows => {
+        // 0.80.9：正常响应是已按 seq 严格递增、无重复的合法行表；走单趟校验 +
+        // 原引用拷贝，避免为 3000+ 行建 Map/Array.from（实测约占首拉合并的一半）。
+        const out = new Array(rows.length)
+        let lastSeq = null
+        let simple = true
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i]
+          if (!row || typeof row !== 'object' || Array.isArray(row) || !Number.isSafeInteger(row.seq)) {
+            simple = false
+            break
+          }
+          if (lastSeq !== null && row.seq <= lastSeq) {
+            simple = false
+            break
+          }
+          lastSeq = row.seq
+          out[i] = row
+        }
+        if (simple) return out
         const bySeq = new Map()
         for (const row of rows) {
           if (!row || typeof row !== 'object' || Array.isArray(row)) continue
@@ -890,9 +920,35 @@
         return Array.from(bySeq.values())
       }
       if (!cached || !Array.isArray(cached.rows) || (data && data.full === true)) return cleanIncoming(incoming)
+      const removed = data && Array.isArray(data.removedSeqs) ? data.removedSeqs : []
+      // 0.80.9：增量追加（since 常见路径：无 removedSeqs、缓存有序、incoming 全部
+      // 大于缓存尾 seq 且严格递增）直接 concat，省掉整表 Map 重建 + O(n log n) 排序。
+      if (removed.length === 0) {
+        let lastCached = -Infinity
+        let ordered = true
+        for (let i = 0; i < cached.rows.length; i++) {
+          const row = cached.rows[i]
+          if (!row || !Number.isSafeInteger(row.seq) || row.seq <= lastCached) {
+            ordered = false
+            break
+          }
+          lastCached = row.seq
+        }
+        if (ordered) {
+          let prev = lastCached
+          let appendOnly = true
+          for (const row of incoming) {
+            if (!row || typeof row !== 'object' || Array.isArray(row) || !Number.isSafeInteger(row.seq) || row.seq <= prev) {
+              appendOnly = false
+              break
+            }
+            prev = row.seq
+          }
+          if (appendOnly) return incoming.length === 0 ? cached.rows.slice() : cached.rows.concat(incoming)
+        }
+      }
       const bySeq = new Map()
       for (const row of cached.rows) if (row && Number.isSafeInteger(row.seq)) bySeq.set(row.seq, row)
-      const removed = data && Array.isArray(data.removedSeqs) ? data.removedSeqs : []
       for (const seq of removed) bySeq.delete(seq)
       for (const row of cleanIncoming(incoming)) bySeq.set(row.seq, row)
       return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq)
@@ -960,5 +1016,5 @@
         })
         capMap(__panelMessages, PANEL_MESSAGES_CACHE_MAX)
       } else __panelMessages.delete(key)
-      return { data, rows: merged.slice() }
+      return { data, rows: merged }
     }
