@@ -133,6 +133,7 @@ test('损坏 marker 的大区间：restoreProgress 受 MAX_SPAN 约束，快速�
     ev(0, 'user/message', { id: 'u', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'x' }] }, { surfaceOp: 'append' }),
     ev(1, 'system/message', { turn: 1, step: 1, text: '[消息回滚] 损坏区间', message: { id: 'm', role: 'system', source: { kind: 'system-prompt' }, content: [] } }, { surfaceOp: { op: 'replace', startSeq: 0, endSeq: 2_000_000 } }),
   ]
+  const startedCpu = process.cpuUsage()
   const started = Date.now()
   // 0.57.0（error-surface）：404 → 409。
   //  - 404 的语义是「目标不存在」，而这里会话/事件都在，坏的是**日志内容**（marker 区间
@@ -144,7 +145,10 @@ test('损坏 marker 的大区间：restoreProgress 受 MAX_SPAN 约束，快速�
     () => restoreProgress(events, 1),
     e => e.status === 409 && /MAX_SPAN/.test(e.message) && /repair/.test(e.message),
   )
-  assert.ok(Date.now() - started < 500, '必须立即失败，不能展开百万级区间')
+  const cpu = process.cpuUsage(startedCpu)
+  const cpuMs = (cpu.user + cpu.system) / 1000
+  // CPU 时间不受高负载调度延迟影响；墙钟上限只作挂死兜底。
+  assert.ok(cpuMs < 500 && Date.now() - started < 5000, `必须立即失败，不能展开百万级区间（CPU ${cpuMs.toFixed(0)}ms）`)
 })
 
 test('live 路径：宿主 compaction checkpoint（user/message + replace）不得作为删除目标', async () => {
@@ -253,13 +257,16 @@ test('伪造 marker 的超大区间（超过 MAX_SPAN）：restore 409 且零写
   const file = path.join(dir, 'session.v4.jsonl.zstd')
   fs.writeFileSync(file, encodeSessionFile({ type: 'session', version: 4, id: SID_HUGE, createdAt: 1, cwd: '/tmp/edge', delegationDepth: 0 }, events))
   const before = fs.readFileSync(file)
+  const startedCpu = process.cpuUsage()
   const started = Date.now()
   const { ctx } = ctxFor(events)
   await assert.rejects(
     () => opsRestore(ctx, SID_HUGE, 5),
     e => e.status === 409 && /MAX_SPAN|span too large|corrupt/.test(String(e.message)),
   )
-  assert.ok(Date.now() - started < 1000, '必须快速失败（不得展开百万级区间）')
+  const cpu = process.cpuUsage(startedCpu)
+  const cpuMs = (cpu.user + cpu.system) / 1000
+  assert.ok(cpuMs < 1000 && Date.now() - started < 5000, `必须快速失败（不得展开百万级区间；CPU ${cpuMs.toFixed(0)}ms）`)
   assert.deepEqual(fs.readFileSync(file), before, '被拒时日志必须逐字节不变')
 })
 

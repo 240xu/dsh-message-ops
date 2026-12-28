@@ -7,7 +7,17 @@
  */
 
 import { zstdCompressSync } from 'node:zlib'
-import { constants as fsConstants, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  constants as fsConstants,
+  closeSync,
+  fstatSync,
+  openSync,
+  readSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { open as openFile, truncate as truncateFile, stat as statFile } from 'node:fs/promises'
 import {
   isSessionId,
@@ -627,6 +637,7 @@ async function commitStage(ctx, sessionId, opts = {}) {
         } catch {
           /* 清不掉就交给下次启动清扫 */
         }
+        autoCommitFailedGeneration.delete(key)
         const timer = stageTimers.get(key)
         if (timer) {
           clearTimeout(timer)
@@ -640,6 +651,7 @@ async function commitStage(ctx, sessionId, opts = {}) {
     const current = readStage(sessionId)
     if (current && current.createdAt === stage.createdAt && current.seq === stage.seq && current.kind === stage.kind) {
       clearStage(sessionId)
+      autoCommitFailedGeneration.delete(key)
       const timer = stageTimers.get(key)
       if (timer) {
         clearTimeout(timer)
@@ -682,7 +694,7 @@ function scheduleStageCommit(ctx, stage, delayMs) {
     stageTimers.delete(key)
     const run = commitStage(ctx, stage.sessionId, { reason: 'auto' })
     run.then(() => {
-      autoCommitFailedGeneration.delete(key)
+      if (autoCommitFailedGeneration.get(key) === generation) autoCommitFailedGeneration.delete(key)
     }).catch(error => {
       // 404 = 用户在定时器到点前已经撤销/提交了，属正常竞态，不打警告。
       if (error && error.status === 404) return
@@ -759,12 +771,8 @@ function dropUnreadableStages() {
       }
       continue
     }
-    let raw = null
-    try {
-      raw = readFileSync(file.path, 'utf8')
-    } catch {
-      continue
-    }
+    const raw = readBoundedStageForSweep(file.path)
+    if (raw === null) continue
     let parsed = null
     try {
       parsed = JSON.parse(raw)
@@ -785,7 +793,7 @@ function dropUnreadableStages() {
       // 文件名 = `<bare-session-id>.json`：能回填就回填，让这次重启把它正常提交/丢弃
       try {
         parsed.sessionId = file.bare
-        writeFileSync(file.path, JSON.stringify(parsed), { mode: 0o600 })
+        writeStageForSweep(file.path, JSON.stringify(parsed))
         // 文件名必须是 `<bareStageId>.json` —— 若磁盘上是 `session-<uuid>.json`
         // 这类非规范名，`stagePath()` 会算到另一个路径，回填了也读不到（仍是毒丸）。
         const canonical = bareStageId(parsed.sessionId)
@@ -812,6 +820,60 @@ function dropUnreadableStages() {
   return out
 }
 
+/**
+ * 启动清扫用的有界只读打开：O_NOFOLLOW 拒绝 symlink、O_NONBLOCK 拒绝 FIFO 阻塞、
+ * fstat 确认普通文件，读取不超过 stage 大小上限。
+ * @param {string} filePath stage 文件路径
+ * @returns {string|null} 内容；非普通文件/超限/打开失败返回 null
+ */
+function readBoundedStageForSweep(filePath) {
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0) | (fsConstants.O_NONBLOCK || 0)
+  let fd
+  try {
+    fd = openSync(filePath, flags)
+    const info = fstatSync(fd)
+    if (!info.isFile() || info.size > MAX_STAGE_FILE_BYTES) return null
+    const chunks = []
+    let total = 0
+    const buffer = Buffer.allocUnsafe(8192)
+    for (;;) {
+      const n = readSync(fd, buffer, 0, buffer.length, null)
+      if (n === 0) break
+      total += n
+      if (total > MAX_STAGE_FILE_BYTES) return null
+      chunks.push(Buffer.from(buffer.subarray(0, n)))
+    }
+    return Buffer.concat(chunks, total).toString('utf8')
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd) } catch { /* best effort */ }
+    }
+  }
+}
+
+/**
+ * 启动清扫回填 stage 字段：O_NOFOLLOW 打开现有普通文件并写入，避免检查后被换成
+ * symlink 时写穿目标文件。
+ * @param {string} filePath stage 文件路径
+ * @param {string} text 写回内容
+ * @returns {void}
+ */
+function writeStageForSweep(filePath, text) {
+  const flags = fsConstants.O_WRONLY | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW || 0) | (fsConstants.O_NONBLOCK || 0)
+  let fd
+  try {
+    fd = openSync(filePath, flags)
+    if (!fstatSync(fd).isFile()) throw new Error('stage entry is not a regular file')
+    writeFileSync(fd, text)
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd) } catch { /* best effort */ }
+    }
+  }
+}
+
 function sweepStagesOnStart(ctx) {
   // 0.68.4（冷启动审计 D2/D3/D4）：先按**磁盘文件名**收敛「看不见的垃圾」。
   // `listStages()` 只返回「能解析且 sessionId 合法」的条目，于是：
@@ -828,6 +890,7 @@ function sweepStagesOnStart(ctx) {
     if (Date.now() > stage.expiresAt) {
       try {
         clearStage(stage.sessionId)
+        autoCommitFailedGeneration.delete(bareStageId(stage.sessionId))
         console.warn('[message-ops] dropped an expired staged action (older than 24h):', bareStageId(stage.sessionId))
       } catch (error) {
         console.warn('[message-ops] failed to drop expired staged action:', String((error && error.message) || error))
@@ -4813,6 +4876,7 @@ export function apply(ctx, config) {
             let cancelled = false
             try {
               cancelled = clearStage(body.sessionId)
+              autoCommitFailedGeneration.delete(key)
             } catch (err) {
               return sendFailure(res, storageError('cancel the staged action', 'the stage file', err, { logUnchanged: false }))
             }

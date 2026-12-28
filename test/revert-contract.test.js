@@ -37,7 +37,12 @@ if (!officialValidate) {
     const { sessionFormatCatalog, restoreReleasedV4Artifact, assertV4RowAdmission, KNOWN_SESSION_EVENT_TYPES, adoptSessionEvent } = await loadHostModules(HOST)
     officialValidate = packed => {
       try {
-        const rows = zstdDecompressSync(packed).toString('utf8').split('\n').filter(line => line.length > 0).map(line => JSON.parse(line))
+        // Node 22.20 的 zstdDecompressSync 对多帧拼接只解首帧（Node 24 解全部）；
+        // pack() 保留帧边界，逐帧解后拼接，保持「header 单独一帧 + 事件帧」的宿主格式。
+        const raw = Array.isArray(packed.frames)
+          ? Buffer.concat(packed.frames.map(frame => zstdDecompressSync(frame)))
+          : zstdDecompressSync(packed)
+        const rows = raw.toString('utf8').split('\n').filter(line => line.length > 0).map(line => JSON.parse(line))
         if (rows.length === 0) throw new Error('empty session log')
         const [header, ...events] = rows
         for (const row of events) assertV4RowAdmission(row, KNOWN_SESSION_EVENT_TYPES)
@@ -75,10 +80,15 @@ const compressFrame = (text) => zstdCompressSync(Buffer.from(text), {
 })
 
 /** 与宿主一致：header 单独一帧（帧 0 恰一行），事件后续帧承载。 */
-const pack = (events) => Buffer.concat([
-  compressFrame(JSON.stringify(HEADER) + '\n'),
-  compressFrame(events.map((e) => JSON.stringify(e)).join('\n') + '\n'),
-])
+const pack = (events) => {
+  const frames = [
+    compressFrame(JSON.stringify(HEADER) + '\n'),
+    compressFrame(events.map((e) => JSON.stringify(e)).join('\n') + '\n'),
+  ]
+  const packed = Buffer.concat(frames)
+  packed.frames = frames
+  return packed
+}
 
 /** 空闲会话骨架：turn 1 已闭合，turn 2 是合成的 notice 窗口 */
 function idleSessionBase() {

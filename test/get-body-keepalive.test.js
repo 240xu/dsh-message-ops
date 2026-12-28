@@ -54,9 +54,19 @@ function startServer(t, routes) {
 }
 
 const HOST = 'Host: 127.0.0.1\r\n'
+/**
+ * 服务端主动关闭应远快于 keep-alive 超时（Node 默认 5s）；原 600ms 预算在高负载下
+ * 会因调度延迟假红（实测接近 600ms）。关闭上限放宽到 2.5s，waitMs 取 3s：
+ * 若服务端未主动关闭，等待计时器 destroy 后 closeMs≈waitMs 会超过上限而失败。
+ */
+const CLOSE_BUDGET_MS = 2500
+const CLOSE_WAIT_MS = 3000
 
-/** 发原始字节并等待响应/关闭；keepOpen=true 时在 waitMs 后强制结束但保留 closed 信息。 */
-function rawHttp(port, { bytes, waitMs = 900, keepOpen = false }) {
+/**
+ * 发原始字节并等待响应/关闭；keepOpen=true 时等 resolveAfter 满足（或 waitMs 兜底）
+ * 后结束但保留 closed 信息，不靠固定等待赌响应到达。
+ */
+function rawHttp(port, { bytes, waitMs = 900, keepOpen = false, resolveAfter = null }) {
   return new Promise(resolve => {
     const started = Date.now()
     const sock = net.connect(port, '127.0.0.1', () => sock.write(bytes))
@@ -70,7 +80,10 @@ function rawHttp(port, { bytes, waitMs = 900, keepOpen = false }) {
       if (!closed) sock.destroy()
       resolve({ raw: data.toString('utf8'), closed, closeMs })
     }
-    sock.on('data', chunk => { data = Buffer.concat([data, chunk]) })
+    sock.on('data', chunk => {
+      data = Buffer.concat([data, chunk])
+      if (keepOpen && !done && typeof resolveAfter === 'function' && resolveAfter(data.toString('utf8'))) finish()
+    })
     sock.on('error', () => { /* expected EPIPE/ECONNRESET */ })
     sock.on('close', () => { closed = true; closeMs = Date.now() - started; finish() })
     if (keepOpen) setTimeout(finish, waitMs)
@@ -85,8 +98,9 @@ test('正常 GET（无 body）保持 keep-alive：同一连接连续两次请求
     bytes:
       `GET /api/message-ops/prefs HTTP/1.1\r\n${HOST}\r\n` +
       `GET /api/message-ops/prefs HTTP/1.1\r\n${HOST}\r\n`,
-    waitMs: 700,
+    waitMs: CLOSE_WAIT_MS,
     keepOpen: true,
+    resolveAfter: raw => (raw.match(/HTTP\/1\.1 200/g) || []).length >= 2,
   })
   const responses = result.raw.match(/HTTP\/1\.1 200/g) || []
   assert.equal(responses.length, 2, `两个 GET 都必须得到 200（实际响应：${result.raw.slice(0, 300)}）`)
@@ -102,12 +116,12 @@ test('GET 带 Content-Length body：回应 Connection: close 并关闭连接，�
     bytes:
       `GET /api/message-ops/prefs HTTP/1.1\r\n${HOST}content-length: 5\r\n\r\nhello` +
       `GET /api/message-ops/prefs HTTP/1.1\r\n${HOST}\r\n`,
-    waitMs: 900,
+    waitMs: CLOSE_WAIT_MS,
   })
   assert.match(result.raw, /^HTTP\/1\.1 200/, '带 body 的 GET 仍按路由正常响应（200）')
   assert.match(result.raw, /connection:\s*close/i, '未消费 body 的 GET 必须回 Connection: close')
   assert.equal(result.closed, true, '响应后必须关闭连接')
-  assert.ok(result.closeMs !== null && result.closeMs < 600, `关闭太慢: ${result.closeMs}ms`)
+  assert.ok(result.closeMs !== null && result.closeMs < CLOSE_BUDGET_MS, `关闭太慢: ${result.closeMs}ms`)
   assert.equal((result.raw.match(/HTTP\/1\.1 200/g) || []).length, 1, '关闭后不得再响应管线中的第二个请求')
 })
 
@@ -116,12 +130,12 @@ test('GET 带未发完 body：仍快速响应并关闭连接，不挂到 keep-al
   const { port } = await startServer(t, routes)
   const result = await rawHttp(port, {
     bytes: `GET /api/message-ops/prefs HTTP/1.1\r\n${HOST}content-length: 100\r\n\r\n{`,
-    waitMs: 900,
+    waitMs: CLOSE_WAIT_MS,
   })
   assert.match(result.raw, /^HTTP\/1\.1 200/)
   assert.match(result.raw, /connection:\s*close/i)
   assert.equal(result.closed, true, '未读完的 body 不得让连接停在 keep-alive')
-  assert.ok(result.closeMs !== null && result.closeMs < 600, `关闭太慢: ${result.closeMs}ms`)
+  assert.ok(result.closeMs !== null && result.closeMs < CLOSE_BUDGET_MS, `关闭太慢: ${result.closeMs}ms`)
 })
 
 test('GET 带 chunked body 与 Content-Length: 0：前者关闭连接，后者保持复用', async t => {
@@ -131,18 +145,20 @@ test('GET 带 chunked body 与 Content-Length: 0：前者关闭连接，后者�
     bytes:
       `GET /api/message-ops/prefs HTTP/1.1\r\n${HOST}transfer-encoding: chunked\r\n\r\n` +
       `5\r\nhello\r\n0\r\n\r\n`,
-    waitMs: 900,
+    waitMs: CLOSE_WAIT_MS,
   })
   assert.match(chunked.raw, /^HTTP\/1\.1 200/)
   assert.match(chunked.raw, /connection:\s*close/i)
   assert.equal(chunked.closed, true)
+  assert.ok(chunked.closeMs !== null && chunked.closeMs < CLOSE_BUDGET_MS, `关闭太慢: ${chunked.closeMs}ms`)
 
   const zero = await rawHttp(port, {
     bytes:
       `GET /api/message-ops/prefs HTTP/1.1\r\n${HOST}content-length: 0\r\n\r\n` +
       `GET /api/message-ops/prefs HTTP/1.1\r\n${HOST}\r\n`,
-    waitMs: 700,
+    waitMs: CLOSE_WAIT_MS,
     keepOpen: true,
+    resolveAfter: raw => (raw.match(/HTTP\/1\.1 200/g) || []).length >= 2,
   })
   assert.equal((zero.raw.match(/HTTP\/1\.1 200/g) || []).length, 2, 'Content-Length: 0 等同无 body，应保持复用')
   assert.doesNotMatch(zero.raw, /connection:\s*close/i)

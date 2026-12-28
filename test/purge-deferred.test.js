@@ -12,6 +12,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { waitFor } from './_timers.js'
 
 process.env.DSH_HOME = makeTempDir('dsh-msgops-deferred-')
 const { purgeTrash, listTrash, sweepDeferredPurges, trashRoot } = await import('../src/session-trash.js')
@@ -170,8 +171,8 @@ test('apply 期自动 sweep：宿主启动后把延后条目真的删掉', async
   makePendingMove({ purgePending: true })
   const ctx = makeCtx(false)
   apply(ctx)
-  await new Promise(r => setTimeout(r, 30))
-  assert.equal(fs.existsSync(path.join(trashRoot(), TRASH_ID)), false, 'apply 期 sweep 必须完成删除')
+  const swept = await waitFor(() => !fs.existsSync(path.join(trashRoot(), TRASH_ID)), { timeoutMs: 3000, stepMs: 10 })
+  assert.equal(swept, true, 'apply 期 sweep 必须完成删除')
 })
 
 // ── 0.68.4（冷启动审计 D1）：宿主服务未就绪时不得丢掉条目、也不得留下永久残留 ──

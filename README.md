@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.12
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.13
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,13 +50,15 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.12**：修复自动提交失败计数竞态（同一 stage 代际的重复 timer/失败回调只计一次，
-> 旧 timer 失败不误伤新 stage），消除 Node 22 CI 下 D3 变体测试偶发失败；其余同 0.80.11。
-> 详见 [0.80.12 报告](docs/verification/2026-12-27-0.80.12-auto-commit-generation.md)。
+> **最新版本 0.80.13**：客户端在途请求守卫（全量 `/messages` 代次、`/text` 删除/切会话晚到丢弃、RevertDock
+> 焦点回退）；直连 API 删除后 Trash chip 回焦/可见性刷新（3s 节流）；0.4 合并 manager 批量归档/取消归档/
+> 批量删除、中文 locale、失败文案与弹窗焦点归还真机验证；服务端修复 FIFO 阻塞、stage 清扫 symlink 写穿、
+> manifest 0 字节写死循环、管理端 415 CL0 误关连接、自动提交失败 Map 残留；测试硬预算多轮/CPU 时间稳健化
+> 与 Node 22 多帧 zstd 测试修复。详见 [验证报告](docs/verification/2026-12-27-0.80.13-tests-footprint-cache-guards.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.12 验证报告](docs/verification/2026-12-27-0.80.12-auto-commit-generation.md)。
-> 版本摘要按版本倒序 → [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.13 验证报告](docs/verification/2026-12-27-0.80.13-tests-footprint-cache-guards.md)。
+> 版本摘要按版本倒序 → [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -204,7 +206,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.12
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.13
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -278,7 +280,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.12
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.13
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2358,6 +2360,37 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.13 变更摘要
+
+- **客户端在途守卫**：`loadPanelMessages` 全量/增量/错误回退统一请求令牌（写代际、无 id 删除代际、
+  per-session 删除代际、切会话 epoch、同 key 最新序号，序号 Map 上限 64）并在缓存写入/清缓存前校验；
+  会话删除递增代际并取消在途/防抖 `/text`，`/text` 写入前校验代际与 tombstone；`SESSION_EVENT` 切会话
+  作废在途读取并递增面板请求序号；`session-delete` 命中当前会话时关闭面板/清空详情。RevertDock 重试成功
+  但贴条消失时，仅在焦点确实丢失且存在 composer textarea 时归还焦点（用户在其他控件则不抢）。
+  新增 `client-inflight-0.80.13.test.js`（13 条）。
+- **Trash chip 回焦刷新**：`87-trash-shared.js` 在共享 store 有订阅者时监听 `window focus`/`pageshow`、
+  `document visibilitychange(visible)`，3s 节流 + 在途首载不叠加，强制重拉 `/session/trash`（保留 5min 兜底、
+  stale 警告、CHANGED/XTAB 语义），卸载移除监听；新增 `client-trash-resume-refresh.test.js`（8 条）。
+  0.4 真机：直连 API 删除后 chip 仍 0，页面重聚焦后 GET 200、胶囊即时 `回收站 · 1`。
+- **0.4 真机批量/locale/错误**：2 个 fixture 会话批量 Archive/Unarchive/Delete selected（各 POST ×2 200、
+  `2 succeeded, 0 failed`、列表/计数/选中态刷新、空选中按钮 disabled、确认框 checkbox 门控、Esc 焦点归还
+  触发按钮、成功后触发按钮失能回退当前 tab）；Settings → General Language 切中文（`lang=zh-CN`，导航/
+  manager/确认弹窗全中文）；真实 404 `session not found` 无路径泄露、mock 500 中文失败汇总且不丢列表行；
+  正常流程 console 0 error/warn。
+- **服务端回归审计修复**：`stage-store`/`session-trash`/`prefs` 读取加 `O_NONBLOCK`（防 FIFO 永久阻塞）；
+  `listStageFiles` 仅接受普通文件、`dropUnreadableStages` 用 `O_NOFOLLOW|O_NONBLOCK`+fstat 有界读且回填写走
+  `O_NOFOLLOW` fd（防 symlink 写穿）；`writeAllFd` 0 字节写抛 EIO（防死循环）；管理端 415 仅在有 body 时关
+  keep-alive（`Content-Length:0` 保持复用）；自动提交失败 Map 在 cancel/手动 commit/丢弃/过期/成功时清理并按
+  代际比对删除（防同代新 stage 被旧记录抑制）。新增 `server-audit-08013.test.js`（7 条）；xproc 4 lane×20
+  轮 80/80 无残留。
+- **测试稳健性**：i18n/端点/安装闸改 3 次中位数上限 10s；client-cache 微基准 5 轮中位数+同进程基线校准；
+  derived-fuzz 上限 120s；body keep-alive/close 断言放宽到 2.5–3s 并改响应轮询；session-lock 超时用 2s/5s
+  提示上限 + 1.2s 慢写夹具 + `waitFor` 不变量；restore/max-log/extreme 改 `process.cpuUsage` 判 CPU 时间；
+  xproc 回收/租约 5s/6s/8s；client-lock-busy 3s；search-race/purge-deferred 改 `waitFor`；Node22 的
+  `revert-contract` 多帧 zstd 改按帧解码再拼接。高负载（10 hog）前 i18n 闸 2513ms>2000ms 假红，改后 27/27
+  pass；Node24 2 轮、Node22 1 轮全量 1855 pass；`clean-test-residue` 加 `iso-sa13-`。
+- 集成全量 **1883 tests / 0 fail / 0 skip**（约 44.7s）。
 
 ## 0.80.12 变更摘要
 

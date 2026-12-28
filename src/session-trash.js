@@ -931,7 +931,13 @@ function writeAllFd(fd, text) {
   const buffer = Buffer.from(text, 'utf8')
   let offset = 0
   while (offset < buffer.length) {
-    offset += fs.writeSync(fd, buffer, offset, buffer.length - offset)
+    const written = fs.writeSync(fd, buffer, offset, buffer.length - offset)
+    if (written === 0) {
+      const error = new Error('short write writing the trash manifest (0 bytes)')
+      error.code = 'EIO'
+      throw error
+    }
+    offset += written
   }
 }
 
@@ -1019,7 +1025,12 @@ function readManifestEntry(trashId) {
   try {
     const manifestPath = path.join(root, 'manifest.json')
     // O_NOFOLLOW + fstat 封住 lstat→readFile 的 symlink 替换窗口；有界读取防止超大清单占内存。
-    fd = fs.openSync(manifestPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
+    // O_NONBLOCK：manifest 被换成 FIFO 时不能让同步 open 永久阻塞（旧 lstat 预检
+    // 会拒绝非普通文件，去掉预检后必须由打开标志兜住）。
+    fd = fs.openSync(
+      manifestPath,
+      fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0),
+    )
     const manifestStat = fs.fstatSync(fd)
     if (!manifestStat.isFile() || manifestStat.size > MAX_MANIFEST_BYTES) return { corrupt: true }
     const chunks = []

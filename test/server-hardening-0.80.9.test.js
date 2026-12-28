@@ -41,6 +41,13 @@ const SID = 'session-a1b2c3d4-1111-4222-8333-444455556666'
 const DLJ = 'application/json'
 const HOST = 'host: 127.0.0.1\r\n'
 const BASE = 1799000000000
+/**
+ * 服务端主动关闭应远快于 keep-alive 超时（Node 默认 5s）；原 600ms 预算在高负载下
+ * 会因调度延迟假红（实测接近 600ms）。关闭上限放宽到 2.5s，waitMs 取 3s：
+ * 若服务端未主动关闭，等待计时器 destroy 后 closeMs≈waitMs 会超过上限而失败。
+ */
+const CLOSE_BUDGET_MS = 2500
+const CLOSE_WAIT_MS = 3000
 
 function tempHome(t) {
   const home = fs.mkdtempSync('/tmp/iso-h9-')
@@ -144,12 +151,12 @@ test('真实 HTTP：前置 415 拒绝带未消费请求体必须 Connection: clo
   const { port } = await startServer(t, p => routes.get(p))
   const result = await rawHttp(port, {
     bytes: `POST /api/message-ops/revert HTTP/1.1\r\n${HOST}content-type: text/plain\r\ncontent-length: 1048576\r\n\r\n{`,
-    waitMs: 700,
+    waitMs: CLOSE_WAIT_MS,
   })
   assert.equal(result.status, 415)
   assert.match(result.raw, /connection: close/i, '未读取 body 的 415 必须关闭连接')
   assert.equal(result.closed, true, '连接必须被服务端关闭，不能挂到 keep-alive timeout')
-  assert.ok(result.closeMs !== null && result.closeMs < 600, `关闭太慢: ${result.closeMs}ms`)
+  assert.ok(result.closeMs !== null && result.closeMs < CLOSE_BUDGET_MS, `关闭太慢: ${result.closeMs}ms`)
 })
 
 test('真实 HTTP：主路由 405 拒绝带未消费请求体必须关闭连接', async t => {
@@ -157,7 +164,7 @@ test('真实 HTTP：主路由 405 拒绝带未消费请求体必须关闭连接'
   const { port } = await startServer(t, p => routes.get(p))
   const result = await rawHttp(port, {
     bytes: `GET /api/message-ops/revert HTTP/1.1\r\n${HOST}content-length: 500\r\n\r\n{`,
-    waitMs: 700,
+    waitMs: CLOSE_WAIT_MS,
   })
   assert.equal(result.status, 405)
   assert.match(result.raw, /connection: close/i)
@@ -192,14 +199,14 @@ test('真实 HTTP：管理端 415 / 405 前置拒绝带未消费请求体也必�
   const { port } = await startServer(t, p => (p.startsWith('/session-manager/api') ? handler : undefined))
   const r415 = await rawHttp(port, {
     bytes: `POST /session-manager/api/list HTTP/1.1\r\n${HOST}content-type: text/plain\r\ncontent-length: 10000\r\n\r\n{`,
-    waitMs: 700,
+    waitMs: CLOSE_WAIT_MS,
   })
   assert.equal(r415.status, 415)
   assert.match(r415.raw, /connection: close/i, '管理端 415 未读 body 必须关连接')
   assert.equal(r415.closed, true)
   const r405 = await rawHttp(port, {
     bytes: `GET /session-manager/api/list HTTP/1.1\r\n${HOST}content-length: 500\r\n\r\n{`,
-    waitMs: 700,
+    waitMs: CLOSE_WAIT_MS,
   })
   assert.equal(r405.status, 405)
   assert.match(r405.raw, /connection: close/i, '管理端 405 未读 body 必须关连接')
@@ -214,7 +221,7 @@ test('真实 HTTP：慢流请求体在 deadline 到点后返回 408 JSON + Conne
   const result = await rawHttp(port, {
     bytes: `POST /api/message-ops/revert HTTP/1.1\r\n${HOST}content-type: application/json\r\ncontent-length: 100\r\n\r\n{`,
     // 全量并行跑时负载较高；90ms 是正常耗时，放宽等待避免时序 flake（仍断言 413+close）。
-    waitMs: 3000,
+    waitMs: 5000,
   })
   assert.equal(result.status, 408, `应返回 408，实际 ${result.status}: ${result.raw.slice(0, 120)}`)
   assert.match(result.raw, /connection: close/i)
@@ -274,7 +281,7 @@ test('真实 HTTP：chunked 超限排空回 413 且可复用连接；超过 4MB 
     // 6MB chunked 需先写入约 5MB 才会触发服务端 4MB 排空上限；全量套件并行时
     // 客户端 setImmediate 循环 + 服务端排空在 CPU 竞争下可能超过 900ms。
     // waitMs 只是防挂死上限（close 事件先到即返回），断言仍要求 413 + close。
-    waitMs: 5000,
+    waitMs: 10_000,
   })
   assert.equal(big.status, 413)
   assert.match(big.raw, /connection: close/i)
@@ -286,12 +293,12 @@ test('真实 HTTP：Content-Length 超 1MB 预拒不读流；客户端中途 abo
   const { port, unhandled } = await startServer(t, p => routes.get(p))
   const big = await rawHttp(port, {
     bytes: `POST /api/message-ops/revert HTTP/1.1\r\n${HOST}content-type: application/json\r\ncontent-length: 10485760\r\n\r\n`,
-    waitMs: 600,
+    waitMs: CLOSE_WAIT_MS,
   })
   assert.equal(big.status, 413)
   assert.match(big.raw, /connection: close/i)
   assert.equal(big.closed, true)
-  assert.ok(big.firstByteMs !== null && big.firstByteMs < 500, '声明超限应立即响应')
+  assert.ok(big.firstByteMs !== null && big.firstByteMs < CLOSE_BUDGET_MS, '声明超限应立即响应')
 
   // 客户端发送部分 chunked body 后直接 RST
   await rawHttp(port, {
@@ -301,14 +308,14 @@ test('真实 HTTP：Content-Length 超 1MB 预拒不读流；客户端中途 abo
       await new Promise(r => setTimeout(r, 30))
       s.destroy()
     },
-    waitMs: 300,
+    waitMs: CLOSE_WAIT_MS,
   })
   await new Promise(r => setTimeout(r, 80))
   assert.deepEqual(unhandled, [], '客户端 abort 不得产生 handler rejection')
   // 服务仍健康
   const ok = await rawHttp(port, {
     bytes: `GET /api/message-ops/prefs HTTP/1.1\r\n${HOST}\r\n`,
-    waitMs: 500,
+    waitMs: CLOSE_WAIT_MS,
   })
   assert.equal(ok.status, 200)
 })
@@ -318,7 +325,7 @@ test('真实 HTTP：TE/CL 混淆与半关闭由 HTTP parser 拒绝并关闭连�
   const { port, unhandled } = await startServer(t, p => routes.get(p))
   const confused = await rawHttp(port, {
     bytes: `POST /api/message-ops/revert HTTP/1.1\r\n${HOST}content-type: application/json\r\ntransfer-encoding: chunked\r\ncontent-length: 10\r\n\r\n2\r\n{}\r\n0\r\n\r\n`,
-    waitMs: 600,
+    waitMs: CLOSE_WAIT_MS,
   })
   assert.equal(confused.status, 400)
   assert.equal(confused.closed, true)
@@ -326,7 +333,7 @@ test('真实 HTTP：TE/CL 混淆与半关闭由 HTTP parser 拒绝并关闭连�
   const short = await rawHttp(port, {
     bytes: `POST /api/message-ops/revert HTTP/1.1\r\n${HOST}content-type: application/json\r\ncontent-length: 10\r\n\r\n{}`,
     send: async sock => { await new Promise(r => setTimeout(r, 20)); sock.end() },
-    waitMs: 600,
+    waitMs: CLOSE_WAIT_MS,
   })
   assert.equal(short.status, 400)
   assert.equal(short.closed, true)

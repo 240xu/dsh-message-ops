@@ -13,6 +13,8 @@
     var TRASH_REFRESH_MS = 300000
     /** 共享条目快照的新鲜窗口：偏好切换/重挂时复用，避免重复请求 `/session/trash`。 */
     var TRASH_STORE_FRESH_MS = 5000
+    /** 回焦/回页刷新的最小间隔：避免焦点风暴与标签页抖动触发请求风暴（2–5s 量级）。 */
+    var TRASH_RESUME_THROTTLE_MS = 3000
     /** 偏好缓存：设置分区已移除，默认用浮层胶囊（0.54.0 的形态），保证无会话时也能进回收站。 */
     var __uiPrefs = { v: 1, trashLocation: 'floating' }
     /** 是否已至少完成一次 `/prefs` 读取（失败也置 true，回退默认 floating）。 */
@@ -181,6 +183,7 @@
       subscribers: new Set(),
       timer: null,
       listeners: null,
+      lastResumeAt: 0,
     }
 
     function trashSnapshot() {
@@ -268,13 +271,35 @@
           if (detail && detail.kind === 'prefs') return
           void loadTrashEntriesShared({ force: true })
         }
+        // 0.80.13：外部/直连 `POST /session/delete` 不经过插件事件总线；页面重新获得
+        // 焦点、标签页回到可见或 bfcache 恢复（pageshow）时，若共享 store 已有订阅且
+        // 不是首次加载在途，按最小间隔节流强制重拉一次 `/session/trash`。
+        const onResume = () => {
+          if (__trashStore.subscribers.size === 0) return
+          if (__trashStore.loadedAt === 0 && __trashStore.state === 'idle' && __trashStore.inflight) return
+          const now = Date.now()
+          if (__trashStore.lastResumeAt > 0 && now - __trashStore.lastResumeAt < TRASH_RESUME_THROTTLE_MS) return
+          __trashStore.lastResumeAt = now
+          void loadTrashEntriesShared({ force: true })
+        }
+        const doc = typeof document !== 'undefined' ? document : null
+        const onVisibility = () => {
+          if (!doc) return
+          if (doc.visibilityState === 'hidden' || doc.hidden === true) return
+          onResume()
+        }
         window.addEventListener(CHANGED_EVENT, onChanged)
         window.addEventListener(SESSION_EVENT, onChanged)
+        window.addEventListener('focus', onResume)
+        window.addEventListener('pageshow', onResume)
+        if (doc && typeof doc.addEventListener === 'function') {
+          doc.addEventListener('visibilitychange', onVisibility)
+        }
         const offXtab = subscribeXtabChanges(change => {
           if (change && change.kind === 'prefs') return
           void loadTrashEntriesShared({ force: true })
         })
-        __trashStore.listeners = { onChanged, offXtab }
+        __trashStore.listeners = { onChanged, offXtab, onResume, onVisibility, doc }
         armTrashFallback()
       }
       let released = false
@@ -288,8 +313,14 @@
         if (listeners) {
           window.removeEventListener(CHANGED_EVENT, listeners.onChanged)
           window.removeEventListener(SESSION_EVENT, listeners.onChanged)
+          window.removeEventListener('focus', listeners.onResume)
+          window.removeEventListener('pageshow', listeners.onResume)
+          if (listeners.doc && typeof listeners.doc.removeEventListener === 'function') {
+            listeners.doc.removeEventListener('visibilitychange', listeners.onVisibility)
+          }
           if (listeners.offXtab) listeners.offXtab()
         }
+        __trashStore.lastResumeAt = 0
         if (__trashStore.timer != null) {
           clearTimeout(__trashStore.timer)
           __trashStore.timer = null

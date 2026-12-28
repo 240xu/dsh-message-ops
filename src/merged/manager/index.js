@@ -219,8 +219,9 @@ function jsonDepthExceeds(value, maxDepth) {
 async function readJsonBody(req, options = {}) {
   const contentType = headerValue(req.headers, 'content-type')
   if (contentType !== undefined && !/^application\/json\b/i.test(contentType.trim())) {
-    // 未读取 body 的 415：关闭连接，避免声明了 body 的客户端让连接挂到超时。
-    throw bodyError('content-type must be application/json', 415, 'unsupported-media-type', true)
+    // 只有确实声明了未消费 body 时才需要关闭连接；Content-Length: 0 等同无 body，
+    // 保持 keep-alive 与主插件 earlyRejectHeaders 同口径。
+    throw bodyError('content-type must be application/json', 415, 'unsupported-media-type', hasRequestBody(req))
   }
   const maxBytes = Number.isSafeInteger(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : MAX_BODY_BYTES
   const timeoutMs = Number.isSafeInteger(options.timeoutMs) && options.timeoutMs >= 0 ? options.timeoutMs : __bodyReadTimeoutMs

@@ -160,7 +160,7 @@ test('连续两次 503：只重试一次（共两次请求），600ms 后才重�
     await openTrashTab(h)
     const t0 = Date.now()
     clickRestore(h)
-    assert.equal(await waitForPanelText(h, new RegExp(LOCK_BUSY_ZH), 4000), true, '横幅必须显示「另一个操作仍在进行，请稍后重试」，实际文本: ' + h.text())
+    assert.equal(await waitForPanelText(h, new RegExp(LOCK_BUSY_ZH), 10_000), true, '横幅必须显示「另一个操作仍在进行，请稍后重试」，实际文本: ' + h.text())
     const elapsed = Date.now() - t0
     assert.equal(be.restore.length, 2, '必须恰好两次恢复请求（一次重试，不得无限重试），实际 ' + be.restore.length)
     assert.ok(elapsed >= 500, '两次尝试之间必须有 600ms 退避（实际整体 ' + elapsed + 'ms）')
@@ -180,7 +180,7 @@ test('503 一次后成功：重试生效，恢复成功（不会把 503 当永�
   try {
     await openTrashTab(h)
     clickRestore(h)
-    assert.equal(await waitForPanelText(h, /已恢复|Restored/, 4000), true, '重试成功后必须显示恢复成功，实际: ' + h.text())
+    assert.equal(await waitForPanelText(h, /已恢复|Restored/, 10_000), true, '重试成功后必须显示恢复成功，实际: ' + h.text())
     assert.equal(be.restore.length, 2, '恰好一次重试')
     assert.equal(new RegExp(LOCK_BUSY_ZH).test(h.text()), false, '成功后不得残留 503 文案')
   } finally {
@@ -195,8 +195,10 @@ test('非 503 失败（409）不触发退避重试：保持原有语义', async 
     await openTrashTab(h)
     const t0 = Date.now()
     clickRestore(h)
-    assert.equal(await waitForPanelText(h, /操作失败|failed/i, 3000), true, '409 必须立即报错，实际: ' + h.text())
-    assert.ok(Date.now() - t0 < 500, '409 不得走 600ms 退避（实际 ' + (Date.now() - t0) + 'ms）')
+    assert.equal(await waitForPanelText(h, /操作失败|failed/i, 10_000), true, '409 必须立即报错，实际: ' + h.text())
+    // 高负载下 500ms 墙钟上限会假红；功能判据是「不重试」（restore.length===1）+
+    // 错误态可见，上限放宽到 3s（仍能发现额外的整秒级等待）。
+    assert.ok(Date.now() - t0 < 3000, '409 不得走 600ms 退避（实际 ' + (Date.now() - t0) + 'ms）')
     assert.equal(be.restore.length, 1, '409 不得重试')
   } finally {
     h.dispose()

@@ -140,8 +140,12 @@ export function readStage(sessionId, options = {}) {
   }
   let fd
   try {
-    // O_NOFOLLOW 封住 lstat 与 open 之间的 symlink 替换窗口；fstat 再判普通文件/大小。
-    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
+    // O_NOFOLLOW 封住 lstat 与 open 之间的 symlink 替换窗口；O_NONBLOCK 防止
+    // 条目被换成 FIFO 时同步 open 永久阻塞；fstat 再判普通文件/大小。
+    fd = fs.openSync(
+      file,
+      fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0),
+    )
   } catch (err) {
     if (err && err.code === 'ELOOP') {
       warnOnce(file, '[message-ops] stage entry is not a regular file, ignoring:', file)
@@ -301,6 +305,7 @@ export function listStageFiles() {
     } catch {
       continue
     }
+    if (!stat.isFile() || stat.isSymbolicLink()) continue
     out.push({ name: entry.name, path: full, bare: entry.name.slice(0, -'.json'.length), size: stat.size, mtimeMs: stat.mtimeMs })
   }
   out.sort((a, b) => a.mtimeMs - b.mtimeMs)

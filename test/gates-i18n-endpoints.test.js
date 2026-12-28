@@ -26,8 +26,15 @@ import { findI18nProblems } from '../scripts/verify-i18n-keys.mjs'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const I18N_GATE = path.join(ROOT, 'scripts', 'verify-i18n-keys.mjs')
 const ENDPOINT_GATE = path.join(ROOT, 'scripts', 'verify-endpoint-docs.mjs')
-/** 闸是纯扫描，正常 <0.3s；给足余量，但确保没人把 O(n²) 或 sleep 写进来。 */
-const GATE_BUDGET_MS = 2000
+/**
+ * 闸是纯扫描，空闲机约 0.4–0.7s（i18n）/ 0.2–0.4s（端点）；高负载（CI 并行、
+ * 双跑、loadavg 8–21）实测可到 3–5s，旧 2000ms 硬预算会在极端争用下假红。
+ * 改为既跑 3 次取中位数（单次调度抖动/CPU 抢占不判红），又把上限放到 10s
+ * （仍能抓住 O(n²) 或 sleep 这类明显退化）。退出码/输出/文件不变断言保持严格。
+ */
+const GATE_BUDGET_MS = 10_000
+const GATE_SAMPLES = 3
+const GATE_SPAWN_TIMEOUT_MS = 30_000
 
 const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 
@@ -39,7 +46,7 @@ function runGate(script, args = []) {
       cwd: ROOT,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 20_000,
+      timeout: GATE_SPAWN_TIMEOUT_MS,
     })
     return { code: 0, stdout, stderr: '', elapsedMs: Number(process.hrtime.bigint() - startedAt) / 1e6 }
   } catch (err) {
@@ -50,6 +57,15 @@ function runGate(script, args = []) {
       elapsedMs: Number(process.hrtime.bigint() - startedAt) / 1e6,
     }
   }
+}
+
+/** 连跑多次闸 CLI，返回中位耗时与任一失败结果；全 0 时取最后一次输出。 */
+function runGateMedian(script, args = []) {
+  const runs = []
+  for (let i = 0; i < GATE_SAMPLES; i += 1) runs.push(runGate(script, args))
+  const failed = runs.find(r => r.code !== 0)
+  const sorted = runs.map(r => r.elapsedMs).sort((a, b) => a - b)
+  return { run: failed || runs[runs.length - 1], medianMs: sorted[Math.floor(sorted.length / 2)], runs }
 }
 
 /** 建一个只含闸所需文件的临时仓库副本，返回根目录。 */
@@ -73,20 +89,26 @@ function makeSandbox(t) {
 test('i18n 闸：当前仓库通过（退出码 0）', () => {
   const dictFile = path.join(ROOT, 'src', 'client', '10-i18n.js')
   const before = sha256(dictFile)
-  const res = runGate(I18N_GATE)
+  const { run: res, medianMs, runs } = runGateMedian(I18N_GATE)
   assert.equal(res.code, 0, `i18n 闸应当通过，实际退出码 ${res.code}\n${res.stdout}\n${res.stderr}`)
   assert.match(res.stdout, /结果：PASS/, res.stdout)
-  assert.ok(res.elapsedMs < GATE_BUDGET_MS, `i18n 闸耗时 ${res.elapsedMs.toFixed(0)}ms，超过 ${GATE_BUDGET_MS}ms 预算`)
+  assert.ok(
+    medianMs < GATE_BUDGET_MS,
+    `i18n 闸中位耗时 ${medianMs.toFixed(0)}ms（${GATE_SAMPLES} 次：${runs.map(r => r.elapsedMs.toFixed(0)).join('/')}ms），超过 ${GATE_BUDGET_MS}ms 预算`,
+  )
   assert.equal(sha256(dictFile), before, '闸不得修改被扫描的源文件')
 })
 
 test('端点闸：当前仓库通过（退出码 0）', () => {
   const files = [path.join(ROOT, 'README.md'), path.join(ROOT, 'src', 'index.js')]
   const before = files.map(sha256)
-  const res = runGate(ENDPOINT_GATE)
+  const { run: res, medianMs, runs } = runGateMedian(ENDPOINT_GATE)
   assert.equal(res.code, 0, `端点闸应当通过，实际退出码 ${res.code}\n${res.stdout}\n${res.stderr}`)
   assert.match(res.stdout, /结果：PASS/, res.stdout)
-  assert.ok(res.elapsedMs < GATE_BUDGET_MS, `端点闸耗时 ${res.elapsedMs.toFixed(0)}ms，超过 ${GATE_BUDGET_MS}ms 预算`)
+  assert.ok(
+    medianMs < GATE_BUDGET_MS,
+    `端点闸中位耗时 ${medianMs.toFixed(0)}ms（${GATE_SAMPLES} 次：${runs.map(r => r.elapsedMs.toFixed(0)).join('/')}ms），超过 ${GATE_BUDGET_MS}ms 预算`,
+  )
   assert.deepEqual(files.map(sha256), before, '闸不得修改 README / src/index.js')
 })
 

@@ -29,6 +29,7 @@
 
 | 日期 | 版本 | 主题 | 报告 |
 | --- | --- | --- | --- |
+| 2026-12-27 | 0.80.13 | 客户端在途缓存/text 守卫、Trash chip 回焦刷新、0.4 批量/locale 真机、服务端 FIFO/symlink/0字节修复、测试稳健化 | [2026-12-27-0.80.13-tests-footprint-cache-guards.md](2026-12-27-0.80.13-tests-footprint-cache-guards.md) |
 | 2026-12-27 | 0.80.12 | 自动提交失败计数代际去重（修 Node 22 CI D3 变体偶发失败） | [2026-12-27-0.80.12-auto-commit-generation.md](2026-12-27-0.80.12-auto-commit-generation.md) |
 | 2026-12-27 | 0.80.11 | 0.3/0.4 真机收尾与 Trash chip、管理端 GET body/错误映射/xproc 清理、缓存预算审计、多轮测试与端点闸回归 | [2026-12-27-0.80.11-real-ui-closeout-edge.md](2026-12-27-0.80.11-real-ui-closeout-edge.md) |
 | 2026-12-27 | 0.80.10 | 真机交互补完与弹窗焦点归还、quietArchive 侧栏 feed 澄清、xproc 文件加固/GET body、客户端缓存字节预算、慢测试拆分与 CI 可复现 | [2026-12-27-0.80.10-ui-focus-cache-xproc.md](2026-12-27-0.80.10-ui-focus-cache-xproc.md) |

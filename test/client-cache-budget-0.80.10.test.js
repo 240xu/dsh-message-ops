@@ -259,12 +259,47 @@ test('估算开销：3000 行行表估算不调用 JSON.stringify，单次耗时
     assert.equal(stringifyCalls, 0, '字节估算不得依赖 JSON.stringify 序列化整表')
     assert.ok(bytes > 3000 * 128, '估算值应随行数/文本增长')
     const estimate = internals.estimatePanelMessagesEntryBytes
-    const loops = 200
-    const started = process.hrtime.bigint()
-    for (let i = 0; i < loops; i += 1) estimate(entry)
-    const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6
-    const perCall = elapsedMs / loops
-    assert.ok(perCall < 5, `3000 行估算单次应远低于 5ms，实际 ${perCall.toFixed(3)}ms`)
+    // 纯内存微基准在高负载（loadavg≈20 双跑）下单次 200 连跑平均偶超 5ms（实测 5.16ms）。
+    // 改为 5 轮交替采样取中位数（单轮被抢占不判红），并用同进程同负载的「同形行表长度扫描」
+    // 做校准：预算下限保留 5ms（空闲机严格度不变），高负载时随基线成比例放大。
+    // 退化仍会被抓住：改成 JSON.stringify 估算约 24ms（且上方另有 stringifyCalls=0 断言）。
+    const scanBaseline = () => {
+      let n = 0
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i]
+        n += row.snippet.length + row.fullText.length
+        if (row.pendingTurns) {
+          for (let j = 0; j < row.pendingTurns.length; j += 1) n += row.pendingTurns[j].preview.length
+        }
+      }
+      return n
+    }
+    const measurePerCall = (fn, loops) => {
+      const started = process.hrtime.bigint()
+      for (let i = 0; i < loops; i += 1) fn()
+      return Number(process.hrtime.bigint() - started) / 1e6 / loops
+    }
+    const median = samples => {
+      const sorted = [...samples].sort((a, b) => a - b)
+      return sorted[Math.floor(sorted.length / 2)]
+    }
+    for (let i = 0; i < 20; i += 1) {
+      estimate(entry)
+      scanBaseline()
+    }
+    const estimateSamples = []
+    const baselineSamples = []
+    for (let round = 0; round < 5; round += 1) {
+      baselineSamples.push(measurePerCall(scanBaseline, 200))
+      estimateSamples.push(measurePerCall(() => estimate(entry), 40))
+    }
+    const perCall = median(estimateSamples)
+    const baselinePerCall = median(baselineSamples)
+    const budgetMs = Math.max(5, baselinePerCall * 100)
+    assert.ok(
+      perCall < budgetMs,
+      `3000 行估算单次中位 ${perCall.toFixed(3)}ms 超过预算 ${budgetMs.toFixed(3)}ms（5 轮样本 ${estimateSamples.map(v => v.toFixed(3)).join('/')}ms；校准基线中位 ${baselinePerCall.toFixed(3)}ms）`,
+    )
     // 文本估算也是 O(1) 长度计算。
     const text = 'x'.repeat(10000)
     assert.equal(internals.estimatePanelTextBytes(text), internals.estimatePanelTextBytes(text))

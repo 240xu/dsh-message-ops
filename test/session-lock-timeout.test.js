@@ -22,6 +22,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { EventEmitter } from 'node:events'
+import { waitFor } from './_timers.js'
 
 const HOME = makeTempDir('mops-lock-timeout-')
 process.env.DSH_HOME = HOME
@@ -74,6 +75,17 @@ const LOG_ABORT = seed(SID_ABORT)
 seed(SID_TOOL)
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+/**
+ * 真墙钟断言在高负载（loadavg≈20 双跑）下会因调度延迟假红。这里保留全部功能断言
+ * （503/LOCK_WAIT_TIMEOUT、队列/持锁状态、脱敏文案），只把提示性上限放宽到仍远低于
+ * 默认 10s 超时的量级；慢写夹具拉长到 1.2s，确保「排队超时」与「等慢写完成」可区分。
+ */
+const LOCK_TIMEOUT_UPPER_MS = 5_000
+const PROMPT_UPPER_MS = 2_000
+const SLOW_READ_MS = 1_200
+const SLOW_WAIT_UPPER_MS = 800
+/** 等第一个写真正拿到锁（可观测状态），不靠固定 sleep 赌调度。 */
+const waitHeld = () => waitFor(() => observe().session.held === 1, { timeoutMs: 2_000, stepMs: 5 })
 const deferred = () => {
   let resolve
   let reject
@@ -224,7 +236,7 @@ test('排队超时 → 等待者 503 退出，持锁写仍完成（锁不被超�
       assert.equal(error && error.status, 503, '等待者必须 503，实际: ' + String(error && error.message))
       assert.equal(error.code, 'LOCK_WAIT_TIMEOUT', '必须可被内部区分（路由据此加 Retry-After）')
       assert.equal(error.retryAfterSeconds, 2, '503 必须带可重试间隔')
-      assert.ok(waited >= 30 && waited < 2000, '必须在配置的超时量级退出，实际等待 ' + waited + 'ms')
+      assert.ok(waited >= 30 && waited < LOCK_TIMEOUT_UPPER_MS, '必须在配置的超时量级退出，实际等待 ' + waited + 'ms')
       assert.deepEqual(order, [], '等待者不得抢跑')
       assert.equal(observe().session.held, 1, '超时只摘等待者：持锁者的锁必须还在（实际 ' + observe().session.held + '）')
       assert.equal(observe().session.queueDepth, 0, '超时者必须出队')
@@ -246,15 +258,15 @@ test('排队超时 → 等待者 503 退出，持锁写仍完成（锁不被超�
 test('慢写期间的并发同会话写：超时内 503，前一个写仍成功且日志只写一次', async () => {
   const ctx = { get: () => undefined }
   await withLockTimeout(40, () =>
-    withSlowFirstRead(250, async () => {
+    withSlowFirstRead(SLOW_READ_MS, async () => {
       const first = _internals.opsCommit(ctx, 'revert', SID_SLOW, 3)
       try {
-        await sleep(20) // 让第一个请求真正拿到锁并卡在慢读上
+        assert.equal(await waitHeld(), true, '前置：第一个请求必须拿到锁并卡在慢读上')
         const t0 = Date.now()
         const { error } = await failureOf(_internals.opsCommit(ctx, 'delete', SID_SLOW, 3))
         const waited = Date.now() - t0
         assert.equal(error && error.status, 503, '并发写必须 503，实际: ' + String(error && error.message))
-        assert.ok(waited < 200, '必须在超时（40ms 量级）内返回，实际 ' + waited + 'ms（慢写 250ms）')
+        assert.ok(waited < SLOW_WAIT_UPPER_MS, '必须在超时（40ms 量级）内返回，实际 ' + waited + 'ms（慢写 ' + SLOW_READ_MS + 'ms）')
         assert.match(error.message, /another write operation is still running/i, '必须说明另一个写仍在进行: ' + error.message)
         assert.match(error.message, /retry/i, '必须给出重试建议')
         assert.doesNotMatch(error.message, new RegExp(SID_SLOW), '响应体不得包含完整会话 id')
@@ -283,7 +295,7 @@ test('不同会话不互相阻塞：A 持锁期间 B 立即完成', async () => 
     withHeldSession(sidA, async () => {
       const t0 = Date.now()
       assert.equal(await withSessionLock(sidB, async () => 'b-ok'), 'b-ok', '不同会话必须并行')
-      assert.ok(Date.now() - t0 < 30, 'B 不得等 A 的锁（实际 ' + (Date.now() - t0) + 'ms）')
+      assert.ok(Date.now() - t0 < PROMPT_UPPER_MS, 'B 不得等 A 的锁（实际 ' + (Date.now() - t0) + 'ms）')
       assert.equal(observe().session.queueDepth, 0)
     }),
   )
@@ -304,7 +316,7 @@ test('参数非法 400：在入队之前校验，不占用队列位', async () =
       assert.equal(badSeq.error.status, 400, '同一会话持锁中，非法 seq 也必须立刻 400')
       const badRestore = await failureOf(_internals.opsRestore(ctx, sid, 3, 'x'))
       assert.equal(badRestore.error.status, 400)
-      assert.ok(Date.now() - t0 < 30, '参数校验不得排到锁后面（实际 ' + (Date.now() - t0) + 'ms）')
+      assert.ok(Date.now() - t0 < PROMPT_UPPER_MS, '参数校验不得排到锁后面（实际 ' + (Date.now() - t0) + 'ms）')
       assert.equal(observe().session.queueDepth, 0, '被 400 的请求不得留下队列项')
       assert.equal(observe().session.timeouts, 0)
     }),
@@ -354,10 +366,10 @@ test('观测口不含会话 id / 路径 / 会话内容', async () => {
 // ═══════════════════════════════════════════════════════════════════════════
 test('HTTP 写路由：排队超时返回 503 + Retry-After，文案脱敏且可操作', async () => {
   await withLockTimeout(40, () =>
-    withSlowFirstRead(250, async () => {
+    withSlowFirstRead(SLOW_READ_MS, async () => {
       const first = invoke('POST', '/api/message-ops/revert', { sessionId: SID_ROUTE, seq: 3 })
       try {
-        await sleep(20)
+        assert.equal(await waitHeld(), true, '前置：第一个写请求必须拿到锁')
         const second = invoke('POST', '/api/message-ops/delete', { sessionId: SID_ROUTE, seq: 3 })
         await second.promise
         assert.equal(second.res.status, 503, '并发写必须 503，实际: ' + JSON.stringify(second.res.payload))
@@ -382,19 +394,18 @@ test('HTTP 写路由：排队超时返回 503 + Retry-After，文案脱敏且可
 // ═══════════════════════════════════════════════════════════════════════════
 test("客户端断开（res 'close'）：排队者立刻退出且不写响应，持锁写仍完成", async () => {
   await withLockTimeout(10_000, () =>
-    withSlowFirstRead(250, async () => {
+    withSlowFirstRead(SLOW_READ_MS, async () => {
       const first = invoke('POST', '/api/message-ops/revert', { sessionId: SID_ABORT, seq: 3 })
       try {
-        await sleep(20)
+        assert.equal(await waitHeld(), true, '前置：第一个写请求必须拿到锁')
         const t0 = Date.now()
         const second = invoke('POST', '/api/message-ops/delete', { sessionId: SID_ABORT, seq: 3 })
-        await sleep(30)
-        assert.equal(observe().session.queueDepth, 1, '第二个请求必须正在排队')
+        assert.equal(await waitFor(() => observe().session.queueDepth === 1, { timeoutMs: 2_000, stepMs: 5 }), true, '第二个请求必须正在排队')
         // 模拟浏览器关闭标签页：响应没写完 socket 就 close（Node 实测形态）。
         second.res.emit('close')
         await second.promise
         const waited = Date.now() - t0
-        assert.ok(waited < 200, '断连后必须立刻退出排队，不能等满 10s 超时（实际 ' + waited + 'ms）')
+        assert.ok(waited < PROMPT_UPPER_MS, '断连后必须立刻退出排队，不能等满 10s 超时（实际 ' + waited + 'ms）')
         assert.equal(second.res.status, null, '断连的请求不得再写响应')
         assert.equal(observe().session.queueDepth, 0, '等待者必须出队')
         assert.equal(observe().session.aborts, 1, '断连取消次数进观测口')
@@ -472,7 +483,7 @@ test('工具面（模型调用）撞上排队超时：返回 503 文案而不是
     withHeldSession(SID_TOOL, async () => {
       const t0 = Date.now()
       const text = String(await tool.execute({ action: 'revert', sessionId: SID_TOOL, seq: 3 }, { agent: { session: { header: { cwd: CWD } } } }))
-      assert.ok(Date.now() - t0 < 200, '工具调用必须按超时返回（实际 ' + (Date.now() - t0) + 'ms）')
+      assert.ok(Date.now() - t0 < LOCK_TIMEOUT_UPPER_MS, '工具调用必须按超时返回（实际 ' + (Date.now() - t0) + 'ms）')
       assert.match(text, /another write operation is still running/i, '工具面必须把 503 文案原样报给模型，实际: ' + text)
       assert.match(text, /retry/i)
     }),

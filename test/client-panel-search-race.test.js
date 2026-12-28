@@ -18,7 +18,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mountClient } from './_render.js'
 import { readSource } from './_source.js'
-import { quarantineTimers } from './_timers.js'
+import { quarantineTimers, waitFor } from './_timers.js'
 
 const src = readSource()
 const BARE = '33333333-4444-4555-8666-888888888888'
@@ -280,12 +280,23 @@ test('跨标签页广播：刷新数据后当前搜索会重跑（即使 /messag
 
     const sender = new (h.g.window.BroadcastChannel)('dsh-message-ops')
     sender.postMessage({ v: 1, type: 'changed', source: 'external-tab', sessionId: BARE, kind: 'revert' })
-    // 等跨标签页总线 250ms 尾随防抖投递刷新
-    await new Promise(resolve => setTimeout(resolve, 300))
-    await h.settle()
-    assert.doesNotMatch(h.text(), /跨页旧命中/, '跨页刷新后旧 hits 必须失效')
-    await waitDebounce(h, SEARCH_DEBOUNCE_MS + 80)
-    assert.equal(be.state.searchRequests.length, 2, '跨页刷新后必须重跑当前查询')
+    // 等跨标签页总线 250ms 尾随防抖投递刷新：轮询可观测状态，不赌固定 300ms 墙钟。
+    const invalidated = await waitFor(
+      async () => {
+        await h.settle()
+        return !/跨页旧命中/.test(h.text())
+      },
+      { timeoutMs: 5000, stepMs: 25 },
+    )
+    assert.equal(invalidated, true, '跨页刷新后旧 hits 必须失效')
+    const rerun = await waitFor(
+      async () => {
+        await h.settle()
+        return be.state.searchRequests.length === 2 && /跨页新命中/.test(h.text())
+      },
+      { timeoutMs: 5000, stepMs: 25 },
+    )
+    assert.equal(rerun, true, '跨页刷新后必须重跑当前查询')
     assert.equal(be.state.searchRequests[1].q, 'beta')
     assert.match(h.text(), /跨页新命中/)
   } finally {

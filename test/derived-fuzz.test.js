@@ -689,8 +689,10 @@ test('随机流对拍：从空状态分批增量 ⇒ 与一次性全量派生逐
       `seed ${seed}：planRevert / planRestore 判定随派生来源改变`,
     )
   }
-  // 指标只记录，不做硬门（CI 抖动）；规范目标是整文件 < 5s。
-  assert.ok(Date.now() - started < 15000, '220 组对拍耗时异常（>15s）')
+  // 指标只记录，不做性能硬门（CI/高负载抖动：loadavg≈10 实测 9.5s，空闲 1.1s）；
+  // 这里只保留一个宽松的挂死/数量级退化保护，避免 220 组被意外改成 O(n²) 后无限跑。
+  const FUZZ_HANG_GUARD_MS = 120_000
+  assert.ok(Date.now() - started < FUZZ_HANG_GUARD_MS, `220 组对拍耗时异常（>${FUZZ_HANG_GUARD_MS / 1000}s）`)
 })
 
 // ---------------------------------------------------------------------------

@@ -52,8 +52,12 @@ export function readPrefs() {
   let raw
   let fd
   try {
-    // O_NOFOLLOW 封住 lstat 与 open 之间的 symlink 替换窗口。
-    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
+    // O_NOFOLLOW 封住 lstat 与 open 之间的 symlink 替换窗口；O_NONBLOCK 防止
+    // 替换成 FIFO 时同步 open 永久阻塞。
+    fd = fs.openSync(
+      file,
+      fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0),
+    )
     const opened = fs.fstatSync(fd)
     if (!opened.isFile() || opened.size > MAX_PREFS_BYTES) {
       console.warn('[message-ops] prefs file is invalid or too large, using defaults:', `${opened.size} bytes`)

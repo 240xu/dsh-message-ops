@@ -133,6 +133,7 @@ test('③ 损坏尾（完整帧链 + 4 字节垃圾）：尾窗定位线性收�
   fs.writeFileSync(logPath, Buffer.concat([...Array(N).fill(emptyFrame), Buffer.from('junk')]))
   const size = fs.statSync(logPath).size
 
+  const startedCpu = process.cpuUsage()
   const started = Date.now()
   const result = await readSessionTail(logPath, {
     minWindowBytes: size,
@@ -141,8 +142,11 @@ test('③ 损坏尾（完整帧链 + 4 字节垃圾）：尾窗定位线性收�
     minMessages: 0,
   })
   const elapsed = Date.now() - started
+  const cpu = process.cpuUsage(startedCpu)
+  const cpuMs = (cpu.user + cpu.system) / 1000
   assert.equal(result.unavailable, true, '无法建立到文件尾的完整帧链时必须明确 unavailable')
-  assert.ok(elapsed < 1500, `尾窗定位耗时 ${elapsed}ms，疑似 O(n²) 扫描`)
+  // 线性定位的判据用 CPU 时间（不受高负载调度延迟影响），墙钟上限只防挂死。
+  assert.ok(cpuMs < 1500 && elapsed < 5000, `尾窗定位耗时 CPU ${cpuMs.toFixed(0)}ms / 墙钟 ${elapsed}ms，疑似 O(n²) 扫描`)
 })
 
 test('④ 回收站根是 symlink：delete/restore/purge 均 409 拒绝且不跟随写外部目录', async () => {

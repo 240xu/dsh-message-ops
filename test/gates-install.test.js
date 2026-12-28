@@ -27,8 +27,14 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const GATE = path.join(ROOT, 'scripts', 'verify-install-docs.mjs')
 const README = path.join(ROOT, 'README.md')
 const PACKAGE_JSON = path.join(ROOT, 'package.json')
-/** 闸是纯扫描，正常 <0.3s；给足余量，但确保没人把 O(n²) 或 sleep 写进来。 */
-const GATE_BUDGET_MS = 2000
+/**
+ * 闸是纯扫描，空闲机约 0.1s；高负载下进程启动与扫描都会按 CPU 争用变慢，
+ * 旧 2000ms 硬预算与 i18n/端点闸同属过紧的墙钟预算。改为跑 3 次取中位数
+ * （单次调度抖动不判红），上限 10s 仍能抓住 O(n²)/sleep 这类明显退化。
+ */
+const GATE_BUDGET_MS = 10_000
+const GATE_SAMPLES = 3
+const GATE_SPAWN_TIMEOUT_MS = 30_000
 const VERSION = JSON.parse(fs.readFileSync(PACKAGE_JSON, 'utf8')).version
 const PKG = '@240xu/dsh-message-ops'
 const DEFAULT_CMD = `dsh plugin --profile web add ${PKG}@${VERSION}`
@@ -43,7 +49,7 @@ function runGate(args = []) {
       cwd: ROOT,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 20_000,
+      timeout: GATE_SPAWN_TIMEOUT_MS,
     })
     return { code: 0, stdout, stderr: '', elapsedMs: Number(process.hrtime.bigint() - startedAt) / 1e6 }
   } catch (err) {
@@ -54,6 +60,15 @@ function runGate(args = []) {
       elapsedMs: Number(process.hrtime.bigint() - startedAt) / 1e6,
     }
   }
+}
+
+/** 连跑多次闸 CLI，返回中位耗时与任一失败结果；全 0 时取最后一次输出。 */
+function runGateMedian(args = []) {
+  const runs = []
+  for (let i = 0; i < GATE_SAMPLES; i += 1) runs.push(runGate(args))
+  const failed = runs.find(r => r.code !== 0)
+  const sorted = runs.map(r => r.elapsedMs).sort((a, b) => a - b)
+  return { run: failed || runs[runs.length - 1], medianMs: sorted[Math.floor(sorted.length / 2)], runs }
 }
 
 /**
@@ -128,10 +143,13 @@ function replaceInstallCommand(readmeText, replacement) {
 
 test('安装闸：当前仓库通过（退出码 0），且不修改被扫描文件', () => {
   const before = [sha256(README), sha256(PACKAGE_JSON)]
-  const res = runGate()
+  const { run: res, medianMs, runs } = runGateMedian()
   assert.equal(res.code, 0, `安装闸应当通过，实际退出码 ${res.code}\n${res.stdout}\n${res.stderr}`)
   assert.match(res.stdout, /结果：PASS/, res.stdout)
-  assert.ok(res.elapsedMs < GATE_BUDGET_MS, `安装闸耗时 ${res.elapsedMs.toFixed(0)}ms，超过 ${GATE_BUDGET_MS}ms 预算`)
+  assert.ok(
+    medianMs < GATE_BUDGET_MS,
+    `安装闸中位耗时 ${medianMs.toFixed(0)}ms（${GATE_SAMPLES} 次：${runs.map(r => r.elapsedMs.toFixed(0)).join('/')}ms），超过 ${GATE_BUDGET_MS}ms 预算`,
+  )
   assert.deepEqual([sha256(README), sha256(PACKAGE_JSON)], before, '闸不得修改 README / package.json')
 })
 

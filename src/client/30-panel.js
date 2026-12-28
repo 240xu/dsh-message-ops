@@ -436,6 +436,7 @@
           if (typeof d.sessionId !== 'string' || d.sessionId === '') return
           const active = document.activeElement
           if (!panelRef.current || !panelRef.current.contains(active)) triggerRef.current = active
+          notePanelSessionSwitch()
           loadSeqRef.current += 1
           trashSeqRef.current += 1
           detailReq.current += 1
@@ -496,6 +497,10 @@
           const cur = sessionRef.current
           if (!next || !cur) return
           if (bareSessionId(next) !== bareSessionId(cur)) {
+            notePanelSessionSwitch()
+            loadSeqRef.current += 1
+            trashSeqRef.current += 1
+            detailReq.current += 1
             clearRunningRechecks()
             clearPanelTimers()
             cancelScrollFrame()
@@ -753,12 +758,44 @@
       }, [open, tab, sid, query, role, t, searchEpoch])
 
       // 0.80.3（P2-5）：本页写操作/其它组件写盘广播 CHANGED → 当前搜索立即失效并重跑。
+      const closeForDeletedSession = useCallback(
+        e => {
+          const d = e && e.detail
+          const cur = sessionRef.current
+          if (!d || d.kind !== 'session-delete' || !cur) return
+          const ids = []
+          if (typeof d.sessionId === 'string' && d.sessionId) ids.push(d.sessionId)
+          if (Array.isArray(d.sessionIds)) {
+            for (const raw of d.sessionIds) if (typeof raw === 'string' && raw) ids.push(raw)
+          }
+          const bareCur = bareSessionId(cur)
+          if (ids.length > 0 && !ids.some(id => bareSessionId(id) === bareCur)) return
+          loadSeqRef.current += 1
+          trashSeqRef.current += 1
+          detailReq.current += 1
+          searchSeqRef.current += 1
+          clearRunningRechecks()
+          clearPanelTimers()
+          cancelScrollFrame()
+          setOpen(false)
+          setTarget(null)
+          setPicked(null)
+          setDetail('')
+          setDetailState('idle')
+          setPartialInfo(null)
+          setMessages([])
+        },
+        [clearRunningRechecks, clearPanelTimers, cancelScrollFrame],
+      )
       useEffect(() => {
         if (!open) return undefined
-        const onChanged = () => invalidateSearchHits()
+        const onChanged = e => {
+          closeForDeletedSession(e)
+          invalidateSearchHits()
+        }
         window.addEventListener(CHANGED_EVENT, onChanged)
         return () => window.removeEventListener(CHANGED_EVENT, onChanged)
-      }, [open, invalidateSearchHits])
+      }, [open, invalidateSearchHits, closeForDeletedSession])
 
       const loadTrash = useCallback(async () => {
         const requestId = ++trashSeqRef.current

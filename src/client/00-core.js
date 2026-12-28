@@ -329,6 +329,18 @@
       return bytes
     }
     var __panelTextCache = new Map()
+    /** 全局读取代际：整表作废时递增，晚到 /text 响应比对后丢弃。 */
+    var __panelTextGlobalGen = 0
+    /** per-session 读取代际（bare id）：删除/切会话清理时递增。 */
+    var __panelTextSidGen = new Map()
+    /** 全局读取代际：切会话时递增，晚到 /messages、/text 响应都据此丢弃。 */
+    var __panelReadEpoch = 0
+    const panelSidKey = raw => String(raw == null ? '' : raw).replace(/^session-/, '')
+    const panelTextSidGenOf = rawSid => {
+      const bare = panelSidKey(rawSid)
+      if (!bare) return 0
+      return __panelTextSidGen.get(bare) || 0
+    }
     /** 文本缓存超字节预算时按 LRU 淘汰最旧条目（pinKey=刚写入的条目永不淘汰）。 */
     const trimPanelTextCache = pinKey => {
       let bytes = 0
@@ -370,9 +382,20 @@
     const dropPanelTextEntry = (key, entry) => {
       if (__panelTextInflight.get(key) === entry) __panelTextInflight.delete(key)
     }
+    /** 取消所有在途/防抖中的 /text 请求（不碰已有缓存）。 */
+    const cancelPanelTextInflight = () => {
+      const dropped = Array.from(__panelTextInflight.values())
+      __panelTextInflight.clear()
+      if (__panelTextPending) {
+        clearTimeout(__panelTextPending.timer)
+        __panelTextPending = null
+      }
+      for (const entry of dropped) entry.cancel()
+    }
     const clearPanelTextCache = () => {
       __panelTextCache.clear()
       __panelTextMeta.clear()
+      __panelTextGlobalGen += 1
       const dropped = Array.from(__panelTextInflight.values())
       __panelTextInflight.clear()
       if (__panelTextPending) {
@@ -382,10 +405,51 @@
       // 写操作作废在途请求：结算为「已取消」而不是 null（null 在调用点代表真失败）。
       for (const entry of dropped) entry.cancel()
     }
+    const textKeyMatchesSid = (key, bare) => {
+      const text = String(key)
+      return text.startsWith(bare + '|') || text.startsWith('session-' + bare + '|')
+    }
+    /**
+     * 会话删除/切会话：递增该会话读取代际、按需清缓存并取消在途/防抖请求。
+     * @param {string} rawSid 会话 id（两种拼写都接受）
+     * @param {boolean} [clearCache] 是否同时清掉该会话已有缓存（删除=清，切会话=保留）
+     */
+    const invalidatePanelTextForSession = (rawSid, clearCache = true) => {
+      const bare = panelSidKey(rawSid)
+      if (!bare) return
+      __panelTextSidGen.set(bare, (__panelTextSidGen.get(bare) || 0) + 1)
+      if (clearCache) {
+        for (const key of Array.from(__panelTextCache.keys())) {
+          if (textKeyMatchesSid(key, bare)) __panelTextCache.delete(key)
+        }
+        for (const key of Array.from(__panelTextMeta.keys())) {
+          if (textKeyMatchesSid(key, bare)) __panelTextMeta.delete(key)
+        }
+      }
+      const dropped = []
+      for (const [key, entry] of Array.from(__panelTextInflight.entries())) {
+        if (!textKeyMatchesSid(key, bare)) continue
+        dropped.push(entry)
+        __panelTextInflight.delete(key)
+        if (__panelTextPending && __panelTextPending.key === key) {
+          clearTimeout(__panelTextPending.timer)
+          __panelTextPending = null
+        }
+      }
+      for (const entry of dropped) entry.cancel()
+    }
+    /** 切会话：作废在途消息读与全文读，已有缓存保留。 */
+    const notePanelSessionSwitch = () => {
+      __panelReadEpoch += 1
+      cancelPanelTextInflight()
+    }
     var loadPanelText = (sessionId, seq) => {
       const sid = String(sessionId == null ? '' : sessionId)
       if (!sid || seq == null) return Promise.resolve(null)
       const key = sid + '|' + String(seq)
+      const readEpoch = __panelReadEpoch
+      const sidGen = panelTextSidGenOf(sid)
+      const globalGen = __panelTextGlobalGen
       const hit = __panelTextCache.get(key)
       if (hit != null) {
         // 0.80.9：命中即刷新使用序（真 LRU），避免「刚看过的全文下一次写入就被
@@ -432,6 +496,15 @@
       __panelTextInflight.set(key, entry)
       const timer = setTimeout(() => {
         __panelTextPending = null
+        if (
+          entry.settled ||
+          readEpoch !== __panelReadEpoch ||
+          sidGen !== panelTextSidGenOf(sid) ||
+          globalGen !== __panelTextGlobalGen
+        ) {
+          entry.cancel()
+          return
+        }
         const url = '/api/message-ops/text?sessionId=' + encodeURIComponent(sid) + '&seq=' + encodeURIComponent(seq)
         fetchWithTimeout(url, undefined, __readTimeoutMs)
           .then(readOpsJson)
@@ -439,7 +512,12 @@
             if (!r.ok) throw opsError(r.status, r.data)
             const full = typeof r.data.text === 'string' && r.data.text !== '' ? r.data.text : null
             // 已被作废的请求晚到也不许回填缓存：那份全文可能是写操作前的旧数据。
-            if (full != null && !entry.settled) {
+            const live =
+              !entry.settled &&
+              readEpoch === __panelReadEpoch &&
+              sidGen === panelTextSidGenOf(sid) &&
+              globalGen === __panelTextGlobalGen
+            if (full != null && live) {
               __panelTextCache.delete(key)
               __panelTextCache.set(key, full)
               capMap(__panelTextCache, PANEL_TEXT_CACHE_MAX)
@@ -459,7 +537,7 @@
               capMap(__panelTextMeta, PANEL_TEXT_CACHE_MAX)
               trimPanelTextCache(key)
             }
-            return full
+            return live ? full : null
           })
           .catch(reason => {
             // 只有超时是 AbortError；取消走哨兵，不落在这条分支。
@@ -468,7 +546,7 @@
           })
           .then(outcome => entry.settle(outcome))
       }, PANEL_TEXT_DEBOUNCE_MS)
-      __panelTextPending = { timer, discard: () => entry.discard() }
+      __panelTextPending = { key, timer, discard: () => entry.discard() }
       return entry.promise
     }
     /**
@@ -549,41 +627,78 @@
     var __xtabSenderClosed = false
     /** 插件重新 apply 时允许重新建立发送端（同模块复用/重新启用）。 */
     var __sessionDeleteListener = null
+    var __sessionSwitchListener = null
     /**
      * 0.80.8：监听本页直接派发的 CHANGED_EVENT（合并删除客户端绕过 emitChanged
      * 直接 dispatch），session-delete 时清理 per-session 提示/读缓存。
      */
     const installSessionDeleteListener = () => {
-      if (__sessionDeleteListener) return
       if (typeof window === 'undefined' || !window || typeof window.addEventListener !== 'function') return
-      const listener = event => {
+      if (!__sessionDeleteListener) {
+        const listener = event => {
+          try {
+            cleanupSessionDeleteDetail(event && event.detail)
+          } catch {
+            /* 清理失败不得影响事件其它订阅者 */
+          }
+        }
+        __sessionDeleteListener = listener
         try {
-          cleanupSessionDeleteDetail(event && event.detail)
+          const prev = window.__MOPS_SESSION_DELETE_LISTENER
+          if (prev && prev !== listener && typeof window.removeEventListener === 'function') {
+            window.removeEventListener(CHANGED_EVENT, prev)
+          }
+          window.__MOPS_SESSION_DELETE_LISTENER = listener
+          window.addEventListener(CHANGED_EVENT, listener)
         } catch {
-          /* 清理失败不得影响事件其它订阅者 */
+          __sessionDeleteListener = null
         }
       }
-      __sessionDeleteListener = listener
-      try {
-        const prev = window.__MOPS_SESSION_DELETE_LISTENER
-        if (prev && prev !== listener && typeof window.removeEventListener === 'function') {
-          window.removeEventListener(CHANGED_EVENT, prev)
+      if (!__sessionSwitchListener) {
+        const onSession = event => {
+          const next = event && event.detail && event.detail.sessionId
+          if (typeof next === 'string' && next !== '') {
+            try {
+              notePanelSessionSwitch()
+            } catch {
+              /* 清理失败不得影响其它会话切换订阅者 */
+            }
+          }
         }
-        window.__MOPS_SESSION_DELETE_LISTENER = listener
-        window.addEventListener(CHANGED_EVENT, listener)
-      } catch {
-        __sessionDeleteListener = null
+        __sessionSwitchListener = onSession
+        try {
+          const prev = window.__MOPS_SESSION_SWITCH_LISTENER
+          if (prev && prev !== onSession && typeof window.removeEventListener === 'function') {
+            window.removeEventListener(SESSION_EVENT, prev)
+          }
+          window.__MOPS_SESSION_SWITCH_LISTENER = onSession
+          window.addEventListener(SESSION_EVENT, onSession)
+        } catch {
+          __sessionSwitchListener = null
+        }
       }
     }
     const removeSessionDeleteListener = () => {
       const listener = __sessionDeleteListener
       __sessionDeleteListener = null
-      if (!listener || typeof window === 'undefined' || !window || typeof window.removeEventListener !== 'function') return
-      try {
-        window.removeEventListener(CHANGED_EVENT, listener)
-        if (window.__MOPS_SESSION_DELETE_LISTENER === listener) window.__MOPS_SESSION_DELETE_LISTENER = null
-      } catch {
-        /* noop */
+      const onSession = __sessionSwitchListener
+      __sessionSwitchListener = null
+      if (typeof window === 'undefined' || !window || typeof window.removeEventListener !== 'function') return
+      if (listener) {
+        try {
+          window.removeEventListener(CHANGED_EVENT, listener)
+          if (window.__MOPS_SESSION_DELETE_LISTENER === listener) window.__MOPS_SESSION_DELETE_LISTENER = null
+        } catch {
+          /* noop */
+        }
+      }
+      if (onSession) {
+        try {
+          window.removeEventListener(SESSION_EVENT, onSession)
+          if (window.__MOPS_SESSION_SWITCH_LISTENER === onSession) window.__MOPS_SESSION_SWITCH_LISTENER = null
+        } catch {
+          /* noop */
+        }
       }
     }
     var reopenXtabSender = () => {
@@ -884,6 +999,28 @@
     }
     /** 作废代数：await 期间发生写操作 → 本次增量基线过期，必须改走全量。 */
     var __panelMessagesGen = 0
+    /** 会话删除代际：无 id 递增全局；指定会话递增该会话，晚到响应据此丢弃。 */
+    var __panelMessagesGlobalDeleteGen = 0
+    var __panelMessagesSidDeleteGen = new Map()
+    /** 同 key 最新一次读取序号：旧请求不得覆盖新请求的缓存或清掉新数据。 */
+    var __panelMessagesReqCounter = 0
+    var __panelMessagesLatestReq = new Map()
+    const panelMessagesSidDeleteGenOf = rawSid => {
+      const bare = panelSidKey(rawSid)
+      if (!bare) return 0
+      return __panelMessagesSidDeleteGen.get(bare) || 0
+    }
+    const recordPanelMessagesReq = key => {
+      const req = ++__panelMessagesReqCounter
+      __panelMessagesLatestReq.delete(key)
+      __panelMessagesLatestReq.set(key, req)
+      while (__panelMessagesLatestReq.size > 64) {
+        const oldest = __panelMessagesLatestReq.keys().next().value
+        if (oldest === undefined) break
+        __panelMessagesLatestReq.delete(oldest)
+      }
+      return req
+    }
     const barePanelSid = raw => String(raw == null ? '' : raw).replace(/^session-/, '')
     /** 缓存键：视图 + 会话（两种 sessionId 拼写归一，同 fetchMessagesJson）。 */
     const panelMessagesKey = (view, rawSid) => view + '|' + barePanelSid(rawSid)
@@ -961,30 +1098,18 @@
           }
         } else for (const id of ids) clearLogBytesForSession(id)
       }
-      const clearTextFor = rawSid => {
-        const bare = barePanelSid(rawSid)
-        if (!bare) return
-        // 全文缓存键由调用方传入的原始 sessionId 拼成（两种拼写都可能出现）。
-        const prefixes = new Set([bare + '|', 'session-' + bare + '|', String(rawSid) + '|'])
-        const hit = key => {
-          const text = String(key)
-          for (const prefix of prefixes) if (text.startsWith(prefix)) return true
-          return false
-        }
-        for (const key of Array.from(__panelTextCache.keys())) {
-          if (hit(key)) __panelTextCache.delete(key)
-        }
-        for (const key of Array.from(__panelTextMeta.keys())) {
-          if (hit(key)) __panelTextMeta.delete(key)
-        }
-      }
+      const clearTextFor = rawSid => invalidatePanelTextForSession(rawSid, true)
       if (ids.length === 0) {
         clearPanelTextCache()
+        __panelMessagesGlobalDeleteGen += 1
+        __panelMessagesSidDeleteGen.clear()
         dropPanelMessages()
         invalidateMessagesMemo()
         return
       }
       for (const id of ids) {
+        const bare = panelSidKey(id)
+        if (bare) __panelMessagesSidDeleteGen.set(bare, (__panelMessagesSidDeleteGen.get(bare) || 0) + 1)
         clearTextFor(id)
         dropPanelMessages(id)
       }
@@ -1111,12 +1236,32 @@
       const key = panelMessagesKey(view, rawSid)
       const base =
         '/api/message-ops/messages?sessionId=' + encodeURIComponent(rawSid) + (view === 'compact' ? '&view=compact' : '')
+      const req = recordPanelMessagesReq(key)
+      const makeToken = () => ({
+        gen: __panelMessagesGen,
+        globalDelete: __panelMessagesGlobalDeleteGen,
+        sidDelete: panelMessagesSidDeleteGenOf(sid),
+        readEpoch: __panelReadEpoch,
+        req,
+      })
+      const isCurrent = token =>
+        token.gen === __panelMessagesGen &&
+        token.globalDelete === __panelMessagesGlobalDeleteGen &&
+        token.sidDelete === panelMessagesSidDeleteGenOf(sid) &&
+        token.readEpoch === __panelReadEpoch &&
+        __panelMessagesLatestReq.get(key) === token.req
+      const isAbandoned = token =>
+        token.globalDelete !== __panelMessagesGlobalDeleteGen ||
+        token.sidDelete !== panelMessagesSidDeleteGenOf(sid) ||
+        token.readEpoch !== __panelReadEpoch
+      const isSuperseded = token => __panelMessagesLatestReq.get(key) !== token.req
       const first = touchPanelMessages(key)
       const since = first && Number.isSafeInteger(first.cursor) ? first.cursor : null
       const gen = __panelMessagesGen
       let data = null
       let merged = null
       if (since !== null) {
+        const token = makeToken()
         try {
           data = await fetchMessagesJson(base + '&since=' + since)
           merged = mergePanelRows(first, data)
@@ -1125,9 +1270,11 @@
           data = null
           merged = null
         }
-        const stale = gen !== __panelMessagesGen
+        const stale = !isCurrent(token) || gen !== __panelMessagesGen
         const desync = merged !== null && Number.isSafeInteger(data.total) && merged.length !== data.total
         if (data === null || stale || desync) {
+          // 新请求已接管该缓存槽，或会话已删除/切走：旧请求不得清缓存或再回退全量。
+          if (isSuperseded(token) || isAbandoned(token)) return { data, rows: merged }
           dropPanelMessages(sid, view)
           data = null
           merged = null
@@ -1135,8 +1282,10 @@
       }
       if (data === null) {
         // 全量（首拉 / 降级重试）。失败直接抛给调用方（面板显示 loadError），不循环。
+        const token = makeToken()
         data = await fetchMessagesJson(base)
         merged = mergePanelRows(null, data)
+        if (!isCurrent(token)) return { data, rows: merged }
       }
       // 0.68.3（写超时自适应）：记下该会话的日志大小，写操作按它放大超时。
       if (data && Number.isSafeInteger(data.logBytes)) noteLogBytes(sid, data.logBytes)
