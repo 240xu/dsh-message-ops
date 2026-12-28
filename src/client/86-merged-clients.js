@@ -2276,6 +2276,9 @@
       const [error, setError] = useState(null)
       const [notFound, setNotFound] = useState(false)
       const busyRef = useRef(false)
+      // 请求代次：每次打开新目标/关闭对话框递增。慢响应（成功/失败/finally）
+      // 落地前必须比对代次，不得把旧目标的结算写到新目标上或解掉新请求的 busy 锁。
+      const genRef = useRef(0)
       const overlayRef = useRef(null)
       const dialogRef = useRef(null)
       const triggerRef = useRef(null)
@@ -2284,6 +2287,7 @@
         const handler = (event) => {
           const detail = event?.detail ?? {}
           const sessionId = typeof detail.sessionId === 'string' ? detail.sessionId : ''
+          genRef.current += 1
           const trigger = detail.trigger && typeof detail.trigger.focus === 'function'
             ? detail.trigger
             : null
@@ -2305,6 +2309,7 @@
 
       const close = useCallback(() => {
         if (busyRef.current) return
+        genRef.current += 1
         setTarget(null)
         setError(null)
         setAck(false)
@@ -2371,6 +2376,8 @@
 
       const confirm = useCallback(async () => {
         if (target === null || target.sessionId === '' || busyRef.current) return
+        const gen = genRef.current
+        const current = () => gen === genRef.current
         busyRef.current = true
         setBusy(true)
         setError(null)
@@ -2391,9 +2398,11 @@
             failure.code = body && body.error && body.error.code
             throw failure
           }
-          setTarget(null)
-          setAck(false)
-          setNotFound(false)
+          if (current()) {
+            setTarget(null)
+            setAck(false)
+            setNotFound(false)
+          }
           try {
             window.dispatchEvent(
               new CustomEvent(CHANGED_EVENT, {
@@ -2405,11 +2414,14 @@
           }
           await refreshSessions()
         } catch (reason) {
+          if (!current()) return
           if (reason && reason.code === 'session-active') setError(translate('dialog.archiveActive'))
           else setError(translate('dialog.failed', { message: reason instanceof Error ? reason.message : String(reason) }))
         } finally {
-          busyRef.current = false
-          setBusy(false)
+          if (current()) {
+            busyRef.current = false
+            setBusy(false)
+          }
         }
       }, [target, ack])
 

@@ -791,7 +791,15 @@ function createGuard(handle) {
  * @returns {void}
  */
 function releaseLock(handle) {
-  const info = readLock(handle.lockPath)
+  let info
+  try {
+    info = readLock(handle.lockPath)
+  } catch (err) {
+    // 释放是 best-effort：锁文件权限被改/目录不可读时不能让一次已成功的写入
+    // 变成 500（任务结果必须保留），残留锁由租约过期回收。
+    console.warn('[message-ops] could not inspect the cross-process write lock while releasing it (it will be reclaimed as stale):', err && err.message)
+    return
+  }
   if (info === null) return
   const content = info.content
   const mine = content !== null && content.v === 1 && content.token === handle.token && content.pid === process.pid

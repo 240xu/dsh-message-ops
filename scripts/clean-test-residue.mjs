@@ -63,6 +63,7 @@ export const PREFIXES = [
   'iso-sh20-',
   'iso-sa22-',
   'iso-sf23-',
+  'iso-sf24-',
 ]
 
 const isMain = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url

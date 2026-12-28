@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.23
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.24
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,13 +50,14 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.23**：修复 `commitStage` unreachable 分支无条件清掉新登记 stage B 的并发缺陷；为 0.80.20 实底 danger
-> 按钮补纯色 `color-mix` 旧浏览器 fallback；Node22/24 全量 2044、6 hog 高负载与 npm pack 47 entries/隔离安装冒烟复核通过。详见
-> [验证报告](docs/verification/2026-12-28-0.80.23-stage-unreachable-fallback-final.md)。
+> **最新版本 0.80.24**：0.4 manager mobile/desktop Lighthouse 100/100/75/100（有 5 会话行，失败均宿主节点）；深色确认弹窗
+> 实测 `.ssm-danger` 7.02:1 / `.ssm-danger-solid` 5.42:1、无溢出；服务端磁盘故障注入修复锁释放 EACCES 覆盖成功结果与
+> FIFO/symlink 日志读取阻塞/越界（安全打开 O_NOFOLLOW|O_NONBLOCK+fstat isFile）；合并删除对话框慢响应代次守卫。详见
+> [验证报告](docs/verification/2026-12-28-0.80.24-fault-injection-mobile-lh.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.23 验证报告](docs/verification/2026-12-28-0.80.23-stage-unreachable-fallback-final.md)。
-> 版本摘要按版本倒序 → [0.80.23](#08023-变更摘要) · [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.24 验证报告](docs/verification/2026-12-28-0.80.24-fault-injection-mobile-lh.md)。
+> 版本摘要按版本倒序 → [0.80.24](#08024-变更摘要) · [0.80.23](#08023-变更摘要) · [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -204,7 +205,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.23
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.24
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -278,7 +279,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.23
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.24
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2358,6 +2359,27 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.24 变更摘要
+
+- **服务端磁盘/FS 故障注入**：① `xproc-lock` `releaseLock()` 读取锁文件遇 EACCES 会抛错覆盖已成功写入的返回值（
+  500 但日志已写）→ readLock 纳入 try/catch，失败仅 warn，残留锁由租约过期回收；② 会话日志被 FIFO/符号链接占位时
+  `readSessionFile`/`readSessionHeader`/`readSessionPrefix`/`readSessionFileAsync`/`readFileRange` 会永久阻塞或
+  跟随到 sessions 外 → 统一 `O_RDONLY|O_NOFOLLOW|O_NONBLOCK` + fstat.isFile() 校验，非普通文件/符号链接抛 409
+  `this session log is not a regular file or symbolic link; ...`；异步保留 fs.promises.readFile flag 兼容注入钩子。
+  新增 `server-fault-08024.test.js`（3 条，先 RED 3 fail：锁 EACCES、FIFO 子进程 8s 超时、symlink 被跟随）；
+  55 个服务端聚焦文件 455 tests：445 pass / 0 fail / 10 既有 skip。`clean-test-residue` 加 `iso-sf24-`。
+- **客户端网络故障注入**：合并删除对话框 `DeleteSessionDialog` 缺请求代次守卫——会话 A 慢响应在途时打开 B：
+  A 成功迟到关掉 B 对话框、A 失败把 alert 显示在 B、A finally 无条件释放 B 的 busy 锁 → 新增 `genRef`（OPEN/关闭
+  递增），成功/失败/finally 仅当代次仍当前时写状态（A 已实际成功仍派发 CHANGED 与 refreshSessions）。新增
+  `client-fault-24.test.js`（2 条慢响应成功/失败 + busy 防重，先 RED 2 fail）；客户端回归 646 pass。其它面板/贴条/
+  注入器/Trash store/manager/prefs 失败路径核对未见新确定性 bug；`toggleAgentTool` 无并发防重列观察项。
+- **0.4 manager Lighthouse（有 5 会话行）**：mobile 375×812 与 desktop 1280×800 均 Accessibility **100**、
+  Best Practices **100**、SEO 75、Agentic **100**；仅余 failing audits 为宿主节点（Account menu / Choose workspace
+  的 label-content-name-mismatch、缺 meta-description）；插件 tab 徽标/titleCell/`.ssm-danger` 全部消失。暗色确认弹窗
+  375px：`.ssm-danger` 7.02:1、`.ssm-danger-solid` 5.42:1，弹窗 343px 无横向溢出，未勾选 checkbox 前 Confirm disabled；
+  浅色 `.ssm-danger` 9.75:1 / solid 7.14:1。无代码改动。
+- 集成全量 **2054 tests / 0 fail / 0 skip**（约 67.0s）。
 
 ## 0.80.23 变更摘要
 

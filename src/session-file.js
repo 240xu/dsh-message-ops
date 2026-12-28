@@ -84,6 +84,86 @@ export class OpsError extends Error {
   }
 }
 
+/** 打开会话日志的只读标志：拒绝 symlink（O_NOFOLLOW）与 FIFO 阻塞（O_NONBLOCK）。 */
+const LOG_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0)
+
+/** 非普通日志文件（符号链接/目录/FIFO/设备）的统一可操作错误。 */
+function notRegularSessionLog() {
+  return new OpsError(
+    'this session log is not a regular file or symbolic link; open it once in the dsh host to repair, then retry',
+    409,
+  )
+}
+
+/**
+ * 安全打开并确认会话日志是普通文件（同步）。O_NOFOLLOW 不跟随符号链接，
+ * O_NONBLOCK 保证 FIFO 不会阻塞 open；fstat 拒绝所有非普通文件。
+ * @param {string} file 日志路径
+ * @returns {{fd:number, size:number}} 已打开 fd 与大小（调用方负责 close）
+ */
+function openRegularLogSync(file) {
+  let fd
+  try {
+    fd = fs.openSync(file, LOG_READ_FLAGS)
+  } catch (err) {
+    if (err && (err.code === 'ELOOP' || err.code === 'ENXIO' || err.code === 'EINVAL' || err.code === 'ENOTDIR' || err.code === 'EISDIR')) {
+      throw notRegularSessionLog()
+    }
+    throw err
+  }
+  try {
+    const st = fs.fstatSync(fd)
+    if (!st.isFile()) throw notRegularSessionLog()
+    return { fd, size: st.size }
+  } catch (err) {
+    try { fs.closeSync(fd) } catch { /* best effort */ }
+    throw err
+  }
+}
+
+/**
+ * 安全读取会话日志（同步）：headBytes 小于文件大小时只读前缀，否则读全文。
+ * @param {string} file 日志路径
+ * @param {{headBytes?:number}} [options] 最多读取的头部字节数
+ * @returns {{buf:Buffer, size:number}} 内容与文件大小
+ */
+function readRegularLogSync(file, options = {}) {
+  const headBytes = Number.isSafeInteger(options.headBytes) && options.headBytes >= 0 ? options.headBytes : Infinity
+  const { fd, size } = openRegularLogSync(file)
+  try {
+    if (headBytes >= size) return { buf: fs.readFileSync(fd), size }
+    const head = Buffer.allocUnsafe(headBytes)
+    const n = fs.readSync(fd, head, 0, headBytes, 0)
+    return { buf: n === headBytes ? head : head.subarray(0, n), size }
+  } finally {
+    try { fs.closeSync(fd) } catch { /* best effort */ }
+  }
+}
+
+/**
+ * 安全确认异步读取目标为普通文件（异步）。随后的 readFile 仍带
+ * O_NOFOLLOW|O_NONBLOCK，因此即使检查后被替换成 FIFO/symlink 也不会阻塞/跟随。
+ * @param {string} file 日志路径
+ * @returns {Promise<void>} 确认后返回
+ */
+async function assertRegularLogAsync(file) {
+  let fh
+  try {
+    fh = await fs.promises.open(file, LOG_READ_FLAGS)
+  } catch (err) {
+    if (err && (err.code === 'ELOOP' || err.code === 'ENXIO' || err.code === 'EINVAL' || err.code === 'ENOTDIR' || err.code === 'EISDIR')) {
+      throw notRegularSessionLog()
+    }
+    throw err
+  }
+  try {
+    const st = await fh.stat()
+    if (!st.isFile()) throw notRegularSessionLog()
+  } finally {
+    await fh.close()
+  }
+}
+
 /** messageText 的「合格 text 段」选择口径（单点）：type==='text' 且非空白。 */
 function textSegments(e) {
   const msg = e && e.data && e.data.message
@@ -321,7 +401,7 @@ function collectHeaderAndEvents(text, events) {
  * 逐行扫描路径，见 collectHeaderAndEvents。
  */
 export function readSessionFile(file) {
-  const buf = fs.readFileSync(file)
+  const { buf } = readRegularLogSync(file)
   const { frames, tornStart } = scanZstdFrames(buf)
   const tornTail = tornStart !== undefined
   if (tornTail) {
@@ -356,27 +436,14 @@ export function readSessionHeader(file) {
   // 旧实现 readFileSync 整份日志只为解压第 0 帧（15.8MB → 52.7ms，131MB 推算 430ms）。
   // 头帧超过 64KB 或读不全时退回整份读（自愈，不改语义）。
   const HEAD_BYTES = 64 * 1024
-  let buf
-  try {
-    const fd = fs.openSync(file, 'r')
-    try {
-      const size = fs.fstatSync(fd).size
-      const cap = Math.min(size, HEAD_BYTES)
-      buf = Buffer.allocUnsafe(cap)
-      const read = fs.readSync(fd, buf, 0, cap, 0)
-      buf = buf.subarray(0, read)
-    } finally {
-      fs.closeSync(fd)
-    }
-  } catch {
-    buf = fs.readFileSync(file)
-  }
+  const { buf: initialBuf, size } = readRegularLogSync(file, { headBytes: HEAD_BYTES })
+  let buf = initialBuf
   if (buf.length < 4 || buf.readUInt32LE(0) !== ZSTD_MAGIC) {
     throw new Error(`session log ${file}: no zstd header frame`)
   }
   let parsed = zstdFrameEnd(buf, 0)
-  if (parsed.error === 'truncated' && buf.length < fs.statSync(file).size) {
-    buf = fs.readFileSync(file)
+  if (parsed.error === 'truncated' && buf.length < size) {
+    buf = readRegularLogSync(file).buf
     parsed = zstdFrameEnd(buf, 0)
   }
   if (parsed.error) throw new Error(`session log ${file}: ${parsed.error} header frame`)
@@ -974,24 +1041,16 @@ export function readSessionPrefix(file, { maxFrames = 16, initialBytes = 1 << 20
   // 0.49.1（内存/IO）：旧实现 `readFileSync(整文件)` —— 137MB 会话为了取个标题要读
   // 137MB + 全量帧扫描。现在按需倍增读：先读 1MB，够 maxFrames 帧就停；不够再翻倍，
   // 直到够或读完整文件。最坏总读量 < 2× 文件大小（几何级数），常见会话只读 1MB。
-  const st = fs.statSync(file)
-  let limit = Math.min(st.size, Math.max(64 * 1024, initialBytes))
+  let limit = Math.max(64 * 1024, initialBytes)
   let buf
   let frames = []
+  let fileSize = 0
   for (;;) {
-    // `readFileSync` 没有长度参数：只读前缀时用 open+read，避免把整文件读进内存。
-    if (limit >= st.size) {
-      buf = fs.readFileSync(file)
-    } else {
-      const fd = fs.openSync(file, 'r')
-      try {
-        const head = Buffer.allocUnsafe(limit)
-        const n = fs.readSync(fd, head, 0, limit, 0)
-        buf = n === limit ? head : head.subarray(0, n)
-      } finally {
-        fs.closeSync(fd)
-      }
-    }
+    // 只读前缀时用 open+read（有界），避免把整文件读进内存；安全打开拒绝 symlink/FIFO。
+    const read = readRegularLogSync(file, { headBytes: limit })
+    buf = read.buf
+    fileSize = read.size
+    limit = Math.min(limit, fileSize)
     const scanned = scanZstdFrames(buf)
     const rawFrames = scanned.frames
     frames = rawFrames
@@ -1005,8 +1064,8 @@ export function readSessionPrefix(file, { maxFrames = 16, initialBytes = 1 << 20
         frames = rawFrames.slice(0, -1)
       }
     }
-    if (frames.length >= maxFrames || limit >= st.size) break
-    limit = Math.min(st.size, limit * 2)
+    if (frames.length >= maxFrames || limit >= fileSize) break
+    limit = Math.min(fileSize, Math.max(limit * 2, 1))
   }
   const events = []
   let header = null
@@ -1019,7 +1078,7 @@ export function readSessionPrefix(file, { maxFrames = 16, initialBytes = 1 << 20
   }
   // 只有确实还有未读帧（全文件已读完但总帧数超过 maxFrames，或窗口外可能还有帧）才算截断；
   // 恰好读完 maxFrames 帧且已到文件尾时没有越界帧。
-  const truncated = frames.length > framesRead || (frames.length === framesRead && limit < st.size)
+  const truncated = frames.length > framesRead || (frames.length === framesRead && limit < fileSize)
   return { header, events, framesRead, truncated }
 }
 
@@ -1034,7 +1093,8 @@ export function readSessionPrefix(file, { maxFrames = 16, initialBytes = 1 << 20
  *   用户提示「仅完整读取，无截断，但本次请求耗时可能较长」。
  */
 export async function readSessionFileAsync(file, { framesPerYield = 8, frameBudget = 500 } = {}) {
-  const buf = await fs.promises.readFile(file)
+  await assertRegularLogAsync(file)
+  const buf = await fs.promises.readFile(file, { flag: LOG_READ_FLAGS })
   const { frames, tornStart } = scanZstdFrames(buf)
   const tornTail = tornStart !== undefined
   if (tornTail) {
@@ -1164,8 +1224,9 @@ function locateTailFrames(buf, windowStart, fileSize) {
 
 /** 异步读文件的一个字节区间（只读，不把整份日志读进内存）。 */
 async function readFileRange(file, start, length) {
-  const fh = await fs.promises.open(file, 'r')
+  const fh = await fs.promises.open(file, LOG_READ_FLAGS)
   try {
+    if (!(await fh.stat()).isFile()) throw notRegularSessionLog()
     const buf = Buffer.allocUnsafe(length)
     const { bytesRead } = await fh.read(buf, 0, length, start)
     return bytesRead === length ? buf : buf.subarray(0, bytesRead)
