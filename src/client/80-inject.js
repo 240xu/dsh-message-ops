@@ -1805,6 +1805,57 @@
         if (__refreshSurface === refreshSurface) __refreshSurface = null
         if (__peekRowsCache === peekRowsCache) __peekRowsCache = null
       })
+      // 0.80.21：卸载/HMR 时摘除**本模块自建**的 DOM 节点（按钮、pending 撤回、
+      // 就地编辑区）。旧实现只卸监听器，宿主保留同一消息块时旧按钮仍留在 DOM 里，
+      // 其 click 闭包指向已 dispose 的旧模块（旧 __currentSessionId / 旧行缓存）；
+      // 新模块的 ensureBtn 又会复用这些旧节点 → 点击仍走旧闭包（跨会话写错 targets）。
+      // React 槽按钮（data-mops-slot=1）归宿主 React 树所有，不能直接摘。
+      disposers.push(() => {
+        try {
+          // 保留用户已改但未发送的文本（与 rehydrateInlineEdit 切会话同口径）：
+          // HMR/卸载不能静默吞掉正在编辑的内容。
+          if (
+            typeof inlineEdit !== 'undefined' &&
+            inlineEdit &&
+            inlineEdit.ta &&
+            typeof inlineEdit.ta.value === 'string' &&
+            inlineEdit.ta.value !== inlineEdit.original &&
+            typeof stageDraft === 'function'
+          ) {
+            stageDraft(inlineEdit.rawSid, inlineEdit.ta.value)
+          }
+        } catch {
+          /* 草稿回写失败不阻断关闭 */
+        }
+        try {
+          if (typeof closeInlineEdit === 'function') closeInlineEdit('detach')
+        } catch {
+          /* 编辑器已关闭/抽取执行环境无此函数 */
+        }
+        try {
+          const nodes = document.querySelectorAll(
+            '.mopsUserRevert, .mopsUserEdit, .mopsPendingWithdraw, .mopsIeWrap',
+          )
+          for (const node of nodes) {
+            if (node.getAttribute && node.getAttribute('data-mops-slot') === '1') continue
+            try {
+              node.remove()
+            } catch {
+              /* 已移除 */
+            }
+          }
+        } catch {
+          /* 清理失败不阻断卸载 */
+        }
+        try {
+          for (const id of ['dsh-message-ops-user-revert-style', 'dsh-message-ops-inline-edit-style']) {
+            const tag = typeof document.getElementById === 'function' ? document.getElementById(id) : null
+            if (tag && typeof tag.remove === 'function') tag.remove()
+          }
+        } catch {
+          /* 样式清理失败不阻断卸载 */
+        }
+      })
       // 样式：与官方 action 按钮同款（28px、ghost），可见性继承宿主动作行
       try {
         if (!document.getElementById('dsh-message-ops-user-revert-style')) {

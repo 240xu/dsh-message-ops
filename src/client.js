@@ -10081,6 +10081,57 @@ window.__ModuleLoader__.load({
         if (__refreshSurface === refreshSurface) __refreshSurface = null
         if (__peekRowsCache === peekRowsCache) __peekRowsCache = null
       })
+      // 0.80.21：卸载/HMR 时摘除**本模块自建**的 DOM 节点（按钮、pending 撤回、
+      // 就地编辑区）。旧实现只卸监听器，宿主保留同一消息块时旧按钮仍留在 DOM 里，
+      // 其 click 闭包指向已 dispose 的旧模块（旧 __currentSessionId / 旧行缓存）；
+      // 新模块的 ensureBtn 又会复用这些旧节点 → 点击仍走旧闭包（跨会话写错 targets）。
+      // React 槽按钮（data-mops-slot=1）归宿主 React 树所有，不能直接摘。
+      disposers.push(() => {
+        try {
+          // 保留用户已改但未发送的文本（与 rehydrateInlineEdit 切会话同口径）：
+          // HMR/卸载不能静默吞掉正在编辑的内容。
+          if (
+            typeof inlineEdit !== 'undefined' &&
+            inlineEdit &&
+            inlineEdit.ta &&
+            typeof inlineEdit.ta.value === 'string' &&
+            inlineEdit.ta.value !== inlineEdit.original &&
+            typeof stageDraft === 'function'
+          ) {
+            stageDraft(inlineEdit.rawSid, inlineEdit.ta.value)
+          }
+        } catch {
+          /* 草稿回写失败不阻断关闭 */
+        }
+        try {
+          if (typeof closeInlineEdit === 'function') closeInlineEdit('detach')
+        } catch {
+          /* 编辑器已关闭/抽取执行环境无此函数 */
+        }
+        try {
+          const nodes = document.querySelectorAll(
+            '.mopsUserRevert, .mopsUserEdit, .mopsPendingWithdraw, .mopsIeWrap',
+          )
+          for (const node of nodes) {
+            if (node.getAttribute && node.getAttribute('data-mops-slot') === '1') continue
+            try {
+              node.remove()
+            } catch {
+              /* 已移除 */
+            }
+          }
+        } catch {
+          /* 清理失败不阻断卸载 */
+        }
+        try {
+          for (const id of ['dsh-message-ops-user-revert-style', 'dsh-message-ops-inline-edit-style']) {
+            const tag = typeof document.getElementById === 'function' ? document.getElementById(id) : null
+            if (tag && typeof tag.remove === 'function') tag.remove()
+          }
+        } catch {
+          /* 样式清理失败不阻断卸载 */
+        }
+      })
       // 样式：与官方 action 按钮同款（28px、ghost），可见性继承宿主动作行
       try {
         if (!document.getElementById('dsh-message-ops-user-revert-style')) {
@@ -10422,13 +10473,17 @@ window.__ModuleLoader__.load({
     var runUndoRedo = kind => (kind === 'redo' ? runRedo() : runUndo())
 
     /** 注册 /undo /redo 到官方斜杠管线。服务缺失时安静 no-op。 */
-    var __undoRegistered = false
+    // 0.80.21：斜杠源注册状态按「服务实例 + active apply 计数」管理（与注入器的
+    // 模块实例判重 / 0.80.5 共享资源计数同模式）。旧实现是模块级一次性布尔：
+    // 纯卸载只释放了 source，布尔却永久为 true → 同模块重新启用后 /undo /redo
+    // 再也不注册；双 ctx 共享时第一个卸载也会把第二个仍在用的 source 摘掉。
+    var __undoReg = null
     var doRegisterUndoSlash = (ctx, it) => {
-      if (__undoRegistered || !it || typeof it.registerSource !== 'function') return
-      __undoRegistered = true
-      try {
-        ctx.effect(() =>
-          it.registerSource({
+      if (!it || typeof it.registerSource !== 'function') return
+      let reg = __undoReg
+      if (!reg || reg.service !== it) {
+        try {
+          const source = {
             trigger: '/',
             name: __undoSourceName,
             order: 20,
@@ -10466,12 +10521,45 @@ window.__ModuleLoader__.load({
               runUndoRedo(t === '/redo' ? 'redo' : 'undo')
               return 'handled'
             },
-          }),
-        )
-      } catch (e) {
-        __undoRegistered = false
-        if (window.__MOPS_DEBUG) console.warn('[message-ops] /undo 注册失败:', e)
+          }
+          const dispose = it.registerSource(source)
+          reg = {
+            service: it,
+            dispose: typeof dispose === 'function' ? dispose : null,
+            owners: 0,
+          }
+          __undoReg = reg
+        } catch (e) {
+          if (window.__MOPS_DEBUG) console.warn('[message-ops] /undo 注册失败:', e)
+          return
+        }
       }
+      reg.owners += 1
+      let released = false
+      const release = () => {
+        if (released) return
+        released = true
+        reg.owners -= 1
+        if (reg.owners > 0) return
+        if (__undoReg === reg) __undoReg = null
+        if (reg.dispose) {
+          try {
+            reg.dispose()
+          } catch (e) {
+            if (window.__MOPS_DEBUG) console.warn('[message-ops] /undo 注销失败:', e)
+          }
+        }
+      }
+      try {
+        if (ctx && typeof ctx.effect === 'function') {
+          ctx.effect(() => release)
+          return
+        }
+      } catch (e) {
+        if (window.__MOPS_DEBUG) console.warn('[message-ops] /undo 生命周期挂接失败:', e)
+      }
+      // 极简宿主没有 effect：保留旧行为（不自动清理，避免注册了却立刻作废）
+      reg.owners = Math.max(reg.owners, 1)
     }
 
     var registerUndoSlash = ctx => {

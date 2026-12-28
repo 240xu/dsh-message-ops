@@ -59,6 +59,7 @@ export const PREFIXES = [
   'iso-xh10-',
   'iso-cf19-',
   'iso-cf20-',
+  'iso-cf21-',
   'iso-sh20-',
 ]
 

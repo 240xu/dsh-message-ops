@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.20
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.21
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,14 +50,14 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.20**：0.4 manager 375px 批量确认/归档真机通过（343px、checkbox 门控、Esc 焦点回触发按钮、2 succeeded）；
-> 深色主题实底 danger 按钮对比度修复（75% error + 25% 黑：浅 7.14:1 / 深 5.42:1）；xproc 历史 `.stale-*` 纳入
-> janitor、host-meta 警告源头脱敏、session-data/delete-core 缺 storageDomain 降级；核心 fuzz 修复索引窗口对 falsy
-> data 与全量分歧。详见 [验证报告](docs/verification/2026-12-28-0.80.20-dark-manager-stale-fuzz.md)。
+> **最新版本 0.80.21**：客户端注入静态锁（49 项）+ `/undo` `/redo` 源按 owner 引用计数 + HMR dispose 清理自建按钮/编辑器；
+> 核心 fuzz 修复尾窗前导损坏仍报 complete 与增长后 maxWindow 旧值误报 unavailable；`derived-incremental-parity` 性能断言改
+> CPU 时间消除高负载假红；Node22/24 多轮+高负载复核。详见
+> [验证报告](docs/verification/2026-12-28-0.80.21-inject-lifecycle-tail-fuzz.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.20 验证报告](docs/verification/2026-12-28-0.80.20-dark-manager-stale-fuzz.md)。
-> 版本摘要按版本倒序 → [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.21 验证报告](docs/verification/2026-12-28-0.80.21-inject-lifecycle-tail-fuzz.md)。
+> 版本摘要按版本倒序 → [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -205,7 +205,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.20
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.21
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -279,7 +279,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.20
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.21
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2359,6 +2359,27 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.21 变更摘要
+
+- **客户端注入/生命周期审计**：全量扫描 `innerHTML`/`dangerouslySetInnerHTML`/`insertAdjacentHTML` 等——3 处 innerHTML
+  与 2 处 dangerouslySetInnerHTML 均为静态 SVG 字面量/常量，业务数据均走 React 文本或 textContent，无动态
+  href/src/on*；新增 `client-inject-21-static.test.js`（49 项静态注入锁 + 检测器自检）。修复 `/undo` `/redo` 斜杠源：
+  原模块级布尔在卸载后不复位、双 ctx 共享时第一个卸载会摘掉仍在用的源 → 改按服务实例 + active owner 引用计数，
+  经 `ctx.effect` 释放。修复 HMR/卸载后自建按钮沿用旧闭包：`80-inject.js` dispose 保留就地编辑草稿后关闭、摘除
+  `.mopsUserRevert/.mopsUserEdit/.mopsPendingWithdraw/.mopsIeWrap`（跳过 React 槽 `data-mops-slot=1`）与两个样式标签；
+  `client-injector-hmr.test.js` 新增 3 例（先 RED）。
+- **核心 fuzz 第二角度**：修复 `session-file.readSessionTail` 两处：① 文件头有非帧/损坏字节但窗口覆盖整文件时仍报
+  `complete:true` → 仅当帧链起点为 0 才 complete，否则返回可读尾部并标 partial；② 读取期间文件增长后 `maxWindow`
+  仍按旧 size clamp，宿主追加帧大于旧文件时误报 `unavailable` → size 变化后重算 maxWindow 并约束 window。
+  新增 `core-fuzz-21.test.js`（3 条：2 定向 + 24 组固定种子尾窗对拍，约 0.28s）。额外探针 150 组索引增长、200 组
+  增量 rich、200 组 restoreProgress/索引/planRestore、120 组尾窗/前缀/async 随机文件，除上述无新分歧。
+  `clean-test-residue` 加 `iso-cf21-`。
+- **测试稳定性**：`derived-incremental-parity` 增量合并预算原用单次墙钟（高负载双跑可 303ms vs 预算 53ms 假红）→
+  改用 `process.cpuUsage()` CPU 时间比值判据（预算保持 max(50ms, calibCpu×0.5)），墙钟保留 2s 数量级护栏；修复后
+  Node24/Node22 定向 3/3、双跑定向 70/70。Node24 2 轮、Node22 2 轮全量 1983 tests 基线均通过（除修复前那次假红），
+  6 CPU hog 高负载全量 1983/1983；CI lockfile sha256 未漂移、workflow/pin 一致。
+- 集成全量 **2038 tests / 0 fail / 0 skip**（约 69.2s）。
 
 ## 0.80.20 变更摘要
 

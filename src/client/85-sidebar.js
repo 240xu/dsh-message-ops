@@ -291,13 +291,17 @@
     var runUndoRedo = kind => (kind === 'redo' ? runRedo() : runUndo())
 
     /** 注册 /undo /redo 到官方斜杠管线。服务缺失时安静 no-op。 */
-    var __undoRegistered = false
+    // 0.80.21：斜杠源注册状态按「服务实例 + active apply 计数」管理（与注入器的
+    // 模块实例判重 / 0.80.5 共享资源计数同模式）。旧实现是模块级一次性布尔：
+    // 纯卸载只释放了 source，布尔却永久为 true → 同模块重新启用后 /undo /redo
+    // 再也不注册；双 ctx 共享时第一个卸载也会把第二个仍在用的 source 摘掉。
+    var __undoReg = null
     var doRegisterUndoSlash = (ctx, it) => {
-      if (__undoRegistered || !it || typeof it.registerSource !== 'function') return
-      __undoRegistered = true
-      try {
-        ctx.effect(() =>
-          it.registerSource({
+      if (!it || typeof it.registerSource !== 'function') return
+      let reg = __undoReg
+      if (!reg || reg.service !== it) {
+        try {
+          const source = {
             trigger: '/',
             name: __undoSourceName,
             order: 20,
@@ -335,12 +339,45 @@
               runUndoRedo(t === '/redo' ? 'redo' : 'undo')
               return 'handled'
             },
-          }),
-        )
-      } catch (e) {
-        __undoRegistered = false
-        if (window.__MOPS_DEBUG) console.warn('[message-ops] /undo 注册失败:', e)
+          }
+          const dispose = it.registerSource(source)
+          reg = {
+            service: it,
+            dispose: typeof dispose === 'function' ? dispose : null,
+            owners: 0,
+          }
+          __undoReg = reg
+        } catch (e) {
+          if (window.__MOPS_DEBUG) console.warn('[message-ops] /undo 注册失败:', e)
+          return
+        }
       }
+      reg.owners += 1
+      let released = false
+      const release = () => {
+        if (released) return
+        released = true
+        reg.owners -= 1
+        if (reg.owners > 0) return
+        if (__undoReg === reg) __undoReg = null
+        if (reg.dispose) {
+          try {
+            reg.dispose()
+          } catch (e) {
+            if (window.__MOPS_DEBUG) console.warn('[message-ops] /undo 注销失败:', e)
+          }
+        }
+      }
+      try {
+        if (ctx && typeof ctx.effect === 'function') {
+          ctx.effect(() => release)
+          return
+        }
+      } catch (e) {
+        if (window.__MOPS_DEBUG) console.warn('[message-ops] /undo 生命周期挂接失败:', e)
+      }
+      // 极简宿主没有 effect：保留旧行为（不自动清理，避免注册了却立刻作废）
+      reg.owners = Math.max(reg.owners, 1)
     }
 
     var registerUndoSlash = ctx => {

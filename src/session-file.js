@@ -1224,23 +1224,31 @@ export async function readSessionTail(file, {
 } = {}) {
   let st = await fs.promises.stat(file)
   let size = st.size
-  const maxWindow = Math.min(Math.max(4, maxWindowBytes), Math.max(size, 4))
+  const maxWindowFor = s => Math.min(Math.max(4, maxWindowBytes), Math.max(s, 4))
+  let maxWindow = maxWindowFor(size)
   let window = Math.min(Math.max(4, minWindowBytes), maxWindow)
   for (;;) {
     const windowStart = Math.max(0, size - window)
     const buf = await readFileRange(file, windowStart, window)
     // 读到一半宿主又 append 了：窗口尾不再等于 stat 的大小，重来一次（append-only
-    // 日志，最多重试一次；再变就按新大小继续，语义仍安全）。
+    // 日志，最多重试一次；再变就按新大小继续，语义仍安全）。maxWindow 必须按新
+    // size 重算：初读时 size < maxWindowBytes 会被 clamp 到旧 size，沿用旧上限会
+    // 让后续扩窗永远够不到新增帧的起点，误报 unavailable。
     st = await fs.promises.stat(file)
     if (st.size !== size) {
       size = st.size
-      window = Math.min(window, size)
+      maxWindow = maxWindowFor(size)
+      window = Math.min(window, size, maxWindow)
       continue
     }
     const located = locateTailFrames(buf, windowStart, size)
-    const complete = windowStart === 0
+    // 整份窗口只有在帧链从文件头 0 开始时才算完整：located.start > 0 说明前面
+    // 有无法解析的损坏前缀被跳过，不能对调用方谎称 complete（否则 /messages 与
+    // /search 会省略 partial 标记）。
+    const wholeWindow = windowStart === 0
+    const complete = wholeWindow && located !== null && located.start === 0
     if (!located || located.frames.length === 0) {
-      if (complete) return { unavailable: true, reason: 'no complete zstd frame in the whole log' }
+      if (wholeWindow) return { unavailable: true, reason: 'no complete zstd frame in the whole log' }
       if (window >= maxWindow) return { unavailable: true, reason: `no complete zstd frame within the last ${window} bytes` }
       window = Math.min(maxWindow, Math.max(window * 2, Math.min(targetWindowBytes, maxWindow)))
       continue

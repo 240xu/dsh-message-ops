@@ -326,11 +326,19 @@ test('性能：20k 事件派生 + 5 事件写批次的增量合并 ≤ 2ms 量�
   const logPath = writeLog(events)
   const derived = await _internals.loadDerived(logPath)
   // 同进程、同负载下校准「一次全量派生」的耗时：增量合并的成本必须远小于它。
-  // 绝对毫秒阈值在 CI 高负载下会假红（实测并行跑测试时单次采样 57ms），
-  // 而「增量 ≈ 全量」才是真正要抓的回归 —— 用比值把负载因子约掉。
+  // 墙钟会被高负载/内存压力下的调度延迟单独放大（实测双跑时冷调用墙钟 303ms
+  // 而全量基线 106ms；另一轮 53.6ms vs 105ms），单次墙钟比值会假红。
+  // 增量合并是纯内存计算（下方断言零读盘），用进程 CPU 时间做比值判据：
+  // 其它进程抢占 CPU 只会让任务排队，不会增加本进程的 CPU 用量。
+  const cpuMs = start => {
+    const usage = process.cpuUsage(start)
+    return (usage.user + usage.system) / 1000
+  }
+  const calibCpuStart = process.cpuUsage()
   const calibStart = performance.now()
   _internals.deriveFromEvents(HEADER, events)
   const calibMs = performance.now() - calibStart
+  const calibCpu = cpuMs(calibCpuStart)
   const primeOk = primeDerivedIncremental(derived, events)
   assert.equal(primeOk, true, 'prime 失败：事件与派生对不上')
   // 一次 revert 的 5 事件批次（synthetic turn/start + step/start + marker + step/end + turn/end）。
@@ -350,29 +358,39 @@ test('性能：20k 事件派生 + 5 事件写批次的增量合并 ≤ 2ms 量�
   }
   try {
     // 首次 call（JIT 冷）与稳态各量一次：数值都要报出来，断言按规范放宽到 50ms。
+    const coldCpuStart = process.cpuUsage()
     const coldStart = performance.now()
     const inc = applyDerivedBatch(derived, batch, { texts, framesAdded: 1 })
     const cold = performance.now() - coldStart
+    const coldCpu = cpuMs(coldCpuStart)
     assert.equal(reads, 0, '增量合并不得读盘')
     // 稳态采样 5 次取中位（单次会被偶发 GC 抖动放大；CI 抖动的余量由 50ms 阈值兜住）。
     applyDerivedBatch(derived, batch, { texts, framesAdded: 1 })
     const samples = []
+    const cpuSamples = []
     let incWarm = null
     for (let i = 0; i < 5; i += 1) {
+      const sampleCpuStart = process.cpuUsage()
       const sampleStart = performance.now()
       incWarm = applyDerivedBatch(derived, batch, { texts, framesAdded: 1 })
       samples.push(performance.now() - sampleStart)
+      cpuSamples.push(cpuMs(sampleCpuStart))
     }
     samples.sort((a, b) => a - b)
+    cpuSamples.sort((a, b) => a - b)
     const warm = samples[2]
     const warmMax = samples[samples.length - 1]
-    // 预算 = max(绝对下限, 全量派生耗时 × 比例)：负载把两边一起放大，比值仍稳。
-    // 增量若退化成全量重算，warm/cold ≈ calibMs 必定超过 calibMs×0.5。
-    const mergeBudget = Math.max(50, calibMs * 0.5)
-    assert.ok(cold <= mergeBudget, `增量合并（首次）耗时 ${cold.toFixed(3)}ms 超过预算 ${mergeBudget.toFixed(1)}ms（全量派生 ${calibMs.toFixed(1)}ms；目标 2ms 量级；审计口径全量重读 19.5s）`)
-    assert.ok(warm <= mergeBudget, `增量合并（稳态中位）耗时 ${warm.toFixed(3)}ms 超过预算 ${mergeBudget.toFixed(1)}ms（全量派生 ${calibMs.toFixed(1)}ms；目标 2ms 量级；审计口径全量重读 19.5s）`)
-    // 单次最大值只兜 GC 抖动：预算远宽于中位数（12 倍负载实测 57ms 仍属噪声）。
-    const jitterBudget = Math.max(250, calibMs * 2)
+    const warmCpu = cpuSamples[2]
+    // 预算 = max(绝对下限, 全量派生 CPU 时间 × 比例)：CPU 负载把两边一起放大，比值仍稳。
+    // 增量若退化成全量重算，warm/cold 的 CPU 时间 ≈ calibCpu 必定超过 calibCpu×0.5。
+    const mergeCpuBudget = Math.max(50, calibCpu * 0.5)
+    assert.ok(coldCpu <= mergeCpuBudget, `增量合并（首次）CPU ${coldCpu.toFixed(3)}ms 超过预算 ${mergeCpuBudget.toFixed(1)}ms（全量派生 CPU ${calibCpu.toFixed(1)}ms；墙钟 ${cold.toFixed(3)}ms / 基线 ${calibMs.toFixed(1)}ms；目标 2ms 量级；审计口径全量重读 19.5s）`)
+    assert.ok(warmCpu <= mergeCpuBudget, `增量合并（稳态中位）CPU ${warmCpu.toFixed(3)}ms 超过预算 ${mergeCpuBudget.toFixed(1)}ms（全量派生 CPU ${calibCpu.toFixed(1)}ms；墙钟 ${warm.toFixed(3)}ms / 基线 ${calibMs.toFixed(1)}ms；目标 2ms 量级；审计口径全量重读 19.5s）`)
+    // 墙钟只兜数量级异常/长时间阻塞：高负载调度延迟可把单次墙钟放大到数百毫秒，
+    // 不能作为 50ms 量级的计算成本判据（该判据已由上面的 CPU 比值承担）。
+    const jitterBudget = Math.max(2000, calibMs * 10)
+    assert.ok(cold <= jitterBudget, `增量合并（首次）墙钟 ${cold.toFixed(3)}ms 超过抖动预算 ${jitterBudget.toFixed(1)}ms`)
+    assert.ok(warm <= jitterBudget, `增量合并（稳态中位）墙钟 ${warm.toFixed(3)}ms 超过抖动预算 ${jitterBudget.toFixed(1)}ms`)
     assert.ok(warmMax <= jitterBudget, `增量合并（稳态单次最大）耗时 ${warmMax.toFixed(3)}ms 超过抖动预算 ${jitterBudget.toFixed(1)}ms`)
     assert.deepEqual(incWarm.messages, inc.messages, '同一 base 的重复 apply 必须幂等')
     assert.equal(inc.messages.length, derived.messages.length + 1, '批次应只新增 1 条消息行（marker），派生错误地重算了整份日志')
@@ -385,16 +403,19 @@ test('性能：20k 事件派生 + 5 事件写批次的增量合并 ≤ 2ms 量�
     restorePlan.turnStep = { turn: restoreWin.turn, step: restoreWin.step }
     const restoreScript = buildRestoreScript({ win: restoreWin, plan: restorePlan })
     const { batch: restoreBatch } = materializeDisk(restoreScript, { startSeq: nextSeqFrom(events.concat(batch)), baseTime: BASE + 8000, version: 4 })
+    const restoreCpuStart = process.cpuUsage()
     const started2 = performance.now()
     const inc2 = applyDerivedBatch(inc, restoreBatch, { texts: derivedTextsOf(inc), framesAdded: 1 })
     const elapsed2 = performance.now() - started2
-    assert.ok(elapsed2 <= mergeBudget, `第二次（restore）增量合并耗时 ${elapsed2.toFixed(3)}ms 超过预算 ${mergeBudget.toFixed(1)}ms（全量派生 ${calibMs.toFixed(1)}ms）`)
+    const restoreCpu = cpuMs(restoreCpuStart)
+    assert.ok(restoreCpu <= mergeCpuBudget, `第二次（restore）增量合并 CPU ${restoreCpu.toFixed(3)}ms 超过预算 ${mergeCpuBudget.toFixed(1)}ms（全量派生 CPU ${calibCpu.toFixed(1)}ms；墙钟 ${elapsed2.toFixed(3)}ms / 基线 ${calibMs.toFixed(1)}ms）`)
+    assert.ok(elapsed2 <= jitterBudget, `第二次（restore）增量合并墙钟 ${elapsed2.toFixed(3)}ms 超过抖动预算 ${jitterBudget.toFixed(1)}ms`)
     const restoreRows = restoreBatch.filter(e => ['user/message', 'assistant/message', 'system/message', 'developer/message', 'tool/call'].includes(e.type)).length
     assert.equal(inc2.messages.length, inc.messages.length + restoreRows, 'restore 批次应逐条追加副本+notice 行')
     // 把实测数字带进测试输出，便于与审计数据对照。
     console.log(
-      `[perf] 20k 事件 derived：revert 5 事件批次 冷 ${cold.toFixed(3)}ms / 稳态中位 ${warm.toFixed(3)}ms（5 次采样，最大 ${warmMax.toFixed(3)}ms），` +
-        `restore ${restoreBatch.length} 事件批次 ${elapsed2.toFixed(3)}ms（全量派生基线 ${calibMs.toFixed(1)}ms；全量冷读审计 19.5s）`,
+      `[perf] 20k 事件 derived：revert 5 事件批次 冷 ${cold.toFixed(3)}ms（CPU ${coldCpu.toFixed(3)}ms）/ 稳态中位 ${warm.toFixed(3)}ms（CPU ${warmCpu.toFixed(3)}ms；5 次采样，最大 ${warmMax.toFixed(3)}ms），` +
+        `restore ${restoreBatch.length} 事件批次 ${elapsed2.toFixed(3)}ms（CPU ${restoreCpu.toFixed(3)}ms）（全量派生基线 ${calibMs.toFixed(1)}ms / CPU ${calibCpu.toFixed(1)}ms；全量冷读审计 19.5s）`,
     )
   } finally {
     fs.promises.readFile = realReadFile
