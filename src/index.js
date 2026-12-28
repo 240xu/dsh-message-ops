@@ -672,6 +672,7 @@ function stageCommitInFlight(sessionId) {
  */
 function scheduleStageCommit(ctx, stage, delayMs) {
   const key = bareStageId(stage.sessionId)
+  const generation = `${stage.createdAt}|${stage.seq}|${stage.kind}`
   const existing = stageTimers.get(key)
   if (existing) clearTimeout(existing)
   stageTimers.delete(key)
@@ -679,7 +680,10 @@ function scheduleStageCommit(ctx, stage, delayMs) {
   const delay = Number.isSafeInteger(delayMs) && delayMs >= 0 ? delayMs : Math.max(0, stage.createdAt + __stageCommitDelayMs - Date.now())
   const timer = setTimeout(() => {
     stageTimers.delete(key)
-    commitStage(ctx, stage.sessionId, { reason: 'auto' }).catch(error => {
+    const run = commitStage(ctx, stage.sessionId, { reason: 'auto' })
+    run.then(() => {
+      autoCommitFailedGeneration.delete(key)
+    }).catch(error => {
       // 404 = 用户在定时器到点前已经撤销/提交了，属正常竞态，不打警告。
       if (error && error.status === 404) return
       const message = String((error && error.message) || error)
@@ -691,6 +695,13 @@ function scheduleStageCommit(ctx, stage, delayMs) {
       try {
         const current = readStage(stage.sessionId, { allowExpired: true })
         if (current) {
+          // 0.80.12：只统计「本次失败对应的那一代 stage」。旧 timer 失败晚到不得
+          // 累加/清除后来新登记的 stage；同代因重复预约产生的多个失败回调也只计一次
+          // （commitStage 单飞会共享同一个 rejection）。
+          const currentGeneration = `${current.createdAt}|${current.seq}|${current.kind}`
+          if (currentGeneration !== generation) return
+          if (autoCommitFailedGeneration.get(key) === generation) return
+          autoCommitFailedGeneration.set(key, generation)
           const attempts = (Number.isSafeInteger(current.autoAttempts) ? current.autoAttempts : 0) + 1
           if (attempts >= 3) {
             console.warn(
@@ -701,6 +712,7 @@ function scheduleStageCommit(ctx, stage, delayMs) {
                 ')',
             )
             clearStage(stage.sessionId)
+            autoCommitFailedGeneration.delete(key)
             return
           }
           writeStage({ ...current, autoAttempts: attempts })
@@ -3419,6 +3431,8 @@ const DEFAULT_MAX_LOG_BYTES = 64 * 1024 * 1024
 let __stageCommitDelayMs = DEFAULT_STAGE_COMMIT_DELAY_MS
 /** 会话 id → 自动提交定时器（同一会话重复 stage 时重置）。 */
 const stageTimers = new Map()
+/** 0.80.12：每个会话已计入 autoAttempts 的 stage 代际（防同一失败被多个 timer/回调重复计数）。 */
+const autoCommitFailedGeneration = new Map()
 /**
  * 启动清扫的进程级一次性标记（0.68.4，冷启动审计 D8）。
  *
@@ -3450,6 +3464,7 @@ let bootPurgeSweepScheduled = false
 function resetBootSweepLatchForTests() {
   bootSweepsScheduled = false
   bootPurgeSweepScheduled = false
+  autoCommitFailedGeneration.clear()
 }
 
 /** 0.68.2：写操作幂等表（进程内，LRU 512 / TTL 10min）。 */

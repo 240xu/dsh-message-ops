@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.11
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.12
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,15 +50,13 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.11**：0.3 真机点击回归补完；0.4 Trash tab/Restore/Delete forever 与 Trash chip 真机验证
-> （面板删除即时更新，0.80.10 观察系直连 API 绕过 CHANGED）；管理端 GET/HEAD/OPTIONS 带 body 关闭连接、
-> ENAMETOOLONG/ENOENT 错误映射 413/404、xproc 创建失败自清理；客户端缓存 meta 淘汰/行表 stage 估算补强；
-> 多轮测试与端点闸 wrapper 独立回归测试（8 条）。详见
-> [验证报告](docs/verification/2026-12-27-0.80.11-real-ui-closeout-edge.md)。
+> **最新版本 0.80.12**：修复自动提交失败计数竞态（同一 stage 代际的重复 timer/失败回调只计一次，
+> 旧 timer 失败不误伤新 stage），消除 Node 22 CI 下 D3 变体测试偶发失败；其余同 0.80.11。
+> 详见 [0.80.12 报告](docs/verification/2026-12-27-0.80.12-auto-commit-generation.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.11 验证报告](docs/verification/2026-12-27-0.80.11-real-ui-closeout-edge.md)。
-> 版本摘要按版本倒序 → [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.12 验证报告](docs/verification/2026-12-27-0.80.12-auto-commit-generation.md)。
+> 版本摘要按版本倒序 → [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -206,7 +204,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.11
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.12
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -280,7 +278,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.11
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.12
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2360,6 +2358,15 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.12 变更摘要
+
+- **自动提交失败计数竞态**：Node 22 CI 上 `boot-sweep-hardening` 的 D3 变体偶发「第 2 次失败后即被清掉」
+  ——同一 stage 代际因重复 sweep/重复 timer 共享单飞 rejection，多个 catch 各累加 `autoAttempts`
+  （并可能由旧 timer 晚到失败误伤新登记的 stage）。修复：`scheduleStageCommit` 失败回调校验当前 stage
+  代际（`createdAt|seq|kind` 与本次一致才统计）、按会话记录已计入的代际避免重复计数、成功后清理；
+  `resetBootSweepLatchForTests` 同步清空（测试跨轮模拟重启仍每轮计 1 次）。新增/沿用 D3 变体验证
+  （Node 24 ×5、Node 22 均 pass）；全量 1855 tests / 0 fail / 0 skip。
 
 ## 0.80.11 变更摘要
 
