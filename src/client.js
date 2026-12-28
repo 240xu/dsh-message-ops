@@ -2187,7 +2187,7 @@ window.__ModuleLoader__.load({
           '.mopsTrashChip:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14))}',
           '.mopsTrashChip:focus-visible{outline:2px solid var(--dsw-alias-interactive-border-focus,#2f6feb);outline-offset:2px}',
           '.mopsTrashStale{border-color:var(--dsw-alias-state-error-primary,#c63b32)}',
-          '.mopsTrashWarn{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border-radius:50%;background:var(--dsw-alias-state-error-primary,#c63b32);color:#fff;font-size:10px;font-weight:600;line-height:1;flex:none}',
+          '.mopsTrashWarn{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border-radius:50%;background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 75%,#000);color:#fff;font-size:10px;font-weight:600;line-height:1;flex:none}',
           '.mopsPanel button{font:inherit;color:inherit;border-radius:0}',
           '.mopsPanelHead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 18px 12px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6e6e6)}',
           // 0.58.0：面板内 10–12px 小字原先用 `label-tertiary`（宿主浅色下 #81858c
@@ -7618,7 +7618,7 @@ window.__ModuleLoader__.load({
           '.mopsRdDiscardLink:disabled{opacity:.45;cursor:default;text-decoration:none}',
           '.mopsRdConfirm{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px;border-radius:8px;background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.08))}',
           '.mopsRdConfirmText{flex:1;min-width:140px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-primary,inherit)}',
-          '.mopsRdDanger{flex:none;font:inherit;font-size:12px;line-height:18px;padding:2px 10px;border-radius:6px;cursor:pointer;color:#fff;background:var(--dsw-alias-state-error-primary,#c63b32);border:1px solid transparent}',
+          '.mopsRdDanger{flex:none;font:inherit;font-size:12px;line-height:18px;padding:2px 10px;border-radius:6px;cursor:pointer;color:#fff;background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 75%,#000);border:1px solid transparent}',
           '.mopsRdDanger:disabled{opacity:.5;cursor:default}',
           '.mopsRdCancel{flex:none;font:inherit;font-size:12px;line-height:18px;padding:2px 10px;border-radius:6px;cursor:pointer;color:var(--dsw-alias-label-secondary,#a8a8ae);background:none;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2))}',
         ].join('')
@@ -11200,7 +11200,8 @@ window.__ModuleLoader__.load({
 .ssm-ack input{margin-top:2px;width:14px;height:14px;flex:none;accent-color:var(--dsw-alias-state-error-primary,#e5484d)}
 .ssm-dialogFoot{display:flex;justify-content:flex-end;gap:8px;margin-top:2px}
 .ssm-dialog .ssm-btn{font-size:13px;padding:5px 12px}
-.ssm-danger-solid{background:var(--dsw-alias-state-error-primary,#e5484d);border-color:var(--dsw-alias-state-error-primary,#e5484d);color:#fff}
+.ssm-danger-solid{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 75%,#000);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 75%,#000);color:#fff}
+.ssm-danger-solid:hover{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 75%,#000)}
 @supports (color:color-mix(in srgb,red 50%,blue)){.ssm-danger{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 55%,var(--dsw-alias-label-primary,#0f1115))}.ssm-error{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 55%,var(--dsw-alias-label-primary,#0f1115))}}
 `
 
@@ -12568,8 +12569,8 @@ window.__ModuleLoader__.load({
 .sdel-btn{border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:transparent;color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:13px;line-height:18px;padding:5px 12px;border-radius:8px;cursor:pointer}
 .sdel-btn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12))}
 .sdel-btn[disabled]{opacity:.5;cursor:default}
-.sdel-dangerSolid{background:var(--dsw-alias-state-error-primary,#e5484d);border-color:var(--dsw-alias-state-error-primary,#e5484d);color:#fff}
-.sdel-dangerSolid:hover{background:var(--dsw-alias-state-error-primary,#e5484d)}
+.sdel-dangerSolid{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 75%,#000);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 75%,#000);color:#fff}
+.sdel-dangerSolid:hover{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 75%,#000)}
 @supports (color:color-mix(in srgb,red 50%,blue)){.sdel-error{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 55%,var(--dsw-alias-label-primary,#0f1115))}.sdel-warn{color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#c99a06) 55%,var(--dsw-alias-label-primary,#0f1115))}}
 `
     const CSS_TAG_ID = 'dsh-session-delete/Dialog.css'

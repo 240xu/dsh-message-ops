@@ -363,17 +363,21 @@ export async function readSessionLog(ctx, id) {
  */
 export function readTitles(ctx) {
   const titles = new Map()
-  const facility = serviceOf(ctx, 'storageDomain')
-  const domain = facility?.get?.('session_projcache')
-  const table = domain?.table?.('sessions')
-  if (table === undefined) return titles
   try {
+    const facility = serviceOf(ctx, 'storageDomain')
+    const domain = facility?.get?.('session_projcache')
+    const table = domain?.table?.('sessions')
+    if (table === undefined) return titles
     for (const [key, record] of table.entries()) {
       const title = record?.rows?.title?.val
       if (typeof title === 'string' && title !== '') titles.set(normId(key), title)
     }
-  } catch {
+  } catch (error) {
     // A closed or absent unit only costs titles; the list still renders.
+    console.warn(
+      '[message-ops] session titles degraded:',
+      error instanceof Error ? error.message : String(error),
+    )
   }
   return titles
 }

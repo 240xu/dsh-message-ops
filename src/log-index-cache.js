@@ -238,11 +238,13 @@ function applyWindowStep(state, event) {
   if (Number.isSafeInteger(data && data.turn) && data.turn > state.maxTurn) state.maxTurn = data.turn
   switch (event.type) {
     case 'turn/start':
-      state.openTurn = (data && data.turn) ?? null
+      // 与生产 planNoticeWindow 的 `d?.turn ?? null` 单点同判：data 为 falsy 非对象
+      // （0/false/空串）时 `data && data.turn` 会把原值当成 turn，导致索引窗口偏离全量。
+      state.openTurn = data?.turn ?? null
       state.openStep = null
       break
     case 'step/start':
-      state.openStep = (data && data.step) ?? null
+      state.openStep = data?.step ?? null
       break
     case 'step/end':
       state.openStep = null
@@ -277,8 +279,9 @@ function isNullishOrSafeInt(value) {
 function sameWindow(window, real) {
   if (!real || typeof real !== 'object') return false
   if (real.synthetic === true) {
-    // 合成分支要求「turn/step 至少一个为 null」，且合成 turn 恰好是 maxTurn+1。
-    if (window.openTurn !== null && window.openStep !== null) return false
+    // 合成分支要求 turn 关闭（生产 planNoticeWindow 仅在 turn===null 时合成）；
+    // 合成 turn 恰好是 maxTurn+1。
+    if (window.openTurn !== null) return false
     return window.maxTurn === real.turn - 1 && real.step === 1
   }
   return window.openTurn === real.turn && window.openStep === real.step

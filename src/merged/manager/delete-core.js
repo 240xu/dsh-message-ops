@@ -291,7 +291,18 @@ async function deleteStoredViaReservation(ctx, id, signal, retryOwnClose = false
  * @returns `true` when at least one row existed and was removed.
  */
 async function stripProjection(ctx, id) {
-  const table = serviceOf(ctx, 'storageDomain')?.get?.('session_projcache')?.table?.('sessions')
+  let table
+  try {
+    table = serviceOf(ctx, 'storageDomain')?.get?.('session_projcache')?.table?.('sessions')
+  } catch (error) {
+    // Deleting the files already succeeded; a closed projection unit is a
+    // best-effort cleanup failure, never an undelete.
+    console.warn(
+      '[message-ops] projection cleanup degraded:',
+      error instanceof Error ? error.message : String(error),
+    )
+    return false
+  }
   if (table === undefined) return false
   let removed = false
   for (const variant of variantsOf(id)) {

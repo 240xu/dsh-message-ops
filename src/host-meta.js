@@ -24,6 +24,7 @@
  * @module host-meta
  */
 import { isSessionId, sessionIdVariants } from './session-file.js'
+import { sanitizePublicWarning } from './errors.js'
 
 /**
  * 解析宿主 ctx 上的服务：属性优先（隔离 fiber 下 `ctx.get` 可能不可见），再
@@ -213,8 +214,8 @@ export function noteMetaDegraded(warnings, what, detail) {
  * @returns {void}
  */
 export function noteMetaFailure(warnings, what, error) {
-  const message = String((error && error.message) || error).slice(0, 200)
-  warnings.push(`${what}: ${message}`)
+  const message = String((error && error.message) || error)
+  warnings.push(sanitizePublicWarning(`${what}: ${message}`))
   console.warn('[message-ops] metadata update failed (session files were moved/restored):', what, message)
 }
 

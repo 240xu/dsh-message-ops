@@ -29,6 +29,7 @@
 
 | 日期 | 版本 | 主题 | 报告 |
 | --- | --- | --- | --- |
+| 2026-12-28 | 0.80.20 | 0.4 manager 375px 真机、深色实底 danger 对比度、xproc .stale janitor、host-meta 源头脱敏、缺 storageDomain 降级、核心 fuzz 窗口真假值分歧 | [2026-12-28-0.80.20-dark-manager-stale-fuzz.md](2026-12-28-0.80.20-dark-manager-stale-fuzz.md) |
 | 2026-12-28 | 0.80.19 | 会话级写代际、服务端核心 fuzz（增量被动 marker/非合成 restore/prefix 截断）、0.4 375px 贴条/编辑器 | [2026-12-28-0.80.19-sidgen-corefuzz.md](2026-12-28-0.80.19-sidgen-corefuzz.md) |
 | 2026-12-28 | 0.80.18 | same-flight/回撤守卫、opId 迭代与深度、truncated fail-closed、0.3 剩余 LH 与 danger 对比度 | [2026-12-28-0.80.18-audit18-truncated-coalesce.md](2026-12-28-0.80.18-audit18-truncated-coalesce.md) |
 | 2026-12-27 | 0.80.17 | 回撤贴条并发合并（修 stale 回归）、面板焦点归还触发入口、批量子代理孤儿、opId 指纹 SHA-256/__proto__、真机补验 | [2026-12-27-0.80.17-revert-dock-coalesce-focus.md](2026-12-27-0.80.17-revert-dock-coalesce-focus.md) |

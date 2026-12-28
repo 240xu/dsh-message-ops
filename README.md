@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.19
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.20
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,14 +50,14 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.19**：客户端会话级写代际（无关会话 stage/drop 不再使在途读取与贴条直读失效）、写后回焦复用
-> composer 选择；服务端核心 fuzz 修复增量被动 marker 与全量分歧、非合成窗口恢复记账/step 重开、prefix 截断误报；
-> 0.4 375px 回撤贴条/铅笔编辑器真机无溢出、Esc 焦点归还。详见
-> [验证报告](docs/verification/2026-12-28-0.80.19-sidgen-corefuzz.md)。
+> **最新版本 0.80.20**：0.4 manager 375px 批量确认/归档真机通过（343px、checkbox 门控、Esc 焦点回触发按钮、2 succeeded）；
+> 深色主题实底 danger 按钮对比度修复（75% error + 25% 黑：浅 7.14:1 / 深 5.42:1）；xproc 历史 `.stale-*` 纳入
+> janitor、host-meta 警告源头脱敏、session-data/delete-core 缺 storageDomain 降级；核心 fuzz 修复索引窗口对 falsy
+> data 与全量分歧。详见 [验证报告](docs/verification/2026-12-28-0.80.20-dark-manager-stale-fuzz.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.19 验证报告](docs/verification/2026-12-28-0.80.19-sidgen-corefuzz.md)。
-> 版本摘要按版本倒序 → [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.20 验证报告](docs/verification/2026-12-28-0.80.20-dark-manager-stale-fuzz.md)。
+> 版本摘要按版本倒序 → [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -205,7 +205,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.19
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.20
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -279,7 +279,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.19
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.20
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2360,6 +2360,29 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
 
+## 0.80.20 变更摘要
+
+- **0.4 manager 375px 真机**：选中 2 行 → Archive 确认弹窗 `16..359 w=343`、按钮 195..261/269..341 均在弹窗内、
+  `scrollWidth=375`；Delete selected checkbox 门控（未勾选 Confirm disabled，勾选后 enabled）；真实 Esc 关闭 Archive
+  弹窗后焦点回 `BUTTON.ssm-btn`（Archive）且选中保留；Cancel 后焦点回 Delete selected；确认归档 `POST archive` ×2
+  200 → list 6→4、提示 `2 succeeded, 0 failed`。未发现插件缺陷。
+- **深色危险色对比度**：0.4 暗色 token error-primary `#f25a5a` / label-primary `#f9fafb` / bg `#232324`。
+  实底白字 `.ssm-danger-solid`/`.sdel-dangerSolid`/`.mopsRdDanger`/`.mopsTrashWarn` 原浅色 4.50:1、深色 3.29:1
+  → 改为 75% error + 25% 黑：浅 `#b10e0e` **7.14:1**、深 `#b54444` **5.42:1**（含 hover）；`.ssm-danger`/
+  `.ssm-error`/`.sdel-error`/`.sdel-warn`/`.mopsDanger`/`.mopsAction.danger` 55% 混色实机/公式暗色 7.91–8.38:1。
+  新增 `ui-dark-danger-solid-0.80.20.test.js`（5 条，先 RED 4 fail）。0.4 mobile manager Lighthouse 未执行。
+- **服务端硬化残余**：xproc 历史 `.stale-*`（0.60.0–0.80.7 旧抢占残留）纳入机会式 janitor（同目录本锁前缀、
+  lstat 普通文件、O_NOFOLLOW+fstat dev/ino/mtime、>1h、上限 16、复核后 unlink、错误吞掉）；`host-meta`
+  `noteMetaFailure` 源头套 `sanitizePublicWarning`（原始错误仅 console.warn）；`session-data.readTitles` 与
+  `delete-core.stripProjection` 把 storageDomain 访问器链纳入 try，缺服务/异常时分别空标题降级/返回 false 不再 500。
+  `workbench_session_delete` 无 cwd 授权按公开契约保留（证据同 0.80.14/17）。新增 `server-hard-20.test.js`
+  （6 条，先 RED 6 fail）；聚焦 308 tests：301 pass / 0 fail / 7 既有 skip。`clean-test-residue` 加 `iso-sh20-`/`iso-cf20-`。
+- **核心 fuzz 扩展**：400 固定种子 ×10–18 步真实命令序列（2452 批次）、索引逐帧 40 步、session-file 120 组
+  尾窗/残魔数、20000 组畸形 data 事件对拍；修复 `log-index-cache` 窗口状态机对 falsy 非对象 `data`（`0`/`false`/
+  `""`）与全量 `planNoticeWindow` 分歧（`applyWindowStep` 改 `data?.turn ?? null`，`sameWindow` 合成分支要求
+  openTurn===null），避免索引误抛 409 `session is between steps`。新增 `core-fuzz-20.test.js`（2 条，先 RED）。
+- 集成全量 **1983 tests / 0 fail / 0 skip**（约 70.6s）。
+
 ## 0.80.19 变更摘要
 
 - **客户端会话级写代际**：`00-core.js` 新增 `__panelMessagesSidWriteGen`（LRU≤256 + 淘汰 epoch + 单调序号）；
@@ -2463,7 +2486,7 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
   /`publicWarningOf`/`sanitizePublicWarnings`：损坏条目 purge warnings 的已知 errno 改可操作文案、未知文本替换
   绝对路径/压平控制字符截断（`purgeTrash`/`purgeSessionDirect`/delete/restore 边界统一；`purgeAllTrash` 结构不变）。
 - **xproc janitor**：覆盖 `<锁名>.steal.dead-*` 与 `<锁名>.dead-*`（历史/手工命名），仍限 1h、单次 16、lstat
-  普通文件、O_NOFOLLOW+dev/ino/mtime；`.stale-*` 不触碰；父目录 symlink TOCTOU 记录残余。`workbench_session_delete`
+  普通文件、O_NOFOLLOW+dev/ino/mtime；`.stale-*` 在 0.80.20 起也已纳入机会式 janitor；父目录 symlink TOCTOU 记录残余。`workbench_session_delete`
   按公开描述「仅拒绝非法/未知 id」保留无 cwd 授权（证据与后续建议见报告）。
 - **稳定性/CI**：0.80.14 干净副本 Node24 2 轮、Node22 2 轮全量均 1905/1905、0 fail；6 CPU hog 高负载全量
   1905/1905；双份干净副本 21 高风险文件 ×6 轮（Node24×3+Node22×3）114/114；server-hardening 高负载专项 6 轮
