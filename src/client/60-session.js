@@ -531,6 +531,12 @@
     /** 当前会话的 composer 编辑器（宿主 `[data-composer-seat]` 内）；找不到返回 null。 */
     function composerEditor() {
       try {
+        // 0.80.19：真实 DOM 下复用稳健候选选择（可见/启用/排除面板与对话框，
+        // 同时支持 textarea 与 contenteditable）；旧收藏逻辑只在无 querySelectorAll
+        // 的极简桩/测试里作为兜底。
+        if (typeof document !== 'undefined' && document && typeof document.querySelectorAll === 'function') {
+          return findComposerTextarea()
+        }
         // 0.48.2：composer 在宿主 `[data-composer-seat]` 里（`[data-conversation-content]`
         // 的子节点），**不在** `[data-chat-flow]`（消息列）里 —— 旧实现只在消息列里
         // 找 contenteditable，恒 0 命中 → 发送成功后焦点掉到 body。

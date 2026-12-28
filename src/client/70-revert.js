@@ -707,14 +707,16 @@
             if (__refreshSurface) __refreshSurface(sessionId)
             // F8：本地先摘掉这一行（给即时反馈，且重拉失败时不留下可点的死行）。
             setMarkers(prev => (prev ? prev.filter(m => m.seq !== row.seq) : prev))
-            const restoreGen = __panelMessagesGen
+            // 0.80.19：按会话判断写代际 —— 无关会话的 stage/缓存作废不得跳过本次直读；
+            // 本会话写代际变化（或全局清全部）仍然作废这次直读。
+            const restoreGen = panelMessagesWriteSnapshot(sessionId)
             const restoreReqSeq = reqSeqRef.current
             const fresh = await fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sessionId)).catch(() => null)
             // 0.80.6：等待期间用户可能已切到别的会话；旧会话的 marker 不得写进新会话视图。
             if (!stillCurrent() || bareSessionId(__currentSessionId) !== bareSessionId(sessionId)) return
             // 0.80.18：等待期间又发生写操作/新一轮刷新时，这次直读可能是写前响应：
             // 不得拿过期行表覆盖更新的 markers（由其触发的重拉负责落地）。
-            if (__panelMessagesGen !== restoreGen || reqSeqRef.current !== restoreReqSeq) return
+            if (panelMessagesWriteSnapshot(sessionId) !== restoreGen || reqSeqRef.current !== restoreReqSeq) return
             if (fresh && fresh.ok) setMarkers(activeMarkers(fresh.messages || []))
             else loadRef.current()
           })

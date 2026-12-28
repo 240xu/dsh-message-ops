@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.18
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.19
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,14 +50,14 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.18**：same-flight 读取合并纳入 memo 失效代际、增量降级迁移上下文、RevertDock 直读代际守卫；
-> opId 指纹迭代化+深度上限 64、警告脱敏覆盖 file/UNC/引号、agentRunning 异常 409、级联 truncated fail-closed 409；
-> 0.3 剩余 Lighthouse 全采样（贴条/侧栏删除/manager 批量确认/manager 列表 Mobile 96→100，修复 `.ssm-danger` 对比度）。详见
-> [验证报告](docs/verification/2026-12-28-0.80.18-audit18-truncated-coalesce.md)。
+> **最新版本 0.80.19**：客户端会话级写代际（无关会话 stage/drop 不再使在途读取与贴条直读失效）、写后回焦复用
+> composer 选择；服务端核心 fuzz 修复增量被动 marker 与全量分歧、非合成窗口恢复记账/step 重开、prefix 截断误报；
+> 0.4 375px 回撤贴条/铅笔编辑器真机无溢出、Esc 焦点归还。详见
+> [验证报告](docs/verification/2026-12-28-0.80.19-sidgen-corefuzz.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.18 验证报告](docs/verification/2026-12-28-0.80.18-audit18-truncated-coalesce.md)。
-> 版本摘要按版本倒序 → [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.19 验证报告](docs/verification/2026-12-28-0.80.19-sidgen-corefuzz.md)。
+> 版本摘要按版本倒序 → [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -205,7 +205,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.18
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.19
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -279,7 +279,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.18
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.19
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2359,6 +2359,30 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.19 变更摘要
+
+- **客户端会话级写代际**：`00-core.js` 新增 `__panelMessagesSidWriteGen`（LRU≤256 + 淘汰 epoch + 单调序号）；
+  `setPanelMessagesStage(sid)` / `dropPanelMessages(sid, view)` 仅递增本会话写代际，无 sid 的 `dropPanelMessages()`
+  仍全局递增并清全部；`loadPanelMessages` token/flightContext 纳入本会话写代际与 memoGen，无关会话写不再使在途读取
+  stale 或破坏 same-flight 合并，同会话 stage/drop 仍作废旧读取。`70-revert.js` 恢复直读守卫改用
+  `panelMessagesWriteSnapshot(sessionId)` + `reqSeq`，无关会话写不再跳过直读、同会话写仍跳过。`60-session.js`
+  `composerEditor()` 真实 DOM 复用 `findComposerTextarea()`，写后回焦不落隐藏/面板 contenteditable。新增
+  `client-sidgen-0.80.19.test.js`（11 条，先 RED）；客户端 580 pass。
+- **服务端核心 fuzz 对拍**（`fuzz-server-0.80.19.test.js`，固定种子 120 组，约 320ms）：300 组派生/规划对拍
+  （全量 vs 增量 vs 索引）、80 组 session-file 编解码/截断/位翻、40 组 ops-write 随机命令序列。修复 3 个真实
+  问题：① 增量派生把非 own marker（`source.kind` 非 system*）写成 `{startSeq,endSeq}` 并按 pending 判完成，
+  与全量 `restoreProgressFromIndex` 分歧（增量现区分 own/passive marker，字段与全量一致）；② `ops-write` 非合成
+  窗口（已有打开 turn/step）restore 失败时不补记账、advance step 被拒后不重开 step，重试重复重放（从
+  `plan.turnStep.step` 初始化 `stepOpened` 并允许非合成窗口重开）；③ `readSessionPrefix` 在文件全部读完且帧数
+  恰等于 `maxFrames` 时误报 `truncated:true`（改为仅总帧数更大或未到文件尾读满才标截断）。聚焦 289 tests：
+  283 pass / 0 fail / 6 既有 skip；`clean-test-residue` 加 `iso-cf19-`。
+- **0.4 375px 真机**：回撤贴条展开/丢弃确认（dock 32..336、confirm 44..324，按钮无遮挡，`scrollWidth=375`；
+  真实 Esc 后焦点回 `.mopsRdDiscardLink`）；铅笔编辑器（wrap 87..336，Cancel/Save and send 均视口内，Cancel 后
+  焦点回 `.mopsUserEdit`）。丢弃后 API 仍 `markerCount:1` + 块 hidden/按钮 disabled 为既有 discard 语义（不再恢复），
+  非缺陷。manager 批量确认弹窗 375px、深色主题危险色实机对比度未完成。
+- 集成修复 `ux-batch.test.js` 对 `restoreRow` 的固定 4200 字符切片（sidgen 加长后截断 finally 断言）改为切到
+  `cancelDiscard` 边界；集成全量 **1970 tests / 0 fail / 0 skip**。
 
 ## 0.80.18 变更摘要
 

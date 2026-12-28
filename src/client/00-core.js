@@ -1023,8 +1023,14 @@
       __panelMessagesEntryBytes.set(entry, bytes)
       return bytes
     }
-    /** 作废代数：await 期间发生写操作 → 本次增量基线过期，必须改走全量。 */
+    /** 全局写代际：无 sid 的 dropPanelMessages()（写操作/清全部）递增，所有会话在途读取失效。 */
     var __panelMessagesGen = 0
+    /** 会话级写代际：仅该会话的 stage 变化/缓存作废递增，不牵连其它会话在途读取。 */
+    var __panelMessagesSidWriteGen = new Map()
+    /** 会话写代际 Map 淘汰代际（缺失快照带此值，旧在途令牌必失配）。 */
+    var __panelMessagesSidWriteEvictEpoch = 0
+    /** 会话写代际单调序号：条目淘汰后重建也不会与旧令牌的值重号。 */
+    var __panelMessagesSidWriteSeq = 0
     /** 会话删除代际：无 id 递增全局；指定会话递增该会话，晚到响应据此丢弃。 */
     var __panelMessagesGlobalDeleteGen = 0
     var __panelMessagesSidDeleteGen = new Map()
@@ -1035,6 +1041,27 @@
     var __panelMessagesLatestReq = new Map()
     /** 0.80.17：同 key、同代际的在途读取合并（贴条/注入器/面板并发刷新共享一次请求与结果）。 */
     var __panelMessagesInflight = new Map()
+    const bumpPanelMessagesSidWriteGen = bare => {
+      __panelMessagesSidWriteSeq += 1
+      __panelMessagesSidWriteGen.delete(bare)
+      __panelMessagesSidWriteGen.set(bare, __panelMessagesSidWriteSeq)
+      while (__panelMessagesSidWriteGen.size > PANEL_SID_GEN_MAX) {
+        const oldest = __panelMessagesSidWriteGen.keys().next().value
+        if (oldest === undefined) break
+        __panelMessagesSidWriteGen.delete(oldest)
+        __panelMessagesSidWriteEvictEpoch += 1
+      }
+    }
+    const panelMessagesSidWriteSnapshot = rawSid => {
+      const bare = panelSidKey(rawSid)
+      if (!bare) return 'none'
+      const gen = __panelMessagesSidWriteGen.get(bare)
+      if (gen !== undefined) return 'v:' + gen
+      return 'm:' + __panelMessagesSidWriteEvictEpoch
+    }
+    /** 某会话写代际快照（全局写代际 + 本会话写代际）；直读守卫据此判断是否过期。 */
+    const panelMessagesWriteSnapshot = rawSid =>
+      __panelMessagesGen + '|' + panelMessagesSidWriteSnapshot(rawSid)
     const bumpPanelMessagesSidDeleteGen = bare => {
       const next = (__panelMessagesSidDeleteGen.get(bare) || 0) + 1
       __panelMessagesSidDeleteGen.delete(bare)
@@ -1086,11 +1113,13 @@
      *   贴条/注入器刚拉到的 full 视图快照一起清掉，让注入器退回全量请求）
      */
     const dropPanelMessages = (sid, view) => {
-      __panelMessagesGen += 1
       if (sid === undefined) {
+        __panelMessagesGen += 1
         __panelMessages.clear()
         return
       }
+      const bare = panelSidKey(sid)
+      if (bare) bumpPanelMessagesSidWriteGen(bare)
       const suffix = '|' + barePanelSid(sid)
       for (const key of Array.from(__panelMessages.keys())) {
         if (!key.endsWith(suffix)) continue
@@ -1158,6 +1187,8 @@
         __panelMessagesGlobalDeleteGen += 1
         __panelMessagesSidDeleteGen.clear()
         __panelMessagesSidDeleteEvictEpoch += 1
+        __panelMessagesSidWriteGen.clear()
+        __panelMessagesSidWriteEvictEpoch += 1
         forgetPanelMessagesLatestReq()
         dropPanelMessages()
         invalidateMessagesMemo()
@@ -1186,7 +1217,7 @@
       if (!bare) return
       // 0.80.14：stage 变化也必须作废在途读取，避免写前发起的 /messages 旧响应
       // 落地时把刚更新的 stage 摘要覆盖回 null。
-      __panelMessagesGen += 1
+      bumpPanelMessagesSidWriteGen(bare)
       const suffix = '|' + bare
       const next = stage && typeof stage === 'object' ? { ...stage } : null
       const matched = []
@@ -1298,6 +1329,7 @@
       const key = panelMessagesKey(view, rawSid)
       const flightContextOf = () => [
         __panelMessagesGen,
+        panelMessagesSidWriteSnapshot(sid),
         __panelMessagesGlobalDeleteGen,
         panelMessagesSidDeleteSnapshot(sid),
         __panelReadEpoch,
@@ -1313,16 +1345,20 @@
       const req = recordPanelMessagesReq(key)
       const makeToken = () => ({
         gen: __panelMessagesGen,
+        sidWrite: panelMessagesSidWriteSnapshot(sid),
         globalDelete: __panelMessagesGlobalDeleteGen,
         sidDelete: panelMessagesSidDeleteSnapshot(sid),
         readEpoch: __panelReadEpoch,
+        memoGen: __messagesMemoGen,
         req,
       })
       const isCurrent = token =>
         token.gen === __panelMessagesGen &&
+        token.sidWrite === panelMessagesSidWriteSnapshot(sid) &&
         token.globalDelete === __panelMessagesGlobalDeleteGen &&
         token.sidDelete === panelMessagesSidDeleteSnapshot(sid) &&
         token.readEpoch === __panelReadEpoch &&
+        token.memoGen === __messagesMemoGen &&
         __panelMessagesLatestReq.get(key) === token.req
       const isAbandoned = token =>
         token.globalDelete !== __panelMessagesGlobalDeleteGen ||
@@ -1331,7 +1367,6 @@
       const isSuperseded = token => __panelMessagesLatestReq.get(key) !== token.req
       const first = touchPanelMessages(key)
       const since = first && Number.isSafeInteger(first.cursor) ? first.cursor : null
-      const gen = __panelMessagesGen
       let data = null
       let merged = null
       if (since !== null) {
@@ -1344,7 +1379,7 @@
           data = null
           merged = null
         }
-        const stale = !isCurrent(token) || gen !== __panelMessagesGen
+        const stale = !isCurrent(token)
         const desync = merged !== null && Number.isSafeInteger(data.total) && merged.length !== data.total
         if (data === null || stale || desync) {
           // 新请求已接管该缓存槽，或会话已删除/切走：旧请求不得清缓存或再回退全量。
@@ -1448,6 +1483,7 @@
       getGenerationStats() {
         return {
           textSidGenEntries: __panelTextSidGen.size,
+          messagesSidWriteGenEntries: __panelMessagesSidWriteGen.size,
           messagesSidDeleteGenEntries: __panelMessagesSidDeleteGen.size,
           messagesLatestReqEntries: __panelMessagesLatestReq.size,
           sidGenMax: PANEL_SID_GEN_MAX,
@@ -1459,10 +1495,15 @@
         const bare = panelSidKey(rawSid)
         if (!bare) return null
         if (kind === 'text') return __panelTextSidGen.has(bare) ? __panelTextSidGen.get(bare) : null
+        if (kind === 'messagesWrite' || kind === 'write' || kind === 'messagesSidWrite') {
+          return __panelMessagesSidWriteGen.has(bare) ? __panelMessagesSidWriteGen.get(bare) : null
+        }
         if (kind === 'messagesDelete') {
           return __panelMessagesSidDeleteGen.has(bare) ? __panelMessagesSidDeleteGen.get(bare) : null
         }
         return null
       },
+      /** 某会话写代际快照（全局 + 本会话），测试与观测口。 */
+      panelMessagesWriteSnapshot,
     }
     loadPanelText.__internals = panelCacheInternals

@@ -1017,7 +1017,10 @@ export function readSessionPrefix(file, { maxFrames = 16, initialBytes = 1 << 20
     const found = collectHeaderAndEvents(decompressFrame(buf.subarray(f.start, f.end)).toString('utf8'), events)
     if (!header) header = found.header
   }
-  return { header, events, framesRead, truncated: framesRead >= maxFrames }
+  // 只有确实还有未读帧（全文件已读完但总帧数超过 maxFrames，或窗口外可能还有帧）才算截断；
+  // 恰好读完 maxFrames 帧且已到文件尾时没有越界帧。
+  const truncated = frames.length > framesRead || (frames.length === framesRead && limit < st.size)
+  return { header, events, framesRead, truncated }
 }
 
 /**

@@ -30,7 +30,7 @@
  * @module dsh-message-ops/derived-incremental
  */
 
-import { MAX_SPAN, buildRestoreIndex, restoreProgressFromIndex } from './ops-core.js'
+import { MAX_SPAN, buildRestoreIndex, isOwnMarkerEvent, restoreProgressFromIndex } from './ops-core.js'
 import {
   computeShadowAttribution,
   expandEditSourceSeqs,
@@ -380,12 +380,23 @@ function applyInternal(derived, batch, ctx) {
   // 行按 seq 严格递增（见 buildState 的校验），分组用二分查行，不建 seq→row 索引表。
   const rowsForGrouping = derived.messages.concat(batchRows)
   const markerProgress = new Map(state.markers)
+  const oldMarkerRowSeqs = state.markerRowSeqs
+  const oldPassiveMarkerSeqs = state.passiveMarkerSeqs instanceof Set ? state.passiveMarkerSeqs : new Set()
   const newMarkers = []
+  const newPassiveSeqs = new Set()
   for (const e of batch) {
     if (!readReplaceOp(e)) continue
     // edit marker 不是回撤/删除 marker：不得进入 markers/markerRowSeqs/newMarkers，
     // 也不得获得 restoreComplete/pendingTurns/committed 补丁。
     if (!looksLikeOwnMarker(e)) continue
+    // 0.80.19：listMessages 按 looksLikeOwnMarker 把行标成 marker=true，但全量派生
+    // 的 restoreProgressFromIndex 经过 isOwnMarkerEvent（message.source.kind 必须是
+    // system*）后返回 null，只写 restoreComplete=false/pendingTurns=[] 且保留
+    // listMessages 的 range {start,end}。增量必须同判，否则半合法 marker 会分歧。
+    if (!isOwnMarkerEvent(e)) {
+      newPassiveSeqs.add(e.seq)
+      continue
+    }
     const range = readReplaceOp(e)
     // 与 markerShadowedSeqs 同口径：遮蔽集优先，判定不了才退回数值区间；反向按
     // sourceEventSeqs 读侧宽松展开（pair/去重/预算；畸形条目忽略）。
@@ -478,6 +489,7 @@ function applyInternal(derived, batch, ctx) {
   // ── 8. 被新 marker 取代（superseded）的旧 marker ──
   // 判据同 supersededByMarker：后续 replace 的**节点序**遮蔽集包含该 marker 且 >1 个节点。
   const newMarkerSeqs = new Set(newMarkers.map(m => m.seq))
+  const newMarkerRowSeqs = new Set([...newMarkerSeqs, ...newPassiveSeqs])
   const supersededAdds = new Set()
   for (const e of batch) {
     if (!readReplaceOp(e)) continue
@@ -485,7 +497,7 @@ function applyInternal(derived, batch, ctx) {
     if (!Array.isArray(shadowedList) || shadowedList.length <= 1) continue
     for (const q of shadowedList) {
       if (!Number.isSafeInteger(q) || q >= e.seq) continue
-      if (state.markerRowSeqs.has(q) || newMarkerSeqs.has(q)) supersededAdds.add(q)
+      if (oldMarkerRowSeqs.has(q) || oldPassiveMarkerSeqs.has(q) || newMarkerRowSeqs.has(q)) supersededAdds.add(q)
     }
   }
 
@@ -493,7 +505,7 @@ function applyInternal(derived, batch, ctx) {
   // 旧派生的 committed 已正确；批次里的真实输入只会把 seq 更小的未提交 marker 翻成 true。
   const committedAdds = new Set()
   if (maxRealUserSeq >= 0) {
-    for (const seq of state.markerRowSeqs) {
+    for (const seq of [...oldMarkerRowSeqs, ...oldPassiveMarkerSeqs]) {
       const row = findRowBySeq(derived.messages, seq)
       if (row && row.committed !== true && seq < maxRealUserSeq) committedAdds.add(seq)
     }
@@ -514,7 +526,9 @@ function applyInternal(derived, batch, ctx) {
       pendingTurns: groupPendingTurns(entry.pending, rowsForGrouping),
     })
   }
-  for (const seq of supersededAdds) if (state.markerRowSeqs.has(seq)) addPatch(seq, { superseded: true })
+  for (const seq of supersededAdds) {
+    if (oldMarkerRowSeqs.has(seq) || oldPassiveMarkerSeqs.has(seq)) addPatch(seq, { superseded: true })
+  }
   for (const seq of committedAdds) addPatch(seq, { committed: true })
   for (const m of newMarkers) {
     const row = batchRowBySeq.get(m.seq)
@@ -526,6 +540,16 @@ function applyInternal(derived, batch, ctx) {
     row.pendingTurns = groupPendingTurns(entry.pending, rowsForGrouping)
     row.committed = maxRealUserSeq > m.seq
     if (supersededAdds.has(m.seq)) row.superseded = true
+  }
+  for (const seq of newPassiveSeqs) {
+    const row = batchRowBySeq.get(seq)
+    if (!row) fail('passive marker event has no derived row', { seq })
+    // 全量 deriveFromEvents 对 restoreProgress=null 的 marker 行只写这两个字段；
+    // range 保持 listMessages 的 {start,end}（或 null），不改成 {startSeq,endSeq}。
+    row.restoreComplete = false
+    row.pendingTurns = []
+    row.committed = maxRealUserSeq > seq
+    if (supersededAdds.has(seq)) row.superseded = true
   }
 
   // ── 11. 组装新派生：messages / shadowed / turnEndSeq / sessionTitle ──
@@ -606,7 +630,8 @@ function applyInternal(derived, batch, ctx) {
     foldExpansionUsed: foldExpansionBudget.used,
     shadowExpansionUsed: shadowExpansionBudget.used,
     markers: markersTouched || newMarkers.length > 0 ? markerProgress : state.markers,
-    markerRowSeqs: newMarkerSeqs.size ? new Set([...state.markerRowSeqs, ...newMarkerSeqs]) : state.markerRowSeqs,
+    markerRowSeqs: newMarkerSeqs.size ? new Set([...oldMarkerRowSeqs, ...newMarkerSeqs]) : oldMarkerRowSeqs,
+    passiveMarkerSeqs: newPassiveSeqs.size ? new Set([...oldPassiveMarkerSeqs, ...newPassiveSeqs]) : oldPassiveMarkerSeqs,
     editShadowed: nextEditShadowed,
     ownShadowed: nextOwnShadowed,
     title: title ?? null,
@@ -685,10 +710,21 @@ function buildState(derived, events) {
   // 每个自有 marker 的进度必须与事件流逐项对上：complete / pendingTurns / range。
   const markers = new Map()
   const markerRowSeqs = new Set()
+  const passiveMarkerSeqs = new Set()
   for (const row of derived.messages) {
     if (!row || row.marker !== true) continue
     const seq = row.seq
     if (!Number.isSafeInteger(seq)) fail('marker row seq must be a safe integer', { seq })
+    const markerEventForIdentity = index.bySeq.get(seq)
+    if (markerEventForIdentity && !isOwnMarkerEvent(markerEventForIdentity)) {
+      // 半合法 marker（message.source 非 system*）：全量派生只给空恢复进度。
+      if (row.restoreComplete !== false) fail('passive marker restoreComplete disagrees with ctx.events', { seq })
+      if (!Array.isArray(row.pendingTurns) || row.pendingTurns.length !== 0) {
+        fail('passive marker pendingTurns disagrees with ctx.events', { seq })
+      }
+      passiveMarkerSeqs.add(seq)
+      continue
+    }
     const progress = restoreProgressFromIndex(index, seq)
     if (!progress) fail('marker row has no derivable restore progress', { seq })
     if ((row.restoreComplete === true) !== progress.complete) fail('derived restoreComplete disagrees with ctx.events', { seq })
@@ -733,6 +769,7 @@ function buildState(derived, events) {
     shadowExpansionUsed: shadowUsed,
     markers,
     markerRowSeqs,
+    passiveMarkerSeqs,
     editShadowed: attribution.editShadowed,
     ownShadowed: attribution.ownShadowed,
     title: title ?? null,

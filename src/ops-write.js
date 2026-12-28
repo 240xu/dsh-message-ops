@@ -203,6 +203,20 @@ export function applyScriptLive(session, script, state = {}) {
   // step/start 失败时 stepOpened 已是 null，但失败前落盘的重放副本仍需记账；
   // 宿主只接受带**打开 step** 的 system/message，所以 catch 会按这个坐标重开一次。
   if (!('pendingStep' in state)) state.pendingStep = null
+  // 0.80.19：非合成窗口（会话已有打开的真实 turn/step）没有 preamble 的 step/start，
+  // stepOpened 必须从计划里的初始 step 起算 —— 否则中途失败时记账 notice 无从取得
+  // 开放 step，已落盘的重放副本不会被记账（重试会重复重放）。
+  if (
+    state.stepOpened === null &&
+    script.kind === 'restore' &&
+    script.win &&
+    script.win.synthetic === false &&
+    script.plan &&
+    script.plan.turnStep &&
+    typeof script.plan.turnStep.step === 'number'
+  ) {
+    state.stepOpened = script.plan.turnStep.step
+  }
   // 0.39.5（srv-audit D2）：postamble 被引擎拒绝时不能谎报 closed=true —— 日志会停在
   // 「turn/step 开、无闭合」，宿主下一次真实轮次后整份日志不可加载。失败明细进
   // state.closeFailures，调用方据此**不推进 turn 游标**并向上报 partial。
@@ -307,7 +321,7 @@ export function applyScriptLive(session, script, state = {}) {
     if (
       script.kind === 'restore' &&
       accountingStep === null &&
-      state.windowOpened &&
+      (state.windowOpened || (script.win && script.win.synthetic === false)) &&
       state.replayedSeqs.length > 0 &&
       !state.accountingWritten &&
       state.pendingStep

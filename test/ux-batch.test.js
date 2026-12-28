@@ -34,7 +34,9 @@ test('贴条：无待恢复行时不渲染空列表', () => {
 test('贴条：restoring 只在 finally 复位（重拉窗口内不能重复点）', () => {
   const start = src.indexOf('const restoreRow = row =>')
   assert.ok(start > 0, '找不到 restoreRow')
-  const body = src.slice(start, start + 4200)
+  const end = src.indexOf('const cancelDiscard = () =>', start)
+  assert.ok(end > start, '找不到 restoreRow 的结束边界')
+  const body = src.slice(start, end)
   const finallyAt = body.indexOf('.finally(')
   const thenPart = body.slice(0, finallyAt)
   const finallyPart = body.slice(finallyAt)
