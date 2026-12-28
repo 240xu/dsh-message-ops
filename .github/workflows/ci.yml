@@ -68,9 +68,11 @@ jobs:
       matrix:
         include:
           - host: '0.3.0-rc.3'
+            leg: '0.3'
             cordis: '4.2.1'
             cordisPlugins: '1.2.1'
           - host: '0.4.0-alpha.1'
+            leg: '0.4'
             # dsh-* 0.4 packages peer-depend on cordis-plugin-* ~1.2.2-alpha.3;
             # unpinned npm peer resolution floated to alpha.4, which required
             # cordis ~4.2.2-alpha.4. Pin the plugin family to the matching alpha.
@@ -87,25 +89,21 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.npm
-          key: npm-host-${{ runner.os }}-${{ matrix.host }}-${{ matrix.cordis }}-${{ matrix.cordisPlugins }}-v1
+          key: npm-host-${{ runner.os }}-${{ matrix.host }}-${{ matrix.cordis }}-${{ matrix.cordisPlugins }}-${{ hashFiles(format('.github/ci-host/{0}/package-lock.json', matrix.leg)) }}-v1
       - name: Install DSH host (contract-test subset)
         # Full @deepseek-ai/dsh installs ~660 packages / ~860MB; the contract tests
         # only need the session/format/lease/boot packages (~64 packages / ~35MB).
         # The install prefix is DSH_HOST (findHost expects <root>/node_modules/@deepseek-ai/...).
+        # .github/ci-host/<leg>/ pins the root dependencies and their full transitive
+        # tree (Lockfile v3 + integrity); npm ci refuses to resolve anything else.
+        # Regenerate lockfiles with scripts/update-ci-host-lockfiles.mjs after a pin bump.
         run: |
           host_dir="$RUNNER_TEMP/dsh-host"
-          npm install --prefix "$host_dir" --no-audit --no-fund --ignore-scripts \
-            "@deepseek-ai/cordis@${{ matrix.cordis }}" \
-            "@deepseek-ai/cordis-plugin-group@${{ matrix.cordisPlugins }}" \
-            "@deepseek-ai/cordis-plugin-loader@${{ matrix.cordisPlugins }}" \
-            "@deepseek-ai/cordis-plugin-include@${{ matrix.cordisPlugins }}" \
-            "@deepseek-ai/dsh-session@${{ matrix.host }}" \
-            "@deepseek-ai/dsh-session-store@${{ matrix.host }}" \
-            "@deepseek-ai/dsh-session-data@${{ matrix.host }}" \
-            "@deepseek-ai/dsh-session-format-catalog@${{ matrix.host }}" \
-            "@deepseek-ai/dsh-session-format-v3-to-v4@${{ matrix.host }}" \
-            "@deepseek-ai/dsh-session-persistence-jsonl@${{ matrix.host }}" \
-            "@deepseek-ai/dsh-app-boot@${{ matrix.host }}"
+          rm -rf "$host_dir"
+          mkdir -p "$host_dir"
+          cp ".github/ci-host/${{ matrix.leg }}/package.json" "$host_dir/package.json"
+          cp ".github/ci-host/${{ matrix.leg }}/package-lock.json" "$host_dir/package-lock.json"
+          npm ci --prefix "$host_dir" --no-audit --no-fund --ignore-scripts
           echo "DSH_HOST=$host_dir" >> "$GITHUB_ENV"
       - name: Verify DSH_HOST discovery
         run: |

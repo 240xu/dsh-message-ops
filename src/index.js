@@ -4239,7 +4239,8 @@ async function authorizeToolTarget(exec, sessionId) {
   if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId', 400)
   const { logPath } = pickSessionDir(sessionId)
   const header = readSessionHeader(logPath)
-  if (typeof header.cwd === 'string' && header.cwd !== caller) {
+  // 与宿主 headerAuthorized 同口径：目标 header 没有 cwd（非字符串）也不得放行。
+  if (typeof header.cwd !== 'string' || header.cwd !== caller) {
     throw new OpsError(
       'target session belongs to another workspace; only sessions whose cwd equals this agent\'s cwd can be read or changed here',
       403,

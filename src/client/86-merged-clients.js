@@ -609,7 +609,7 @@
 .ssm-tabpanel{display:contents}
 .ssm-tab{border:0;background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font:inherit;font-size:13px;line-height:18px;padding:6px 10px;border-bottom:2px solid transparent;border-radius:8px 8px 0 0;cursor:pointer}
 @media (hover:hover){.ssm-tab:hover{color:var(--dsw-alias-label-primary,#0f1115);background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12))}}
-.ssm-tab.on{color:var(--dsw-accent-strong,#4d6bfe);border-bottom-color:var(--dsw-accent-strong,#4d6bfe);background:transparent}
+.ssm-tab.on{color:var(--dsw-alias-label-primary,#0f1115);border-bottom-color:var(--dsw-accent-strong,#4d6bfe);background:transparent}
 .ssm-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-height:28px}
 .ssm-view{display:inline-flex;gap:2px;background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12));border-radius:8px;padding:2px}
 .ssm-view button{border:0;background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font:inherit;font-size:12px;line-height:18px;padding:3px 10px;border-radius:6px;cursor:pointer}
@@ -634,7 +634,7 @@
 .ssm-check{min-width:16px;height:auto;flex:none;display:inline-flex;align-items:center;justify-content:center}
 .ssm-check input{width:14px;height:14px;margin:0;cursor:pointer;accent-color:var(--dsw-accent-strong,#4d6bfe)}
 .ssm-badge{flex:none;font-size:11px;line-height:16px;padding:1px 6px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);color:var(--dsw-alias-label-secondary,#61666b);white-space:nowrap}
-.ssm-badge.current{border-color:var(--dsw-accent-strong,#4d6bfe);color:var(--dsw-accent-strong,#4d6bfe)}
+.ssm-badge.current{border-color:var(--dsw-accent-strong,#4d6bfe);color:var(--dsw-alias-label-primary,#0f1115)}
 .ssm-badge.sub{border-style:dashed}
 .ssm-titleCell{flex:1;min-width:0;display:flex;flex-direction:row;align-items:center;gap:5px;cursor:pointer}
 .ssm-titleCell:focus-visible{outline:2px solid var(--dsw-accent-strong,#4d6bfe);outline-offset:2px;border-radius:4px}
@@ -1699,7 +1699,6 @@
                       role: 'button',
                       tabIndex: 0,
                       'aria-expanded': titleOpen,
-                      'aria-label': title,
                       onKeyDown: (event) => {
                         if (event.key !== 'Enter' && event.key !== ' ') return
                         event.preventDefault()

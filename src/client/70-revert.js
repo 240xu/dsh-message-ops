@@ -269,13 +269,11 @@
         }
         // markers 全部消失时头部/贴条均已卸载：只有焦点确实随重试按钮消失
         // （body / 原按钮）才归还 composer；用户正在其它控件输入时不抢焦点。
-        if (typeof document === 'undefined' || !document || typeof document.querySelector !== 'function') return
         const active = document.activeElement
         const lost = !active || active === document.body || active === retryRef.current
         if (!lost) return
-        const composer =
-          document.querySelector('textarea:not([disabled])') || document.querySelector('textarea')
-        if (composer && !composer.disabled && typeof composer.focus === 'function') composer.focus()
+        const composer = findComposerTextarea()
+        if (composer && typeof composer.focus === 'function') composer.focus()
       }, [loadError, retrying, markersRenderable])
 
       // 0.33.3：把会话切换广播出去。面板是独立 slot（拿不到 sessionId），没有这个

@@ -29,6 +29,7 @@
 
 | 日期 | 版本 | 主题 | 报告 |
 | --- | --- | --- | --- |
+| 2026-12-27 | 0.80.14 | 0.4 Lighthouse/a11y 与 danger 对比度、批量端点/工具/xproc 审计、客户端代际封顶与 composer 回焦、CI 双 leg lockfile | [2026-12-27-0.80.14-a11y-batch-tools-ci-lock.md](2026-12-27-0.80.14-a11y-batch-tools-ci-lock.md) |
 | 2026-12-27 | 0.80.13 | 客户端在途缓存/text 守卫、Trash chip 回焦刷新、0.4 批量/locale 真机、服务端 FIFO/symlink/0字节修复、测试稳健化 | [2026-12-27-0.80.13-tests-footprint-cache-guards.md](2026-12-27-0.80.13-tests-footprint-cache-guards.md) |
 | 2026-12-27 | 0.80.12 | 自动提交失败计数代际去重（修 Node 22 CI D3 变体偶发失败） | [2026-12-27-0.80.12-auto-commit-generation.md](2026-12-27-0.80.12-auto-commit-generation.md) |
 | 2026-12-27 | 0.80.11 | 0.3/0.4 真机收尾与 Trash chip、管理端 GET body/错误映射/xproc 清理、缓存预算审计、多轮测试与端点闸回归 | [2026-12-27-0.80.11-real-ui-closeout-edge.md](2026-12-27-0.80.11-real-ui-closeout-edge.md) |

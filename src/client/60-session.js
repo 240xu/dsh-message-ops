@@ -548,6 +548,79 @@
       }
     }
 
+    /** 元素是否位于宿主聊天 composer 区域（稳定属性优先）。 */
+    function isComposerRegion(el) {
+      let node = el
+      while (node && node.nodeType === 1) {
+        if (node.hasAttribute) {
+          if (
+            node.hasAttribute('data-composer-seat') ||
+            node.hasAttribute('data-composer') ||
+            node.hasAttribute('data-conversation-content')
+          ) {
+            return true
+          }
+        }
+        node = node.parentElement
+      }
+      return false
+    }
+
+    /** 可回焦的 textarea：可见、启用，且不在插件面板/对话框/隐藏或 inert 子树内。 */
+    function isUsableComposerTextarea(el) {
+      if (!el || el.nodeType !== 1) return false
+      if (String(el.tagName || '').toUpperCase() !== 'TEXTAREA') return false
+      if (el.disabled === true || (el.hasAttribute && el.hasAttribute('disabled'))) return false
+      let node = el
+      while (node && node.nodeType === 1) {
+        if (node.hidden === true) return false
+        if (node.hasAttribute) {
+          if (node.hasAttribute('hidden') || node.hasAttribute('inert')) return false
+          if (node.getAttribute('aria-hidden') === 'true') return false
+        }
+        const cls = ' ' + String(node.className || (node.getAttribute && node.getAttribute('class')) || '') + ' '
+        if (cls.indexOf(' mopsPanel ') >= 0) return false
+        const role = node.getAttribute ? node.getAttribute('role') : null
+        if (role === 'dialog' || role === 'alertdialog') return false
+        const style = node.style
+        if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse')) {
+          return false
+        }
+        if (typeof node.getClientRects === 'function') {
+          try {
+            if (node.getClientRects().length === 0) return false
+          } catch {
+            /* 布局信息读取失败时不据此否决候选 */
+          }
+        }
+        node = node.parentElement
+      }
+      return true
+    }
+
+    /**
+     * 0.80.14：稳健选择回焦 textarea。
+     * 旧实现取页面首个 textarea，可能命中插件面板内/隐藏/禁用/其它插件的输入框。
+     * 现在跳过不可用与 `.mopsPanel`/`[role=dialog]`/`[aria-hidden=true]`/`[inert]` 子树，
+     * 优先聊天 composer 区域（`[data-composer-seat]`/`[data-conversation-content]`），
+     * 找不到可用目标时返回 null（调用方不强行聚焦）。
+     */
+    function findComposerTextarea() {
+      try {
+        if (typeof document === 'undefined' || !document || typeof document.querySelectorAll !== 'function') return null
+        const all = Array.from(document.querySelectorAll('textarea'))
+        let fallback = null
+        for (const el of all) {
+          if (!isUsableComposerTextarea(el)) continue
+          if (isComposerRegion(el)) return el
+          if (!fallback) fallback = el
+        }
+        return fallback
+      } catch (e) {
+        return null
+      }
+    }
+
     /** 把焦点送回输入框：回撤/发送后那一行会被重建，焦点本来会掉到 body。 */
     function focusComposer() {
       try {

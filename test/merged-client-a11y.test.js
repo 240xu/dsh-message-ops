@@ -316,3 +316,25 @@ test('SidebarDeleteMenuItem：可选 hook 由固定包装组件无条件调用�
   const noSessions = bodyOf('SidebarDeleteMenuWithoutSessions')
   assert.doesNotMatch(noSessions, /useSessions\s*\(/, '无 sessions 包装组件不得调用缺失的 hook')
 })
+
+test('manager：标题按钮名称覆盖可见会话 id；选中 tab 与 Current 徽标文字满足 AA 对比度', async () => {
+  const timers = quarantineTimers()
+  const h = mountClient(src, { fetch: managerBackend({ rows: sampleRows }) })
+  try {
+    h.document.documentElement = { lang: 'en-US' }
+    h.mount(h.componentBySlot('settings.section', 'session-manager'), {})
+    await h.settle()
+    const cells = h.findAll(n => n.props && n.props.className === 'ssm-titleCell')
+    assert.ok(cells.length > 0, '必须渲染会话标题按钮')
+    for (const cell of cells) {
+      const label = cell.props['aria-label']
+      assert.ok(label === undefined || label.includes('session-a'), 'aria-label 不得省略可见会话 id（避免 label-content-name-mismatch）')
+    }
+    const mgr = readFileSync(new URL('../src/merged/manager/client.js', import.meta.url), 'utf8')
+    assert.match(mgr, /\.ssm-tab\.on\{color:var\(--dsw-alias-label-primary,#0f1115\);border-bottom-color:var\(--dsw-accent-strong,#4d6bfe\)/, '选中 tab 文字需用 label-primary（#4d6bfe on #fff 仅 4.33:1）')
+    assert.match(mgr, /\.ssm-badge\.current\{border-color:var\(--dsw-accent-strong,#4d6bfe\);color:var\(--dsw-alias-label-primary,#0f1115\)\}/, 'Current 徽标文字需用 label-primary（AA 4.5:1）')
+  } finally {
+    h.dispose()
+    timers.restore()
+  }
+})

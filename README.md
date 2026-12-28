@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.13
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.14
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,15 +50,15 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.13**：客户端在途请求守卫（全量 `/messages` 代次、`/text` 删除/切会话晚到丢弃、RevertDock
-> 焦点回退）；直连 API 删除后 Trash chip 回焦/可见性刷新（3s 节流）；0.4 合并 manager 批量归档/取消归档/
-> 批量删除、中文 locale、失败文案与弹窗焦点归还真机验证；服务端修复 FIFO 阻塞、stage 清扫 symlink 写穿、
-> manifest 0 字节写死循环、管理端 415 CL0 误关连接、自动提交失败 Map 残留；测试硬预算多轮/CPU 时间稳健化
-> 与 Node 22 多帧 zstd 测试修复。详见 [验证报告](docs/verification/2026-12-27-0.80.13-tests-footprint-cache-guards.md)。
+> **最新版本 0.80.14**：0.4 Lighthouse/a11y 审计修复（manager 选中 tab/徽标对比度与标题可访问名称；danger 按钮
+> 文本向 label-primary 混 55%，浅/深主题 ≥9:1）；批量端点逐项错误脱敏、sessionId 双拼写归一、message_ops
+> 目标无 cwd 拒绝、workbench_session_delete 错误脱敏、xproc `.steal.dead-*` 安全清扫；客户端代际 Map LRU
+> 封顶（含淘汰 epoch 防旧响应写回）与 composer 回焦选择；CI host-contract 双 leg package-lock + `npm ci`
+> 可复现。详见 [验证报告](docs/verification/2026-12-27-0.80.14-a11y-batch-tools-ci-lock.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.13 验证报告](docs/verification/2026-12-27-0.80.13-tests-footprint-cache-guards.md)。
-> 版本摘要按版本倒序 → [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.14 验证报告](docs/verification/2026-12-27-0.80.14-a11y-batch-tools-ci-lock.md)。
+> 版本摘要按版本倒序 → [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -206,7 +206,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.13
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.14
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -280,7 +280,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.13
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.14
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2360,6 +2360,32 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.14 变更摘要
+
+- **a11y/Lighthouse（0.4 真机）**：manager 选中 tab / Current 徽标文字由 accent-strong（#4d6bfe 白底 4.33:1）
+  改 `label-primary`（保留 accent 下划线/边框）；移除 `.ssm-titleCell` `aria-label` 让可访问名称由可见标题+id
+  计算（修 `label-content-name-mismatch`）；新增 `merged-client-a11y` 断言。danger 按钮文本（`Hide this` 4.49:1）
+  在 @supports color-mix 下与 `label-primary` 混 55%（浅 9.72:1、深 9.25:1），新增
+  `test/client-danger-contrast.test.js`。0.4 快照分数：消息面板初始 100、Trash 空 100、侧栏删除弹窗 100、
+  编辑器 98、贴条 95、manager 修复前 93/96；0.3 未采样，修复后未重跑 Lighthouse。
+- **批量端点/agent tools/xproc 审计**：`session-batch`/`session-trash` 逐项失败统一 `publicErrorOf`（原先
+  `delete-batch` 等回显绝对路径）；`normalizeBatchItems` 与内部计数按 `canonicalSessionId` 归一
+  （`session-<uuid>` 与裸 uuid 去重/建键，行内仍回显原值）；`message_ops` 目标 header 无 cwd/非字符串改为 403
+  （与宿主 `headerAuthorized` 同口径）；`workbench_session_delete` 错误经公共投影
+  `delete failed (<status>): <public>`；xproc 新增 `sweepDeadXprocClaims()` 机会式清理本日志锁前缀的陈旧
+  `.steal.dead-*`（lstat 普通文件、O_NOFOLLOW 打开核对 dev/ino/mtime、>1h、单次上限 16、错误吞掉），
+  `.steal` 协议不变。新增 `server-audit-0.80.14.test.js`（5 条）。
+- **客户端尾项**：per-session 文本/删除代际 Map LRU 上限 256，新增淘汰 epoch（`v:<gen>`/`m:<epoch>`）防止
+  「记录→删除→淘汰→缺失」让旧在途 `/messages`/`/text` 写回；删除时清理 `latestReq`；`setPanelMessagesStage`
+  递增全局代际（修复 stage 更新被旧在途响应覆盖）；`findComposerTextarea()` 跳过 disabled/hidden/面板/对话框/
+  inert/aria-hidden 候选并优先 composer 区域，无目标不聚焦。新增 `client-residual-0.80.14.test.js`（8 条）。
+- **CI 可复现**：新增 `.github/ci-host/{0.3,0.4}/{package.json,package-lock.json}`（lockfileVersion 3、
+  88 包、全 registry.npmjs.org + sha512 integrity）、`.github/ci-host/README.md`、`scripts/update-ci-host-lockfiles.mjs`；
+  workflow host-contract 改为复制 leg 文件后 `npm ci --prefix "$host_dir" --no-audit --no-fund --ignore-scripts`，
+  cache key 含 lockfile hash；新增 `test/ci-host-lockfile.test.js`（7 条离线校验）。本地全新 `npm ci`：0.3/0.4
+  各 64 包 4–5s，host-contract 75/75、0.4 兼容 4/4。`clean-test-residue` 加 `iso-sa14-`。
+- 集成全量 **1905 tests / 0 fail / 0 skip**（约 47.2s）。
 
 ## 0.80.13 变更摘要
 

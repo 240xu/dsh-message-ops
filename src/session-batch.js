@@ -17,9 +17,15 @@ import { OpsError } from './ops-core.js'
 import { isSessionId } from './session-file.js'
 import { buildLineageIndex, subagentDescendantsOf } from './session-cascade.js'
 import { deleteSessionToTrash, purgeSessionDirect, restoreTrash, preflightCascadeRoot, preflightCascadeChildren } from './session-trash.js'
+import { errorStatusOf, publicErrorOf } from './errors.js'
 
 /** 单次批量删除的条目上限。 */
 export const MAX_BATCH_ITEMS = 200
+
+/** 两种 sessionId 拼写（`uuid` / `session-<uuid>`）归一成同一个键。 */
+function canonicalSessionId(sessionId) {
+  return typeof sessionId === 'string' && sessionId.startsWith('session-') ? sessionId.slice('session-'.length) : sessionId
+}
 
 /** 已永久删除子代理的不可逆部分成功说明（仅 purge 级联会用到）。 */
 function purgedNote(purgedChildren) {
@@ -48,8 +54,9 @@ export function normalizeBatchItems(raw) {
     if (!isSessionId(sessionId)) throw new OpsError('invalid sessionId in items', 400)
     const expectedTitle = typeof item.expectedTitle === 'string' ? item.expectedTitle : ''
     if (!expectedTitle) throw new OpsError('invalid expectedTitle in items', 400)
-    if (seen.has(sessionId)) continue
-    seen.add(sessionId)
+    const key = canonicalSessionId(sessionId)
+    if (seen.has(key)) continue
+    seen.add(key)
     out.push({ sessionId, expectedTitle })
   }
   return out
@@ -88,7 +95,7 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
   const results = []
   const deleted = new Set()
   const checked = new Set()
-  const requested = new Set(items.map(item => item.sessionId))
+  const requested = new Set(items.map(item => canonicalSessionId(item.sessionId)))
   /** @type {Map<string, {state:'deleted'|'failed'|'skipped'|'degraded', deferred?:boolean}>} */
   const outcomes = new Map()
 
@@ -100,8 +107,9 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
 
   /** 删除一个会话并把结果归入三类之一。 */
   const removeOne = async (sessionId, expectedTitle, extra) => {
-    if (checked.has(sessionId)) return null
-    checked.add(sessionId)
+    const key = canonicalSessionId(sessionId)
+    if (checked.has(key)) return null
+    checked.add(key)
     try {
       // 0.70.0：`mode:'purge'` 时永久删除（不进回收站）；级联子会话也用同一模式，
       // 否则「父被永久删、子进了回收站」这种半语义最让人困惑。
@@ -129,14 +137,14 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
           ...(extra.cascadeOf ? { cascadeOf: extra.cascadeOf } : {}),
           ...(extra.role ? { role: extra.role } : {}),
         }
-        outcomes.set(sessionId, { state: 'failed' })
+        outcomes.set(key, { state: 'failed' })
         record(sessionId, row)
         return row
       }
       const degradedRoot = purge && Boolean(out.degraded) && !(extra && extra.cascadeOf)
-      if (!degradedRoot) deleted.add(sessionId)
+      if (!degradedRoot) deleted.add(key)
       const deferred = !purge && out.deferred === true
-      outcomes.set(sessionId, degradedRoot ? { state: 'degraded' } : { state: 'deleted', ...(deferred ? { deferred: true } : {}) })
+      outcomes.set(key, degradedRoot ? { state: 'degraded' } : { state: 'deleted', ...(deferred ? { deferred: true } : {}) })
       const row = {
         sessionId,
         ok: true,
@@ -150,15 +158,17 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
       return record(sessionId, row)
     } catch (error) {
       // 单条失败不影响其它条目：状态码与文案沿用单条删除的（409 运行中 / 404 不存在 …）。
+      const status = errorStatusOf(error)
+      const pub = publicErrorOf(error, status, 'batch delete item')
       const row = {
         sessionId,
         ok: false,
-        status: error && Number.isSafeInteger(error.status) ? error.status : 500,
-        error: String((error && error.message) || error),
+        status,
+        error: pub.error,
         ...(extra && extra.cascadeOf ? { cascadeOf: extra.cascadeOf } : {}),
         ...(extra && extra.role ? { role: extra.role } : {}),
       }
-      outcomes.set(sessionId, { state: 'failed' })
+      outcomes.set(key, { state: 'failed' })
       return record(sessionId, row)
     }
   }
@@ -176,14 +186,15 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
           row.restored = true
           delete row.trashId
         }
-        if (requested.has(item.sessionId)) {
+        const key = canonicalSessionId(item.sessionId)
+        if (requested.has(key)) {
           // 该子代理同时也是用户显式请求的条目：恢复回磁盘后必须按它自己的请求
           // 重新执行，不能因为曾被级联处理过（checked/deleted）就静默 skipped。
-          deleted.delete(item.sessionId)
-          checked.delete(item.sessionId)
-          outcomes.delete(item.sessionId)
+          deleted.delete(key)
+          checked.delete(key)
+          outcomes.delete(key)
         } else {
-          outcomes.set(item.sessionId, { state: 'skipped' })
+          outcomes.set(key, { state: 'skipped' })
         }
       } catch {
         failures.push(item.sessionId)
@@ -193,8 +204,9 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
   }
 
   for (const item of items) {
+    const itemKey = canonicalSessionId(item.sessionId)
     // 已经作为别人的级联后代删掉的根，不再重复处理。
-    if (deleted.has(item.sessionId) || checked.has(item.sessionId)) continue
+    if (deleted.has(itemKey) || checked.has(itemKey)) continue
     if (!cascade) {
       await removeOne(item.sessionId, item.expectedTitle, { role: 'root' })
       continue
@@ -214,12 +226,12 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
         }
         preflightCascadeChildren(ctx, lineage.descendants, { mode })
       } catch (error) {
-        const status = error && Number.isSafeInteger(error.status) ? error.status : 500
-        const message = error && error.message ? error.message : String(error)
-        if (!checked.has(item.sessionId)) {
-          checked.add(item.sessionId)
-          outcomes.set(item.sessionId, { state: 'failed' })
-          record(item.sessionId, { sessionId: item.sessionId, ok: false, status, error: message, role: 'root' })
+        const status = errorStatusOf(error)
+        const pub = publicErrorOf(error, status, 'batch delete preflight')
+        if (!checked.has(itemKey)) {
+          checked.add(itemKey)
+          outcomes.set(itemKey, { state: 'failed' })
+          record(item.sessionId, { sessionId: item.sessionId, ok: false, status, error: pub.error, role: 'root' })
         }
         continue
       }
@@ -239,7 +251,7 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
           row.warning = 'subagent-already-gone'
           delete row.status
           delete row.error
-          outcomes.set(childId, { state: 'skipped' })
+          outcomes.set(canonicalSessionId(childId), { state: 'skipped' })
         } else if (descendantFailure === null) {
           descendantFailure = row
         }
@@ -254,9 +266,9 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
       // 已移入回收站的兄弟子代理恢复回去，并回滚根预归档，保持零改动。
       const restoreFailures = await restoreTrashedChildren(processedChildren)
       if (preflight && typeof preflight.rollback === 'function') await preflight.rollback()
-      if (!checked.has(item.sessionId)) {
-        checked.add(item.sessionId)
-        outcomes.set(item.sessionId, { state: 'failed' })
+      if (!checked.has(itemKey)) {
+        checked.add(itemKey)
+        outcomes.set(itemKey, { state: 'failed' })
         const base =
           `not deleted because subagent session ${descendantFailure.sessionId} could not be deleted: ${descendantFailure.error}` +
           purgedNote(purgedChildren)

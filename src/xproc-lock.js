@@ -512,6 +512,98 @@ function tightenRegularFileMode(targetPath, mode) {
  */
 const STEAL_CLAIM_SUFFIX = '.steal'
 
+/** 崩溃残留 `.steal.dead-*` 的最小清理年龄（毫秒）：远大于任何单次抢占操作。 */
+export const DEAD_CLAIM_MIN_AGE_MS = 60 * 60 * 1000
+/** 单次机会式清扫最多检查的候选文件数。 */
+export const MAX_DEAD_CLAIM_SWEEP = 16
+
+/**
+ * 清理本日志锁前缀下陈旧的 `.steal.dead-*` 崩溃孤儿（文件系统级 best-effort）。
+ *
+ * 只扫描锁文件同目录、文件名以 `<锁名>.steal.dead-` 开头的条目；lstat 必须是
+ * 真实普通文件（symlink/目录/FIFO 一律跳过），用 O_NOFOLLOW 打开并核对 fstat
+ * dev/ino 与 mtime 后才 unlink；mtime 新于阈值或超过上限数量的条目保留。删除失败
+ * 只跳过，不抛出、不影响锁获取。
+ * @param {string} lockPath 锁文件路径
+ * @param {{now?: number, maxAgeMs?: number, maxFiles?: number}} [options] 仅测试/诊断注入
+ * @returns {{removed: number, inspected: number}} 清理计数
+ */
+function sweepDeadClaimsForLockPath(lockPath, options = {}) {
+  const now = Number.isFinite(options.now) ? options.now : Date.now()
+  const maxAgeMs = Number.isFinite(options.maxAgeMs) && options.maxAgeMs >= 0 ? options.maxAgeMs : DEAD_CLAIM_MIN_AGE_MS
+  const maxFiles =
+    Number.isSafeInteger(options.maxFiles) && options.maxFiles > 0 ? options.maxFiles : MAX_DEAD_CLAIM_SWEEP
+  const dir = path.dirname(lockPath)
+  const prefix = `${path.basename(lockPath)}${STEAL_CLAIM_SUFFIX}.dead-`
+  let entries
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return { removed: 0, inspected: 0 }
+  }
+  const candidates = entries
+    .map(entry => entry.name)
+    .filter(name => {
+      if (!name.startsWith(prefix)) return false
+      const suffix = name.slice(prefix.length)
+      return suffix.length > 0 && /^[0-9A-Za-z._-]+$/.test(suffix)
+    })
+    .slice(0, maxFiles)
+  let removed = 0
+  let inspected = 0
+  for (const name of candidates) {
+    inspected += 1
+    const target = path.join(dir, name)
+    let st
+    try {
+      st = fs.lstatSync(target)
+    } catch {
+      continue
+    }
+    if (!st.isFile() || st.isSymbolicLink()) continue
+    if (now - st.mtimeMs <= maxAgeMs) continue
+    let fd
+    try {
+      fd = fs.openSync(target, LOCK_READ_FLAGS)
+    } catch {
+      continue
+    }
+    let verified = false
+    try {
+      const fst = fs.fstatSync(fd)
+      verified =
+        fst.isFile() &&
+        fst.dev === st.dev &&
+        fst.ino === st.ino &&
+        now - fst.mtimeMs > maxAgeMs
+    } catch {
+      verified = false
+    } finally {
+      try { fs.closeSync(fd) } catch { /* best effort */ }
+    }
+    if (!verified) continue
+    try {
+      const again = fs.lstatSync(target)
+      if (!again.isFile() || again.isSymbolicLink() || again.dev !== st.dev || again.ino !== st.ino) continue
+      fs.unlinkSync(target)
+      removed += 1
+    } catch {
+      /* ENOENT / 并发替换 / 权限不足：留给下次机会式清扫 */
+    }
+  }
+  return { removed, inspected }
+}
+
+/**
+ * 显式 janitor：清理某条会话日志锁旁的陈旧 `.steal.dead-*` 孤儿。
+ * @param {string} logPath 会话日志路径（与锁文件同目录）
+ * @param {{now?: number, maxAgeMs?: number, maxFiles?: number}} [options] 仅测试/诊断注入
+ * @returns {{removed: number, inspected: number}} 清理计数
+ */
+export function sweepDeadXprocClaims(logPath, options = {}) {
+  return sweepDeadClaimsForLockPath(xprocLockPathOf(logPath), options)
+}
+
 /**
  * 独占取得陈旧锁的抢占声明。
  *
@@ -734,6 +826,7 @@ function releaseLock(handle) {
 export async function withXprocLock(logPath, task) {
   if (typeof task !== 'function') throw new TypeError('xproc lock task must be a function')
   const lockPath = xprocLockPathOf(logPath)
+  sweepDeadClaimsForLockPath(lockPath)
   const startedAt = Date.now()
   stats.total += 1
   const { handle, contentionMs } = acquireLock(lockPath, startedAt)

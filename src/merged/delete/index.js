@@ -12,6 +12,7 @@
  */
 import { validateConfig } from './config.js'
 import { captureServices, deleteSession } from '../manager/delete-core.js'
+import { publicErrorOf } from '../../errors.js'
 
 const name = 'dsh-session-delete'
 /** The tool registry is needed only when the optional agent tool is enabled. */
@@ -70,7 +71,9 @@ function apply(ctx, config) {
                 `workspace accounting removed: ${result.workspaceRemoved}`,
               ].join('\n')
             } catch (error) {
-              return `delete failed: ${error instanceof Error ? error.message : String(error)}`
+              const status = error && Number.isSafeInteger(error.status) ? error.status : 500
+              const pub = publicErrorOf(error, status, 'tool workbench_session_delete')
+              return `delete failed (${status}): ${pub.error}`
             }
           },
         }),

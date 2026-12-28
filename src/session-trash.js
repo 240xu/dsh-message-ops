@@ -18,7 +18,7 @@ import { resolveDshHome } from './dsh-home.js'
 // 0.57.0（error-surface）：存储/歧义类错误与文案单点在 errors.js —— 回收站与消息级
 // 写路径必须是同一套 507/403 文案（此前各写一套：同一 ENOSPC 在回收站是 507，
 // 在消息级 /delete 是 500「internal error」）。
-import { storageError, ambiguousSessionError } from './errors.js'
+import { storageError, ambiguousSessionError, errorStatusOf, publicErrorOf } from './errors.js'
 import { withSessionLock } from './write-lock.js'
 import {
   noteMetaFailure,
@@ -2663,10 +2663,12 @@ export async function purgeAllTrash(ctx, opts = {}) {
       else if (out.deferred === true) deferred.push(entry.trashId)
       else purged.push(entry.trashId)
     } catch (error) {
+      const status = errorStatusOf(error)
+      const pub = publicErrorOf(error, status, 'purge-all item')
       failed.push({
         trashId: entry.trashId,
-        status: error && Number.isSafeInteger(error.status) ? error.status : 500,
-        error: String((error && error.message) || error),
+        status,
+        error: pub.error,
       })
     }
   }
@@ -2717,10 +2719,12 @@ export async function restoreTrashBatch(ctx, body, opts = {}) {
       await restoreTrash(ctx, trashId, opts)
       restored.push(trashId)
     } catch (error) {
+      const status = errorStatusOf(error)
+      const pub = publicErrorOf(error, status, 'restore-batch item')
       failed.push({
         trashId,
-        status: error && Number.isSafeInteger(error.status) ? error.status : 500,
-        error: String((error && error.message) || error),
+        status,
+        error: pub.error,
       })
     }
   }

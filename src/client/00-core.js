@@ -248,6 +248,10 @@
      */
     const PANEL_MESSAGES_CACHE_MAX = 8
     const PANEL_TEXT_CACHE_MAX = 400
+    /** per-session 删除/文本代际 Map 上限（0.80.14）：LRU 淘汰最旧会话，防止无界增长。 */
+    const PANEL_SID_GEN_MAX = 256
+    /** 同 key 最新读取序号 Map 上限。 */
+    const PANEL_MESSAGES_LATEST_REQ_MAX = 64
     /**
      * 0.80.10：条数上限之外再按估算字节封顶（行表每行文本可达 MB 级，仅 8 条
      * 仍可能常驻几十 MB）。估算口径与 server 派生缓存一致：字符串按 UTF-16
@@ -333,13 +337,32 @@
     var __panelTextGlobalGen = 0
     /** per-session 读取代际（bare id）：删除/切会话清理时递增。 */
     var __panelTextSidGen = new Map()
+    /** 淘汰代际：缺失条目快照带此值，条目被淘汰后旧在途令牌必然失配。 */
+    var __panelTextSidGenEvictEpoch = 0
     /** 全局读取代际：切会话时递增，晚到 /messages、/text 响应都据此丢弃。 */
     var __panelReadEpoch = 0
     const panelSidKey = raw => String(raw == null ? '' : raw).replace(/^session-/, '')
-    const panelTextSidGenOf = rawSid => {
+    const bumpPanelTextSidGen = bare => {
+      const next = (__panelTextSidGen.get(bare) || 0) + 1
+      __panelTextSidGen.delete(bare)
+      __panelTextSidGen.set(bare, next)
+      while (__panelTextSidGen.size > PANEL_SID_GEN_MAX) {
+        const oldest = __panelTextSidGen.keys().next().value
+        if (oldest === undefined) break
+        __panelTextSidGen.delete(oldest)
+        __panelTextSidGenEvictEpoch += 1
+      }
+    }
+    /**
+     * 读取某会话文本代际快照：有记录返回 `v:<gen>`；缺失返回 `m:<evictEpoch>`。
+     * 缺失值带淘汰代际，避免「有记录→删除→被淘汰→回到缺失」被旧令牌误判为未变。
+     */
+    const panelTextSidGenSnapshot = rawSid => {
       const bare = panelSidKey(rawSid)
-      if (!bare) return 0
-      return __panelTextSidGen.get(bare) || 0
+      if (!bare) return 'none'
+      const gen = __panelTextSidGen.get(bare)
+      if (gen !== undefined) return 'v:' + gen
+      return 'm:' + __panelTextSidGenEvictEpoch
     }
     /** 文本缓存超字节预算时按 LRU 淘汰最旧条目（pinKey=刚写入的条目永不淘汰）。 */
     const trimPanelTextCache = pinKey => {
@@ -417,7 +440,7 @@
     const invalidatePanelTextForSession = (rawSid, clearCache = true) => {
       const bare = panelSidKey(rawSid)
       if (!bare) return
-      __panelTextSidGen.set(bare, (__panelTextSidGen.get(bare) || 0) + 1)
+      bumpPanelTextSidGen(bare)
       if (clearCache) {
         for (const key of Array.from(__panelTextCache.keys())) {
           if (textKeyMatchesSid(key, bare)) __panelTextCache.delete(key)
@@ -448,7 +471,7 @@
       if (!sid || seq == null) return Promise.resolve(null)
       const key = sid + '|' + String(seq)
       const readEpoch = __panelReadEpoch
-      const sidGen = panelTextSidGenOf(sid)
+      const sidGen = panelTextSidGenSnapshot(sid)
       const globalGen = __panelTextGlobalGen
       const hit = __panelTextCache.get(key)
       if (hit != null) {
@@ -499,7 +522,7 @@
         if (
           entry.settled ||
           readEpoch !== __panelReadEpoch ||
-          sidGen !== panelTextSidGenOf(sid) ||
+          sidGen !== panelTextSidGenSnapshot(sid) ||
           globalGen !== __panelTextGlobalGen
         ) {
           entry.cancel()
@@ -515,7 +538,7 @@
             const live =
               !entry.settled &&
               readEpoch === __panelReadEpoch &&
-              sidGen === panelTextSidGenOf(sid) &&
+              sidGen === panelTextSidGenSnapshot(sid) &&
               globalGen === __panelTextGlobalGen
             if (full != null && live) {
               __panelTextCache.delete(key)
@@ -1002,24 +1025,50 @@
     /** 会话删除代际：无 id 递增全局；指定会话递增该会话，晚到响应据此丢弃。 */
     var __panelMessagesGlobalDeleteGen = 0
     var __panelMessagesSidDeleteGen = new Map()
+    /** 删除代际 Map 淘汰代际（缺失快照带此值，旧在途令牌必失配）。 */
+    var __panelMessagesSidDeleteEvictEpoch = 0
     /** 同 key 最新一次读取序号：旧请求不得覆盖新请求的缓存或清掉新数据。 */
     var __panelMessagesReqCounter = 0
     var __panelMessagesLatestReq = new Map()
-    const panelMessagesSidDeleteGenOf = rawSid => {
+    const bumpPanelMessagesSidDeleteGen = bare => {
+      const next = (__panelMessagesSidDeleteGen.get(bare) || 0) + 1
+      __panelMessagesSidDeleteGen.delete(bare)
+      __panelMessagesSidDeleteGen.set(bare, next)
+      while (__panelMessagesSidDeleteGen.size > PANEL_SID_GEN_MAX) {
+        const oldest = __panelMessagesSidDeleteGen.keys().next().value
+        if (oldest === undefined) break
+        __panelMessagesSidDeleteGen.delete(oldest)
+        __panelMessagesSidDeleteEvictEpoch += 1
+      }
+    }
+    const panelMessagesSidDeleteSnapshot = rawSid => {
       const bare = panelSidKey(rawSid)
-      if (!bare) return 0
-      return __panelMessagesSidDeleteGen.get(bare) || 0
+      if (!bare) return 'none'
+      const gen = __panelMessagesSidDeleteGen.get(bare)
+      if (gen !== undefined) return 'v:' + gen
+      return 'm:' + __panelMessagesSidDeleteEvictEpoch
     }
     const recordPanelMessagesReq = key => {
       const req = ++__panelMessagesReqCounter
       __panelMessagesLatestReq.delete(key)
       __panelMessagesLatestReq.set(key, req)
-      while (__panelMessagesLatestReq.size > 64) {
+      while (__panelMessagesLatestReq.size > PANEL_MESSAGES_LATEST_REQ_MAX) {
         const oldest = __panelMessagesLatestReq.keys().next().value
         if (oldest === undefined) break
         __panelMessagesLatestReq.delete(oldest)
       }
       return req
+    }
+    /** 删除会话时清掉对应 latestReq key；无 id 清空整表。 */
+    const forgetPanelMessagesLatestReq = rawSid => {
+      if (rawSid === undefined) {
+        __panelMessagesLatestReq.clear()
+        return
+      }
+      const suffix = '|' + barePanelSid(rawSid)
+      for (const key of Array.from(__panelMessagesLatestReq.keys())) {
+        if (key.endsWith(suffix)) __panelMessagesLatestReq.delete(key)
+      }
     }
     const barePanelSid = raw => String(raw == null ? '' : raw).replace(/^session-/, '')
     /** 缓存键：视图 + 会话（两种 sessionId 拼写归一，同 fetchMessagesJson）。 */
@@ -1103,13 +1152,16 @@
         clearPanelTextCache()
         __panelMessagesGlobalDeleteGen += 1
         __panelMessagesSidDeleteGen.clear()
+        __panelMessagesSidDeleteEvictEpoch += 1
+        forgetPanelMessagesLatestReq()
         dropPanelMessages()
         invalidateMessagesMemo()
         return
       }
       for (const id of ids) {
         const bare = panelSidKey(id)
-        if (bare) __panelMessagesSidDeleteGen.set(bare, (__panelMessagesSidDeleteGen.get(bare) || 0) + 1)
+        if (bare) bumpPanelMessagesSidDeleteGen(bare)
+        forgetPanelMessagesLatestReq(id)
         clearTextFor(id)
         dropPanelMessages(id)
       }
@@ -1127,6 +1179,9 @@
     const setPanelMessagesStage = (rawSid, stage) => {
       const bare = barePanelSid(rawSid)
       if (!bare) return
+      // 0.80.14：stage 变化也必须作废在途读取，避免写前发起的 /messages 旧响应
+      // 落地时把刚更新的 stage 摘要覆盖回 null。
+      __panelMessagesGen += 1
       const suffix = '|' + bare
       const next = stage && typeof stage === 'object' ? { ...stage } : null
       const matched = []
@@ -1240,19 +1295,19 @@
       const makeToken = () => ({
         gen: __panelMessagesGen,
         globalDelete: __panelMessagesGlobalDeleteGen,
-        sidDelete: panelMessagesSidDeleteGenOf(sid),
+        sidDelete: panelMessagesSidDeleteSnapshot(sid),
         readEpoch: __panelReadEpoch,
         req,
       })
       const isCurrent = token =>
         token.gen === __panelMessagesGen &&
         token.globalDelete === __panelMessagesGlobalDeleteGen &&
-        token.sidDelete === panelMessagesSidDeleteGenOf(sid) &&
+        token.sidDelete === panelMessagesSidDeleteSnapshot(sid) &&
         token.readEpoch === __panelReadEpoch &&
         __panelMessagesLatestReq.get(key) === token.req
       const isAbandoned = token =>
         token.globalDelete !== __panelMessagesGlobalDeleteGen ||
-        token.sidDelete !== panelMessagesSidDeleteGenOf(sid) ||
+        token.sidDelete !== panelMessagesSidDeleteSnapshot(sid) ||
         token.readEpoch !== __panelReadEpoch
       const isSuperseded = token => __panelMessagesLatestReq.get(key) !== token.req
       const first = touchPanelMessages(key)
@@ -1323,6 +1378,8 @@
       PANEL_TEXT_CACHE_MAX_BYTES,
       PANEL_MESSAGES_CACHE_MAX,
       PANEL_MESSAGES_CACHE_MAX_BYTES,
+      PANEL_SID_GEN_MAX,
+      PANEL_MESSAGES_LATEST_REQ_MAX,
       estimatePanelTextBytes,
       estimatePanelMessagesEntryBytes,
       loadPanelMessages,
@@ -1356,6 +1413,26 @@
           messageEntries: __panelMessages.size,
           messageBytes,
         }
+      },
+      /** per-session 代际 / latestReq Map 当前条目数（0.80.14 有界性测试面）。 */
+      getGenerationStats() {
+        return {
+          textSidGenEntries: __panelTextSidGen.size,
+          messagesSidDeleteGenEntries: __panelMessagesSidDeleteGen.size,
+          messagesLatestReqEntries: __panelMessagesLatestReq.size,
+          sidGenMax: PANEL_SID_GEN_MAX,
+          latestReqMax: PANEL_MESSAGES_LATEST_REQ_MAX,
+        }
+      },
+      /** 查某会话是否仍在有界代际 Map 中（返回数值代际或 null）。 */
+      peekSidGenerationForTests(kind, rawSid) {
+        const bare = panelSidKey(rawSid)
+        if (!bare) return null
+        if (kind === 'text') return __panelTextSidGen.has(bare) ? __panelTextSidGen.get(bare) : null
+        if (kind === 'messagesDelete') {
+          return __panelMessagesSidDeleteGen.has(bare) ? __panelMessagesSidDeleteGen.get(bare) : null
+        }
+        return null
       },
     }
     loadPanelText.__internals = panelCacheInternals

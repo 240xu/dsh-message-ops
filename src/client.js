@@ -261,6 +261,10 @@ window.__ModuleLoader__.load({
      */
     const PANEL_MESSAGES_CACHE_MAX = 8
     const PANEL_TEXT_CACHE_MAX = 400
+    /** per-session 删除/文本代际 Map 上限（0.80.14）：LRU 淘汰最旧会话，防止无界增长。 */
+    const PANEL_SID_GEN_MAX = 256
+    /** 同 key 最新读取序号 Map 上限。 */
+    const PANEL_MESSAGES_LATEST_REQ_MAX = 64
     /**
      * 0.80.10：条数上限之外再按估算字节封顶（行表每行文本可达 MB 级，仅 8 条
      * 仍可能常驻几十 MB）。估算口径与 server 派生缓存一致：字符串按 UTF-16
@@ -346,13 +350,32 @@ window.__ModuleLoader__.load({
     var __panelTextGlobalGen = 0
     /** per-session 读取代际（bare id）：删除/切会话清理时递增。 */
     var __panelTextSidGen = new Map()
+    /** 淘汰代际：缺失条目快照带此值，条目被淘汰后旧在途令牌必然失配。 */
+    var __panelTextSidGenEvictEpoch = 0
     /** 全局读取代际：切会话时递增，晚到 /messages、/text 响应都据此丢弃。 */
     var __panelReadEpoch = 0
     const panelSidKey = raw => String(raw == null ? '' : raw).replace(/^session-/, '')
-    const panelTextSidGenOf = rawSid => {
+    const bumpPanelTextSidGen = bare => {
+      const next = (__panelTextSidGen.get(bare) || 0) + 1
+      __panelTextSidGen.delete(bare)
+      __panelTextSidGen.set(bare, next)
+      while (__panelTextSidGen.size > PANEL_SID_GEN_MAX) {
+        const oldest = __panelTextSidGen.keys().next().value
+        if (oldest === undefined) break
+        __panelTextSidGen.delete(oldest)
+        __panelTextSidGenEvictEpoch += 1
+      }
+    }
+    /**
+     * 读取某会话文本代际快照：有记录返回 `v:<gen>`；缺失返回 `m:<evictEpoch>`。
+     * 缺失值带淘汰代际，避免「有记录→删除→被淘汰→回到缺失」被旧令牌误判为未变。
+     */
+    const panelTextSidGenSnapshot = rawSid => {
       const bare = panelSidKey(rawSid)
-      if (!bare) return 0
-      return __panelTextSidGen.get(bare) || 0
+      if (!bare) return 'none'
+      const gen = __panelTextSidGen.get(bare)
+      if (gen !== undefined) return 'v:' + gen
+      return 'm:' + __panelTextSidGenEvictEpoch
     }
     /** 文本缓存超字节预算时按 LRU 淘汰最旧条目（pinKey=刚写入的条目永不淘汰）。 */
     const trimPanelTextCache = pinKey => {
@@ -430,7 +453,7 @@ window.__ModuleLoader__.load({
     const invalidatePanelTextForSession = (rawSid, clearCache = true) => {
       const bare = panelSidKey(rawSid)
       if (!bare) return
-      __panelTextSidGen.set(bare, (__panelTextSidGen.get(bare) || 0) + 1)
+      bumpPanelTextSidGen(bare)
       if (clearCache) {
         for (const key of Array.from(__panelTextCache.keys())) {
           if (textKeyMatchesSid(key, bare)) __panelTextCache.delete(key)
@@ -461,7 +484,7 @@ window.__ModuleLoader__.load({
       if (!sid || seq == null) return Promise.resolve(null)
       const key = sid + '|' + String(seq)
       const readEpoch = __panelReadEpoch
-      const sidGen = panelTextSidGenOf(sid)
+      const sidGen = panelTextSidGenSnapshot(sid)
       const globalGen = __panelTextGlobalGen
       const hit = __panelTextCache.get(key)
       if (hit != null) {
@@ -512,7 +535,7 @@ window.__ModuleLoader__.load({
         if (
           entry.settled ||
           readEpoch !== __panelReadEpoch ||
-          sidGen !== panelTextSidGenOf(sid) ||
+          sidGen !== panelTextSidGenSnapshot(sid) ||
           globalGen !== __panelTextGlobalGen
         ) {
           entry.cancel()
@@ -528,7 +551,7 @@ window.__ModuleLoader__.load({
             const live =
               !entry.settled &&
               readEpoch === __panelReadEpoch &&
-              sidGen === panelTextSidGenOf(sid) &&
+              sidGen === panelTextSidGenSnapshot(sid) &&
               globalGen === __panelTextGlobalGen
             if (full != null && live) {
               __panelTextCache.delete(key)
@@ -1015,24 +1038,50 @@ window.__ModuleLoader__.load({
     /** 会话删除代际：无 id 递增全局；指定会话递增该会话，晚到响应据此丢弃。 */
     var __panelMessagesGlobalDeleteGen = 0
     var __panelMessagesSidDeleteGen = new Map()
+    /** 删除代际 Map 淘汰代际（缺失快照带此值，旧在途令牌必失配）。 */
+    var __panelMessagesSidDeleteEvictEpoch = 0
     /** 同 key 最新一次读取序号：旧请求不得覆盖新请求的缓存或清掉新数据。 */
     var __panelMessagesReqCounter = 0
     var __panelMessagesLatestReq = new Map()
-    const panelMessagesSidDeleteGenOf = rawSid => {
+    const bumpPanelMessagesSidDeleteGen = bare => {
+      const next = (__panelMessagesSidDeleteGen.get(bare) || 0) + 1
+      __panelMessagesSidDeleteGen.delete(bare)
+      __panelMessagesSidDeleteGen.set(bare, next)
+      while (__panelMessagesSidDeleteGen.size > PANEL_SID_GEN_MAX) {
+        const oldest = __panelMessagesSidDeleteGen.keys().next().value
+        if (oldest === undefined) break
+        __panelMessagesSidDeleteGen.delete(oldest)
+        __panelMessagesSidDeleteEvictEpoch += 1
+      }
+    }
+    const panelMessagesSidDeleteSnapshot = rawSid => {
       const bare = panelSidKey(rawSid)
-      if (!bare) return 0
-      return __panelMessagesSidDeleteGen.get(bare) || 0
+      if (!bare) return 'none'
+      const gen = __panelMessagesSidDeleteGen.get(bare)
+      if (gen !== undefined) return 'v:' + gen
+      return 'm:' + __panelMessagesSidDeleteEvictEpoch
     }
     const recordPanelMessagesReq = key => {
       const req = ++__panelMessagesReqCounter
       __panelMessagesLatestReq.delete(key)
       __panelMessagesLatestReq.set(key, req)
-      while (__panelMessagesLatestReq.size > 64) {
+      while (__panelMessagesLatestReq.size > PANEL_MESSAGES_LATEST_REQ_MAX) {
         const oldest = __panelMessagesLatestReq.keys().next().value
         if (oldest === undefined) break
         __panelMessagesLatestReq.delete(oldest)
       }
       return req
+    }
+    /** 删除会话时清掉对应 latestReq key；无 id 清空整表。 */
+    const forgetPanelMessagesLatestReq = rawSid => {
+      if (rawSid === undefined) {
+        __panelMessagesLatestReq.clear()
+        return
+      }
+      const suffix = '|' + barePanelSid(rawSid)
+      for (const key of Array.from(__panelMessagesLatestReq.keys())) {
+        if (key.endsWith(suffix)) __panelMessagesLatestReq.delete(key)
+      }
     }
     const barePanelSid = raw => String(raw == null ? '' : raw).replace(/^session-/, '')
     /** 缓存键：视图 + 会话（两种 sessionId 拼写归一，同 fetchMessagesJson）。 */
@@ -1116,13 +1165,16 @@ window.__ModuleLoader__.load({
         clearPanelTextCache()
         __panelMessagesGlobalDeleteGen += 1
         __panelMessagesSidDeleteGen.clear()
+        __panelMessagesSidDeleteEvictEpoch += 1
+        forgetPanelMessagesLatestReq()
         dropPanelMessages()
         invalidateMessagesMemo()
         return
       }
       for (const id of ids) {
         const bare = panelSidKey(id)
-        if (bare) __panelMessagesSidDeleteGen.set(bare, (__panelMessagesSidDeleteGen.get(bare) || 0) + 1)
+        if (bare) bumpPanelMessagesSidDeleteGen(bare)
+        forgetPanelMessagesLatestReq(id)
         clearTextFor(id)
         dropPanelMessages(id)
       }
@@ -1140,6 +1192,9 @@ window.__ModuleLoader__.load({
     const setPanelMessagesStage = (rawSid, stage) => {
       const bare = barePanelSid(rawSid)
       if (!bare) return
+      // 0.80.14：stage 变化也必须作废在途读取，避免写前发起的 /messages 旧响应
+      // 落地时把刚更新的 stage 摘要覆盖回 null。
+      __panelMessagesGen += 1
       const suffix = '|' + bare
       const next = stage && typeof stage === 'object' ? { ...stage } : null
       const matched = []
@@ -1253,19 +1308,19 @@ window.__ModuleLoader__.load({
       const makeToken = () => ({
         gen: __panelMessagesGen,
         globalDelete: __panelMessagesGlobalDeleteGen,
-        sidDelete: panelMessagesSidDeleteGenOf(sid),
+        sidDelete: panelMessagesSidDeleteSnapshot(sid),
         readEpoch: __panelReadEpoch,
         req,
       })
       const isCurrent = token =>
         token.gen === __panelMessagesGen &&
         token.globalDelete === __panelMessagesGlobalDeleteGen &&
-        token.sidDelete === panelMessagesSidDeleteGenOf(sid) &&
+        token.sidDelete === panelMessagesSidDeleteSnapshot(sid) &&
         token.readEpoch === __panelReadEpoch &&
         __panelMessagesLatestReq.get(key) === token.req
       const isAbandoned = token =>
         token.globalDelete !== __panelMessagesGlobalDeleteGen ||
-        token.sidDelete !== panelMessagesSidDeleteGenOf(sid) ||
+        token.sidDelete !== panelMessagesSidDeleteSnapshot(sid) ||
         token.readEpoch !== __panelReadEpoch
       const isSuperseded = token => __panelMessagesLatestReq.get(key) !== token.req
       const first = touchPanelMessages(key)
@@ -1336,6 +1391,8 @@ window.__ModuleLoader__.load({
       PANEL_TEXT_CACHE_MAX_BYTES,
       PANEL_MESSAGES_CACHE_MAX,
       PANEL_MESSAGES_CACHE_MAX_BYTES,
+      PANEL_SID_GEN_MAX,
+      PANEL_MESSAGES_LATEST_REQ_MAX,
       estimatePanelTextBytes,
       estimatePanelMessagesEntryBytes,
       loadPanelMessages,
@@ -1369,6 +1426,26 @@ window.__ModuleLoader__.load({
           messageEntries: __panelMessages.size,
           messageBytes,
         }
+      },
+      /** per-session 代际 / latestReq Map 当前条目数（0.80.14 有界性测试面）。 */
+      getGenerationStats() {
+        return {
+          textSidGenEntries: __panelTextSidGen.size,
+          messagesSidDeleteGenEntries: __panelMessagesSidDeleteGen.size,
+          messagesLatestReqEntries: __panelMessagesLatestReq.size,
+          sidGenMax: PANEL_SID_GEN_MAX,
+          latestReqMax: PANEL_MESSAGES_LATEST_REQ_MAX,
+        }
+      },
+      /** 查某会话是否仍在有界代际 Map 中（返回数值代际或 null）。 */
+      peekSidGenerationForTests(kind, rawSid) {
+        const bare = panelSidKey(rawSid)
+        if (!bare) return null
+        if (kind === 'text') return __panelTextSidGen.has(bare) ? __panelTextSidGen.get(bare) : null
+        if (kind === 'messagesDelete') {
+          return __panelMessagesSidDeleteGen.has(bare) ? __panelMessagesSidDeleteGen.get(bare) : null
+        }
+        return null
       },
     }
     loadPanelText.__internals = panelCacheInternals
@@ -2199,7 +2276,7 @@ window.__ModuleLoader__.load({
           // （与 0.59.0 的 warn 横幅回落一致）；混色/基础规则的每个 var() 都带显式
           // 十六进制兜底，旧宿主缺令牌也不会变成继承色/黑。
           '.mopsPartial{padding:7px 18px;font-size:11px;border-left:3px solid var(--dsw-alias-state-warn-primary,#9a6500);background:rgba(154,101,0,.06);color:var(--dsw-alias-state-warn-primary,#9a6500)}',
-          '@supports (color:color-mix(in srgb,red 50%,blue)){.mopsBanner.warn{color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#9a6500) 55%,var(--dsw-alias-label-primary,#0f1115))}.mopsBanner.err{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c63b32) 55%,var(--dsw-alias-label-primary,#0f1115))}.mopsBanner.ok{color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#2f7d4a) 55%,var(--dsw-alias-label-primary,#0f1115))}.mopsPartial{color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#9a6500) 55%,var(--dsw-alias-label-primary,#0f1115));border-left-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#9a6500) 55%,var(--dsw-alias-label-primary,#0f1115))}}',
+          '@supports (color:color-mix(in srgb,red 50%,blue)){.mopsBanner.warn{color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#9a6500) 55%,var(--dsw-alias-label-primary,#0f1115))}.mopsBanner.err{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c63b32) 55%,var(--dsw-alias-label-primary,#0f1115))}.mopsBanner.ok{color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#2f7d4a) 55%,var(--dsw-alias-label-primary,#0f1115))}.mopsPartial{color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#9a6500) 55%,var(--dsw-alias-label-primary,#0f1115));border-left-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#9a6500) 55%,var(--dsw-alias-label-primary,#0f1115))}.mopsAction.danger,.mopsDanger{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c63b32) 55%,var(--dsw-alias-label-primary,#0f1115))}}',
           '.mopsConfirm{position:absolute;inset:0;z-index:2;background:var(--dsw-alias-bg-layer-1,#fff);display:flex;flex-direction:column;justify-content:center;padding:28px 24px;gap:10px}',
           '.mopsConfirm h3{margin:0;font-size:15px}',
           '.mopsConfirm p{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary,#6b6b70)}',
@@ -6730,6 +6807,79 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** 元素是否位于宿主聊天 composer 区域（稳定属性优先）。 */
+    function isComposerRegion(el) {
+      let node = el
+      while (node && node.nodeType === 1) {
+        if (node.hasAttribute) {
+          if (
+            node.hasAttribute('data-composer-seat') ||
+            node.hasAttribute('data-composer') ||
+            node.hasAttribute('data-conversation-content')
+          ) {
+            return true
+          }
+        }
+        node = node.parentElement
+      }
+      return false
+    }
+
+    /** 可回焦的 textarea：可见、启用，且不在插件面板/对话框/隐藏或 inert 子树内。 */
+    function isUsableComposerTextarea(el) {
+      if (!el || el.nodeType !== 1) return false
+      if (String(el.tagName || '').toUpperCase() !== 'TEXTAREA') return false
+      if (el.disabled === true || (el.hasAttribute && el.hasAttribute('disabled'))) return false
+      let node = el
+      while (node && node.nodeType === 1) {
+        if (node.hidden === true) return false
+        if (node.hasAttribute) {
+          if (node.hasAttribute('hidden') || node.hasAttribute('inert')) return false
+          if (node.getAttribute('aria-hidden') === 'true') return false
+        }
+        const cls = ' ' + String(node.className || (node.getAttribute && node.getAttribute('class')) || '') + ' '
+        if (cls.indexOf(' mopsPanel ') >= 0) return false
+        const role = node.getAttribute ? node.getAttribute('role') : null
+        if (role === 'dialog' || role === 'alertdialog') return false
+        const style = node.style
+        if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse')) {
+          return false
+        }
+        if (typeof node.getClientRects === 'function') {
+          try {
+            if (node.getClientRects().length === 0) return false
+          } catch {
+            /* 布局信息读取失败时不据此否决候选 */
+          }
+        }
+        node = node.parentElement
+      }
+      return true
+    }
+
+    /**
+     * 0.80.14：稳健选择回焦 textarea。
+     * 旧实现取页面首个 textarea，可能命中插件面板内/隐藏/禁用/其它插件的输入框。
+     * 现在跳过不可用与 `.mopsPanel`/`[role=dialog]`/`[aria-hidden=true]`/`[inert]` 子树，
+     * 优先聊天 composer 区域（`[data-composer-seat]`/`[data-conversation-content]`），
+     * 找不到可用目标时返回 null（调用方不强行聚焦）。
+     */
+    function findComposerTextarea() {
+      try {
+        if (typeof document === 'undefined' || !document || typeof document.querySelectorAll !== 'function') return null
+        const all = Array.from(document.querySelectorAll('textarea'))
+        let fallback = null
+        for (const el of all) {
+          if (!isUsableComposerTextarea(el)) continue
+          if (isComposerRegion(el)) return el
+          if (!fallback) fallback = el
+        }
+        return fallback
+      } catch (e) {
+        return null
+      }
+    }
+
     /** 把焦点送回输入框：回撤/发送后那一行会被重建，焦点本来会掉到 body。 */
     function focusComposer() {
       try {
@@ -7230,13 +7380,11 @@ window.__ModuleLoader__.load({
         }
         // markers 全部消失时头部/贴条均已卸载：只有焦点确实随重试按钮消失
         // （body / 原按钮）才归还 composer；用户正在其它控件输入时不抢焦点。
-        if (typeof document === 'undefined' || !document || typeof document.querySelector !== 'function') return
         const active = document.activeElement
         const lost = !active || active === document.body || active === retryRef.current
         if (!lost) return
-        const composer =
-          document.querySelector('textarea:not([disabled])') || document.querySelector('textarea')
-        if (composer && !composer.disabled && typeof composer.focus === 'function') composer.focus()
+        const composer = findComposerTextarea()
+        if (composer && typeof composer.focus === 'function') composer.focus()
       }, [loadError, retrying, markersRenderable])
 
       // 0.33.3：把会话切换广播出去。面板是独立 slot（拿不到 sessionId），没有这个
@@ -10774,7 +10922,7 @@ window.__ModuleLoader__.load({
 .ssm-tabpanel{display:contents}
 .ssm-tab{border:0;background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font:inherit;font-size:13px;line-height:18px;padding:6px 10px;border-bottom:2px solid transparent;border-radius:8px 8px 0 0;cursor:pointer}
 @media (hover:hover){.ssm-tab:hover{color:var(--dsw-alias-label-primary,#0f1115);background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12))}}
-.ssm-tab.on{color:var(--dsw-accent-strong,#4d6bfe);border-bottom-color:var(--dsw-accent-strong,#4d6bfe);background:transparent}
+.ssm-tab.on{color:var(--dsw-alias-label-primary,#0f1115);border-bottom-color:var(--dsw-accent-strong,#4d6bfe);background:transparent}
 .ssm-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-height:28px}
 .ssm-view{display:inline-flex;gap:2px;background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12));border-radius:8px;padding:2px}
 .ssm-view button{border:0;background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font:inherit;font-size:12px;line-height:18px;padding:3px 10px;border-radius:6px;cursor:pointer}
@@ -10799,7 +10947,7 @@ window.__ModuleLoader__.load({
 .ssm-check{min-width:16px;height:auto;flex:none;display:inline-flex;align-items:center;justify-content:center}
 .ssm-check input{width:14px;height:14px;margin:0;cursor:pointer;accent-color:var(--dsw-accent-strong,#4d6bfe)}
 .ssm-badge{flex:none;font-size:11px;line-height:16px;padding:1px 6px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);color:var(--dsw-alias-label-secondary,#61666b);white-space:nowrap}
-.ssm-badge.current{border-color:var(--dsw-accent-strong,#4d6bfe);color:var(--dsw-accent-strong,#4d6bfe)}
+.ssm-badge.current{border-color:var(--dsw-accent-strong,#4d6bfe);color:var(--dsw-alias-label-primary,#0f1115)}
 .ssm-badge.sub{border-style:dashed}
 .ssm-titleCell{flex:1;min-width:0;display:flex;flex-direction:row;align-items:center;gap:5px;cursor:pointer}
 .ssm-titleCell:focus-visible{outline:2px solid var(--dsw-accent-strong,#4d6bfe);outline-offset:2px;border-radius:4px}
@@ -11864,7 +12012,6 @@ window.__ModuleLoader__.load({
                       role: 'button',
                       tabIndex: 0,
                       'aria-expanded': titleOpen,
-                      'aria-label': title,
                       onKeyDown: (event) => {
                         if (event.key !== 'Enter' && event.key !== ' ') return
                         event.preventDefault()
