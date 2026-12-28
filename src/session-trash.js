@@ -18,7 +18,15 @@ import { resolveDshHome } from './dsh-home.js'
 // 0.57.0（error-surface）：存储/歧义类错误与文案单点在 errors.js —— 回收站与消息级
 // 写路径必须是同一套 507/403 文案（此前各写一套：同一 ENOSPC 在回收站是 507，
 // 在消息级 /delete 是 500「internal error」）。
-import { storageError, ambiguousSessionError, errorStatusOf, publicErrorOf } from './errors.js'
+import {
+  storageError,
+  ambiguousSessionError,
+  errorStatusOf,
+  publicErrorOf,
+  publicWarningOf,
+  sanitizePublicWarning,
+  sanitizePublicWarnings,
+} from './errors.js'
 import { withSessionLock } from './write-lock.js'
 import {
   noteMetaFailure,
@@ -1707,7 +1715,7 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle, opts,
       workspaceIds: meta.workspaceIds,
       archived: true,
       pinned: meta.pinned,
-      ...(warnings.length ? { warnings } : {}),
+      ...(warnings.length ? { warnings: sanitizePublicWarnings(warnings, 'session delete') } : {}),
     }
   }
   let moved = false
@@ -1786,7 +1794,7 @@ async function deleteSessionToTrashUnderLock(ctx, sessionId, confirmTitle, opts,
     pinned: meta.pinned,
     // 0.43.1（D15）：会话文件已搬走，但若投影行/工作区成员没清理成功，把原因
     // 明确回给调用方（旧实现全吞，UI 上「删了但列表还在」无法归因）。
-    ...(warnings.length ? { warnings } : {}),
+    ...(warnings.length ? { warnings: sanitizePublicWarnings(warnings, 'session delete') } : {}),
   }
 }
 
@@ -2265,17 +2273,18 @@ async function purgeCorruptEntryUnderLock(ctx, trashId, info) {
         sessionId: info.sessionId,
         workspaceIds: Array.isArray(info.workspaceIds) ? info.workspaceIds : [],
       })
-      if (Array.isArray(metaWarnings)) warnings.push(...metaWarnings)
+      if (Array.isArray(metaWarnings)) warnings.push(...sanitizePublicWarnings(metaWarnings, 'corrupt trash purge'))
     } catch (error) {
-      warnings.push(`host metadata: ${String((error && error.message) || error)}`)
+      warnings.push(publicWarningOf('host metadata', error, 'corrupt trash purge'))
     }
   } else {
     warnings.push('sessionId could not be recovered from the corrupt trash entry; host metadata was left in place')
   }
-  if (warnings.length > 0) {
-    console.warn('[message-ops] corrupt trash entry purged with warnings:', trashId, warnings.join('; '))
+  const publicWarnings = warnings.map(w => sanitizePublicWarning(w, 'corrupt trash purge'))
+  if (publicWarnings.length > 0) {
+    console.warn('[message-ops] corrupt trash entry purged with warnings:', trashId, publicWarnings.join('; '))
   }
-  return { ok: true, trashId, corrupt: true, ...(warnings.length > 0 ? { warnings } : {}) }
+  return { ok: true, trashId, corrupt: true, ...(publicWarnings.length > 0 ? { warnings: publicWarnings } : {}) }
 }
 
 /**
@@ -2446,7 +2455,7 @@ async function restoreTrashUnderLock(ctx, trashId, peek) {
       trashId,
       sessionId: manifest.sessionId,
       title: manifest.title || null,
-      ...(warnings.length ? { warnings } : {}),
+      ...(warnings.length ? { warnings: sanitizePublicWarnings(warnings, 'session restore') } : {}),
     }
   }
 
@@ -2537,7 +2546,7 @@ async function restoreTrashUnderLock(ctx, trashId, peek) {
     trashId,
     sessionId: manifest.sessionId,
     title: manifest.title || null,
-    ...(warnings.length ? { warnings } : {}),
+    ...(warnings.length ? { warnings: sanitizePublicWarnings(warnings, 'session restore') } : {}),
   }
 }
 
@@ -2622,7 +2631,8 @@ async function purgeTrashUnderLock(ctx, trashId, peek, opts = {}) {
   // 0.55.0：会话文件已永久删除，再清宿主自有元数据（投影行 / 工作区成员 /
   // archive·pin 集合）。best-effort：失败只回报 warnings，不阻断 purge
   // —— 文件是权威，元数据清不掉最多是宿主侧残留，UI 已不可见。
-  const warnings = await purgeHostMetadata(ctx, manifest)
+  const rawWarnings = await purgeHostMetadata(ctx, manifest)
+  const warnings = sanitizePublicWarnings(rawWarnings, 'trash purge')
   const forced = opts.force === true && manifest.state === 'pending-move'
   return { ok: true, trashId, ...(forced ? { forced: true } : {}), ...(warnings.length ? { warnings } : {}) }
 }
@@ -3021,7 +3031,7 @@ async function purgeSessionDirectUnderLock(ctx, sessionId, confirmTitle, opts) {
     dirsRemoved,
     projRemoved,
     workspaceRemoved,
-    ...(warnings.length > 0 ? { warnings } : {}),
+    ...(warnings.length > 0 ? { warnings: sanitizePublicWarnings(warnings, 'session purge') } : {}),
   }
 }
 

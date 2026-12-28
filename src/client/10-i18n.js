@@ -102,6 +102,7 @@
       'panel.partialUnknown': '只读：会话日志过大，仅显示最近的一部分消息；写操作已停用。',
       'panel.partialReadonlyShort': '只读模式（会话日志过大），不能删除整条会话/分叉。',
       'chip.trash': '回收站 · {n}',
+      'chip.trashLoadFail': '回收站读取失败',
       'chip.trashHint': '打开回收站（可恢复或永久删除已删除的会话）',
       'panel.searchFail': '搜索失败：',
       'panel.searchDegraded':
@@ -316,6 +317,7 @@
         'Read-only: the session log is too large; showing only the newest messages. Write actions are disabled.',
       'panel.partialReadonlyShort': 'Read-only mode (session log too large): deleting the whole session or forking is disabled.',
       'chip.trash': 'Trash · {n}',
+      'chip.trashLoadFail': 'Trash failed to load',
       'chip.trashHint': 'Open the trash to restore or permanently delete deleted sessions',
       'panel.searchFail': 'Search failed: ',
       'panel.searchDegraded':

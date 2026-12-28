@@ -1554,6 +1554,7 @@ window.__ModuleLoader__.load({
       'panel.partialUnknown': '只读：会话日志过大，仅显示最近的一部分消息；写操作已停用。',
       'panel.partialReadonlyShort': '只读模式（会话日志过大），不能删除整条会话/分叉。',
       'chip.trash': '回收站 · {n}',
+      'chip.trashLoadFail': '回收站读取失败',
       'chip.trashHint': '打开回收站（可恢复或永久删除已删除的会话）',
       'panel.searchFail': '搜索失败：',
       'panel.searchDegraded':
@@ -1768,6 +1769,7 @@ window.__ModuleLoader__.load({
         'Read-only: the session log is too large; showing only the newest messages. Write actions are disabled.',
       'panel.partialReadonlyShort': 'Read-only mode (session log too large): deleting the whole session or forking is disabled.',
       'chip.trash': 'Trash · {n}',
+      'chip.trashLoadFail': 'Trash failed to load',
       'chip.trashHint': 'Open the trash to restore or permanently delete deleted sessions',
       'panel.searchFail': 'Search failed: ',
       'panel.searchDegraded':
@@ -12841,6 +12843,8 @@ window.__ModuleLoader__.load({
     var TRASH_LOCATIONS = ['settings', 'sidebar', 'floating']
     /** 5 分钟兜底刷新（每次重拉后续约，不是一次性 setTimeout）。 */
     var TRASH_REFRESH_MS = 300000
+    /** 失败后自动重试延迟（单 timer，成功后清除；与 5 分钟兜底/3s 回焦节流独立）。 */
+    var TRASH_RETRY_MS = 10000
     /** 共享条目快照的新鲜窗口：偏好切换/重挂时复用，避免重复请求 `/session/trash`。 */
     var TRASH_STORE_FRESH_MS = 5000
     /** 回焦/回页刷新的最小间隔：避免焦点风暴与标签页抖动触发请求风暴（2–5s 量级）。 */
@@ -13012,8 +13016,25 @@ window.__ModuleLoader__.load({
       queuedForce: null,
       subscribers: new Set(),
       timer: null,
+      retryTimer: null,
       listeners: null,
       lastResumeAt: 0,
+    }
+
+    function clearTrashRetry() {
+      if (__trashStore.retryTimer != null) {
+        clearTimeout(__trashStore.retryTimer)
+        __trashStore.retryTimer = null
+      }
+    }
+
+    function armTrashRetry() {
+      if (__trashStore.retryTimer != null || __trashStore.subscribers.size === 0) return
+      __trashStore.retryTimer = setTimeout(() => {
+        __trashStore.retryTimer = null
+        if (__trashStore.subscribers.size === 0) return
+        void loadTrashEntriesShared({ force: true })
+      }, TRASH_RETRY_MS)
     }
 
     function trashSnapshot() {
@@ -13064,11 +13085,13 @@ window.__ModuleLoader__.load({
           __trashStore.state = 'ready'
           __trashStore.error = null
           __trashStore.loadedAt = Date.now()
+          clearTrashRetry()
           notifyTrashSubscribers()
           return next
         } catch (reason) {
           __trashStore.state = 'error'
           __trashStore.error = errText(reason, __t('errorPrefix'))
+          armTrashRetry()
           notifyTrashSubscribers()
           return __trashStore.entries
         }
@@ -13155,6 +13178,7 @@ window.__ModuleLoader__.load({
           clearTimeout(__trashStore.timer)
           __trashStore.timer = null
         }
+        clearTrashRetry()
       }
     }
 
@@ -13323,7 +13347,7 @@ window.__ModuleLoader__.load({
       // 0.80.7：共享 store 刷新失败时保留旧 entries，但不能静默当成功 ——
       // 胶囊显示可见警告 + title 暴露最后一次错误，点击仍可进回收站重试。
       const errorText = stale ? error || t('panel.loadFail') : ''
-      const label = count > 0 ? t('chip.trash', { n: count }) : t('panel.loadFail')
+      const label = count > 0 ? t('chip.trash', { n: count }) : t('chip.trashLoadFail')
       return React.createElement(
         'button',
         {
@@ -13337,7 +13361,7 @@ window.__ModuleLoader__.load({
         },
         React.createElement(TrashIcon, null),
         label,
-        stale
+        stale && count > 0
           ? React.createElement(
               'span',
               {
@@ -13369,7 +13393,7 @@ window.__ModuleLoader__.load({
       if (count <= 0 && !stale) return null
       // 0.80.7：与胶囊同口径，侧栏入口失败时保留旧计数但显示警告与最后一次错误。
       const errorText = stale ? error || t('panel.loadFail') : ''
-      const label = t('chip.trash', { n: count })
+      const label = count > 0 ? t('chip.trash', { n: count }) : t('chip.trashLoadFail')
       const wide = !(props && props.wide === false)
       return React.createElement(
         'button',
@@ -13383,8 +13407,8 @@ window.__ModuleLoader__.load({
           onClick: openTrashView,
         },
         React.createElement(TrashIcon, null),
-        wide ? React.createElement('span', { className: 'mopsTrashShortcutLabel' }, String(count)) : null,
-        stale
+        wide && count > 0 ? React.createElement('span', { className: 'mopsTrashShortcutLabel' }, String(count)) : null,
+        stale && count > 0
           ? React.createElement(
               'span',
               {

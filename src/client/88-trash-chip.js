@@ -57,7 +57,7 @@
       // 0.80.7：共享 store 刷新失败时保留旧 entries，但不能静默当成功 ——
       // 胶囊显示可见警告 + title 暴露最后一次错误，点击仍可进回收站重试。
       const errorText = stale ? error || t('panel.loadFail') : ''
-      const label = count > 0 ? t('chip.trash', { n: count }) : t('panel.loadFail')
+      const label = count > 0 ? t('chip.trash', { n: count }) : t('chip.trashLoadFail')
       return React.createElement(
         'button',
         {
@@ -71,7 +71,7 @@
         },
         React.createElement(TrashIcon, null),
         label,
-        stale
+        stale && count > 0
           ? React.createElement(
               'span',
               {
@@ -103,7 +103,7 @@
       if (count <= 0 && !stale) return null
       // 0.80.7：与胶囊同口径，侧栏入口失败时保留旧计数但显示警告与最后一次错误。
       const errorText = stale ? error || t('panel.loadFail') : ''
-      const label = t('chip.trash', { n: count })
+      const label = count > 0 ? t('chip.trash', { n: count }) : t('chip.trashLoadFail')
       const wide = !(props && props.wide === false)
       return React.createElement(
         'button',
@@ -117,8 +117,8 @@
           onClick: openTrashView,
         },
         React.createElement(TrashIcon, null),
-        wide ? React.createElement('span', { className: 'mopsTrashShortcutLabel' }, String(count)) : null,
-        stale
+        wide && count > 0 ? React.createElement('span', { className: 'mopsTrashShortcutLabel' }, String(count)) : null,
+        stale && count > 0
           ? React.createElement(
               'span',
               {

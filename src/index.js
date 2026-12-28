@@ -4920,28 +4920,36 @@ export function apply(ctx, config) {
      * @returns {Promise<object>} 首次结果或缓存结果（附 `idempotent:true`）
      */
     /**
-     * 请求作用域指纹：路由 + 归一化 sessionId + 其余参数（去掉 opId）。
+     * 请求作用域指纹：路由 + 逐层归一化的 sessionId + 其余参数（去掉顶层 opId）。
      *
      * 幂等重试必须携带**同一动作的同一组参数**；跨端点/跨会话/改 seq 复用同一
      * opId 是另一件事，必须拒绝而不是返回首次结果（假成功）或再执行一次。
+     * 批量请求的 `items[].sessionId` 与顶层 `sessionId` 一样存在两种拼写，必须
+     * 归一到同一指纹（否则同一次重试仅改拼写会被误判成改参数 409）；其它字段
+     * 仍严格比较，数组保序。
      * @param {string} route 路由路径（动作身份）
      * @param {object} body 已解析请求体
      * @returns {string} 稳定的请求指纹
      */
     const opIdFingerprint = (route, body) => {
+      const canonicalScalar = value => (typeof value === 'string' ? bareStageId(value).toLowerCase() : value)
       const canonical = value => {
         if (value === null || typeof value !== 'object') return JSON.stringify(value)
         if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
         const keys = Object.keys(value).sort()
-        return '{' + keys.map(key => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}'
+        return (
+          '{' +
+          keys
+            .map(key => JSON.stringify(key) + ':' + canonical(key === 'sessionId' ? canonicalScalar(value[key]) : value[key]))
+            .join(',') +
+          '}'
+        )
       }
       const params = {}
       if (body && typeof body === 'object' && !Array.isArray(body)) {
         for (const key of Object.keys(body).sort()) {
           if (key === 'opId') continue
-          let value = body[key]
-          if (key === 'sessionId' && typeof value === 'string') value = bareStageId(value).toLowerCase()
-          params[key] = value
+          params[key] = key === 'sessionId' ? canonicalScalar(body[key]) : body[key]
         }
       }
       return String(route) + '|' + canonical(params)

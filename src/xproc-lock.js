@@ -518,10 +518,12 @@ export const DEAD_CLAIM_MIN_AGE_MS = 60 * 60 * 1000
 export const MAX_DEAD_CLAIM_SWEEP = 16
 
 /**
- * 清理本日志锁前缀下陈旧的 `.steal.dead-*` 崩溃孤儿（文件系统级 best-effort）。
+ * 清理本日志锁前缀下陈旧的 `.steal.dead-*` 与历史/手工 `.dead-*` 崩溃孤儿
+ * （文件系统级 best-effort）。
  *
- * 只扫描锁文件同目录、文件名以 `<锁名>.steal.dead-` 开头的条目；lstat 必须是
- * 真实普通文件（symlink/目录/FIFO 一律跳过），用 O_NOFOLLOW 打开并核对 fstat
+ * 只扫描锁文件同目录、文件名以 `<锁名>.steal.dead-`（当前抢占声明回收命名）或
+ * `<锁名>.dead-`（0.80.11 起测试/手工与旧版可能遗留的命名）开头的条目；lstat 必须
+ * 是真实普通文件（symlink/目录/FIFO 一律跳过），用 O_NOFOLLOW 打开并核对 fstat
  * dev/ino 与 mtime 后才 unlink；mtime 新于阈值或超过上限数量的条目保留。删除失败
  * 只跳过，不抛出、不影响锁获取。
  * @param {string} lockPath 锁文件路径
@@ -534,7 +536,8 @@ function sweepDeadClaimsForLockPath(lockPath, options = {}) {
   const maxFiles =
     Number.isSafeInteger(options.maxFiles) && options.maxFiles > 0 ? options.maxFiles : MAX_DEAD_CLAIM_SWEEP
   const dir = path.dirname(lockPath)
-  const prefix = `${path.basename(lockPath)}${STEAL_CLAIM_SUFFIX}.dead-`
+  const base = path.basename(lockPath)
+  const deadPrefixes = [`${base}${STEAL_CLAIM_SUFFIX}.dead-`, `${base}.dead-`]
   let entries
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true })
@@ -544,9 +547,12 @@ function sweepDeadClaimsForLockPath(lockPath, options = {}) {
   const candidates = entries
     .map(entry => entry.name)
     .filter(name => {
-      if (!name.startsWith(prefix)) return false
-      const suffix = name.slice(prefix.length)
-      return suffix.length > 0 && /^[0-9A-Za-z._-]+$/.test(suffix)
+      for (const prefix of deadPrefixes) {
+        if (!name.startsWith(prefix)) continue
+        const suffix = name.slice(prefix.length)
+        if (suffix.length > 0 && /^[0-9A-Za-z._-]+$/.test(suffix)) return true
+      }
+      return false
     })
     .slice(0, maxFiles)
   let removed = 0

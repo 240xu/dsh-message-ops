@@ -152,6 +152,96 @@ export function publicErrorOf(err, status, where = 'route') {
   return { status, error: message || 'request failed' }
 }
 
+/** 公共 warning 里识别的 errno（与 storageError 同一组映射）。 */
+const PUBLIC_WARNING_CODE_RE = /\b(ENOSPC|EDQUOT|EACCES|EPERM|EROFS|EEXIST|EISDIR|ENOTDIR|ELOOP|ENAMETOOLONG|ENOENT)\b/
+
+/**
+ * 把任意 warning 文案压成可回给客户端/模型的公共文本（0.80.15）。
+ *
+ * 宿主/操作系统错误会带绝对路径（如 `open '/home/.../manifest.json'`）与原始
+ * `EACCES` 等底层文本；warnings 会随 purge/delete/restore 响应进入客户端与模型
+ * 上下文。这里统一脱敏：识别已知 errno 后改写为与 `storageError` 同口径的可操作
+ * 文案（不含路径/原始 OS 报文；`what` 项名与下一步动作保留）；未知文本则替换绝对
+ * 路径为 `<path>`、压平控制字符并截断。原始错误仍由调用点写服务端日志。
+ * @param {unknown} warning 原始 warning 字符串
+ * @param {string} [where] 日志用调用点标签
+ * @returns {string} 脱敏后的 warning
+ */
+export function sanitizePublicWarning(warning, where = 'warnings') {
+  let text = String(warning == null ? '' : warning)
+  const splitAt = text.indexOf(': ')
+  const rawWhat = splitAt > 0 ? text.slice(0, splitAt).trim() : ''
+  const what = rawWhat || 'metadata update'
+  const codeMatch = PUBLIC_WARNING_CODE_RE.exec(text)
+  if (codeMatch) {
+    const code = codeMatch[1]
+    if (STORAGE_FULL_CODES.has(code)) {
+      return `${what}: out of disk space; ${FREE_SPACE}`
+    }
+    if (STORAGE_PERMISSION_CODES.has(code)) {
+      return `${what}: permission denied; ${FIX_PERMISSIONS}`
+    }
+    if (STORAGE_LAYOUT_CODES.has(code)) {
+      return `${what}: unexpected filesystem entry (${code}); ${FIX_LAYOUT}`
+    }
+    if (STORAGE_PATH_TOO_LONG_CODES.has(code)) {
+      return `${what}: path is too long (${code}); ${FIX_PATH_LENGTH}`
+    }
+    if (STORAGE_MISSING_CODES.has(code)) {
+      return `${what}: was not found (${code}); it may have been deleted or moved — refresh and retry`
+    }
+  }
+  // 未知/无 errno 的文本：只脱敏绝对路径并限制长度，保留可操作原文。
+  text = text.replace(/'(?:\/(?!\/)[^']*|[A-Za-z]:\\[^']*|\\\\[^']*)'/g, "'<path>'")
+  text = text.replace(/"(?:\/(?!\/)[^"]*|[A-Za-z]:\\[^"]*|\\\\[^"]*)"/g, '"<path>"')
+  text = text.replace(/(^|[\s(=:,])\/(?!\/)[^\s'":;,)\]}]+/g, '$1<path>')
+  text = text.replace(/(^|[\s(=:,])[A-Za-z]:\\[^\s'":;,)\]}]+/g, '$1<path>')
+  text = text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
+  if (text.length > 280) text = `${text.slice(0, 277)}...`
+  if (!text) text = 'operation completed with a non-fatal warning'
+  return text
+}
+
+/**
+ * 把错误对象转成公共 warning 文案：已知存储 errno 使用与 `storageError` 同口径
+ * 的可操作文案，其余走 {@link sanitizePublicWarning} 脱敏。原始错误只进服务端日志。
+ * @param {string} what 失败的元数据/对象名称
+ * @param {unknown} error 原始错误
+ * @param {string} [where] 日志用调用点标签
+ * @returns {string} 面向调用方的 warning
+ */
+export function publicWarningOf(what, error, where = 'warnings') {
+  const raw = String((error && error.message) || error)
+  const code = errorCodeOf(error)
+  console.warn(`[message-ops] warning (${where}):`, what, raw)
+  if (STORAGE_FULL_CODES.has(code)) return `${what}: out of disk space; ${FREE_SPACE}`
+  if (STORAGE_PERMISSION_CODES.has(code)) return `${what}: permission denied; ${FIX_PERMISSIONS}`
+  if (STORAGE_LAYOUT_CODES.has(code)) return `${what}: unexpected filesystem entry (${code}); ${FIX_LAYOUT}`
+  if (STORAGE_PATH_TOO_LONG_CODES.has(code)) return `${what}: path is too long (${code}); ${FIX_PATH_LENGTH}`
+  if (STORAGE_MISSING_CODES.has(code)) return `${what}: was not found (${code}); it may have been deleted or moved — refresh and retry`
+  return sanitizePublicWarning(`${what}: ${raw}`, where)
+}
+
+/**
+ * 批量脱敏 warnings 数组：保持首次出现顺序、去掉空项与脱敏后重复项。
+ * @param {unknown} warnings 原始 warnings
+ * @param {string} [where] 日志用调用点标签
+ * @returns {string[]} 脱敏后的 warnings 副本
+ */
+export function sanitizePublicWarnings(warnings, where = 'warnings') {
+  if (!Array.isArray(warnings)) return []
+  const out = []
+  const seen = new Set()
+  for (const warning of warnings) {
+    if (warning === undefined || warning === null || String(warning) === '') continue
+    const text = sanitizePublicWarning(warning, where)
+    if (seen.has(text)) continue
+    seen.add(text)
+    out.push(text)
+  }
+  return out
+}
+
 /**
  * 从错误（含 `AggregateError` 的子错误）里取第一个 POSIX 错误码。
  * @param {unknown} error 原始错误

@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.14
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.15
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,15 +50,15 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.14**：0.4 Lighthouse/a11y 审计修复（manager 选中 tab/徽标对比度与标题可访问名称；danger 按钮
-> 文本向 label-primary 混 55%，浅/深主题 ≥9:1）；批量端点逐项错误脱敏、sessionId 双拼写归一、message_ops
-> 目标无 cwd 拒绝、workbench_session_delete 错误脱敏、xproc `.steal.dead-*` 安全清扫；客户端代际 Map LRU
-> 封顶（含淘汰 epoch 防旧响应写回）与 composer 回焦选择；CI host-contract 双 leg package-lock + `npm ci`
-> 可复现。详见 [验证报告](docs/verification/2026-12-27-0.80.14-a11y-batch-tools-ci-lock.md)。
+> **最新版本 0.80.15**：0.4 修复后 Lighthouse 复测（面板详情 96→100、manager 93→97，剩余失败节点均为宿主）；
+> 手机端回收站胶囊错误态修复（空列表错误不再显示「读取失败：」，改「回收站读取失败」，10s 单 timer 自动重试自愈）；
+> 批量 opId 指纹递归归一化 sessionId 双拼写（幂等命中）、公开 warnings 脱敏、xproc `.dead-*`/`.steal.dead-*` 清扫；
+> Node 22/24 各 2 轮 + 高负载全量 + 双跑压力全绿，CI 双 leg lockfile 复现。详见
+> [验证报告](docs/verification/2026-12-27-0.80.15-a11y-retest-trash-error-server-tail.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.14 验证报告](docs/verification/2026-12-27-0.80.14-a11y-batch-tools-ci-lock.md)。
-> 版本摘要按版本倒序 → [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.15 验证报告](docs/verification/2026-12-27-0.80.15-a11y-retest-trash-error-server-tail.md)。
+> 版本摘要按版本倒序 → [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -206,7 +206,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.14
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.15
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -280,7 +280,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.14
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.15
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2360,6 +2360,29 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.15 变更摘要
+
+- **回收站胶囊错误态（手机真机反馈）**：`entries=0` 且加载失败时原渲染 `panel.loadFail`（「读取失败：」带冒号）
+  + `!`；新增 i18n `chip.trashLoadFail`（zh「回收站读取失败」/en `Trash failed to load`），零条目错误态不再
+  叠加 `!`/0 计数，title/aria 保留错误详情；有旧 entries 保持「回收站 · N」+ `!` 与点击重试语义。`87-trash-shared.js`
+  新增 `TRASH_RETRY_MS=10000` 独立单 timer：有订阅者失败后延迟重拉，成功/卸载/无订阅者清除，与 5min 兜底、
+  3s resume 节流互不冲突（瞬时 404/网络错误不再永久挂红）；新增 `client-trash-chip-error-retry.test.js`（5 条）。
+- **Lighthouse 复测**：0.4 面板详情 96→**100**（danger 对比度修复生效）、Session manager 93→**97**（剩余仅宿主
+  Account menu/target-size/meta-description）；面板初始/Trash/侧栏删除弹窗 100；编辑器 98、贴条 95 的 failing
+  audits 全部为宿主节点（Account menu、缺 `<main>`、Turn nav target-size、meta description），插件侧无可修节点。
+  0.3 采样：面板初始 Desktop/Mobile 100、编辑器 Desktop 98（宿主节点）；0.3 编辑器 Mobile/贴条/sidebar/manager 未采样。
+- **批量 opId 与 warnings 脱敏**：`opIdFingerprint` 递归归一任意深度 `sessionId`（顶层与 `items[].sessionId`），
+  `session-<uuid>`/裸 uuid 重试命中首次结果；真改参数/顺序/集合/跨端点仍 409。新增 `sanitizePublicWarning`
+  /`publicWarningOf`/`sanitizePublicWarnings`：损坏条目 purge warnings 的已知 errno 改可操作文案、未知文本替换
+  绝对路径/压平控制字符截断（`purgeTrash`/`purgeSessionDirect`/delete/restore 边界统一；`purgeAllTrash` 结构不变）。
+- **xproc janitor**：覆盖 `<锁名>.steal.dead-*` 与 `<锁名>.dead-*`（历史/手工命名），仍限 1h、单次 16、lstat
+  普通文件、O_NOFOLLOW+dev/ino/mtime；`.stale-*` 不触碰；父目录 symlink TOCTOU 记录残余。`workbench_session_delete`
+  按公开描述「仅拒绝非法/未知 id」保留无 cwd 授权（证据与后续建议见报告）。
+- **稳定性/CI**：0.80.14 干净副本 Node24 2 轮、Node22 2 轮全量均 1905/1905、0 fail；6 CPU hog 高负载全量
+  1905/1905；双份干净副本 21 高风险文件 ×6 轮（Node24×3+Node22×3）114/114；server-hardening 高负载专项 6 轮
+  17/17；CI lockfile 重生成 sha256 逐字节一致、全新 npm ci 两 leg 各 64 包 6–7s、host-contract 75/75 + 4/4。
+  集成全量 **1916 tests / 0 fail / 0 skip**（约 61s，并行负载下）。
 
 ## 0.80.14 变更摘要
 

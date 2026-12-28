@@ -11,6 +11,8 @@
     var TRASH_LOCATIONS = ['settings', 'sidebar', 'floating']
     /** 5 分钟兜底刷新（每次重拉后续约，不是一次性 setTimeout）。 */
     var TRASH_REFRESH_MS = 300000
+    /** 失败后自动重试延迟（单 timer，成功后清除；与 5 分钟兜底/3s 回焦节流独立）。 */
+    var TRASH_RETRY_MS = 10000
     /** 共享条目快照的新鲜窗口：偏好切换/重挂时复用，避免重复请求 `/session/trash`。 */
     var TRASH_STORE_FRESH_MS = 5000
     /** 回焦/回页刷新的最小间隔：避免焦点风暴与标签页抖动触发请求风暴（2–5s 量级）。 */
@@ -182,8 +184,25 @@
       queuedForce: null,
       subscribers: new Set(),
       timer: null,
+      retryTimer: null,
       listeners: null,
       lastResumeAt: 0,
+    }
+
+    function clearTrashRetry() {
+      if (__trashStore.retryTimer != null) {
+        clearTimeout(__trashStore.retryTimer)
+        __trashStore.retryTimer = null
+      }
+    }
+
+    function armTrashRetry() {
+      if (__trashStore.retryTimer != null || __trashStore.subscribers.size === 0) return
+      __trashStore.retryTimer = setTimeout(() => {
+        __trashStore.retryTimer = null
+        if (__trashStore.subscribers.size === 0) return
+        void loadTrashEntriesShared({ force: true })
+      }, TRASH_RETRY_MS)
     }
 
     function trashSnapshot() {
@@ -234,11 +253,13 @@
           __trashStore.state = 'ready'
           __trashStore.error = null
           __trashStore.loadedAt = Date.now()
+          clearTrashRetry()
           notifyTrashSubscribers()
           return next
         } catch (reason) {
           __trashStore.state = 'error'
           __trashStore.error = errText(reason, __t('errorPrefix'))
+          armTrashRetry()
           notifyTrashSubscribers()
           return __trashStore.entries
         }
@@ -325,6 +346,7 @@
           clearTimeout(__trashStore.timer)
           __trashStore.timer = null
         }
+        clearTrashRetry()
       }
     }
 

@@ -29,6 +29,7 @@
 
 | 日期 | 版本 | 主题 | 报告 |
 | --- | --- | --- | --- |
+| 2026-12-27 | 0.80.15 | Lighthouse 复测、回收站胶囊错误态与自动重试、批量 opId 归一/warnings 脱敏、xproc janitor、Node22/24 多轮 | [2026-12-27-0.80.15-a11y-retest-trash-error-server-tail.md](2026-12-27-0.80.15-a11y-retest-trash-error-server-tail.md) |
 | 2026-12-27 | 0.80.14 | 0.4 Lighthouse/a11y 与 danger 对比度、批量端点/工具/xproc 审计、客户端代际封顶与 composer 回焦、CI 双 leg lockfile | [2026-12-27-0.80.14-a11y-batch-tools-ci-lock.md](2026-12-27-0.80.14-a11y-batch-tools-ci-lock.md) |
 | 2026-12-27 | 0.80.13 | 客户端在途缓存/text 守卫、Trash chip 回焦刷新、0.4 批量/locale 真机、服务端 FIFO/symlink/0字节修复、测试稳健化 | [2026-12-27-0.80.13-tests-footprint-cache-guards.md](2026-12-27-0.80.13-tests-footprint-cache-guards.md) |
 | 2026-12-27 | 0.80.12 | 自动提交失败计数代际去重（修 Node 22 CI D3 变体偶发失败） | [2026-12-27-0.80.12-auto-commit-generation.md](2026-12-27-0.80.12-auto-commit-generation.md) |
