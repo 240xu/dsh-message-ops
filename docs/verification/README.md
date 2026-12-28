@@ -29,6 +29,7 @@
 
 | 日期 | 版本 | 主题 | 报告 |
 | --- | --- | --- | --- |
+| 2026-12-27 | 0.80.17 | 回撤贴条并发合并（修 stale 回归）、面板焦点归还触发入口、批量子代理孤儿、opId 指纹 SHA-256/__proto__、真机补验 | [2026-12-27-0.80.17-revert-dock-coalesce-focus.md](2026-12-27-0.80.17-revert-dock-coalesce-focus.md) |
 | 2026-12-27 | 0.80.16 | 回收站胶囊错误态真机复验、stale 响应与 contenteditable 回焦、RevertDock 不抢焦点、测试 TMPDIR 迁移与守卫 | [2026-12-27-0.80.16-stale-tmpdir-focus.md](2026-12-27-0.80.16-stale-tmpdir-focus.md) |
 | 2026-12-27 | 0.80.15 | Lighthouse 复测、回收站胶囊错误态与自动重试、批量 opId 归一/warnings 脱敏、xproc janitor、Node22/24 多轮 | [2026-12-27-0.80.15-a11y-retest-trash-error-server-tail.md](2026-12-27-0.80.15-a11y-retest-trash-error-server-tail.md) |
 | 2026-12-27 | 0.80.14 | 0.4 Lighthouse/a11y 与 danger 对比度、批量端点/工具/xproc 审计、客户端代际封顶与 composer 回焦、CI 双 leg lockfile | [2026-12-27-0.80.14-a11y-batch-tools-ci-lock.md](2026-12-27-0.80.14-a11y-batch-tools-ci-lock.md) |

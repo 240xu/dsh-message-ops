@@ -1030,6 +1030,8 @@
     /** 同 key 最新一次读取序号：旧请求不得覆盖新请求的缓存或清掉新数据。 */
     var __panelMessagesReqCounter = 0
     var __panelMessagesLatestReq = new Map()
+    /** 0.80.17：同 key、同代际的在途读取合并（贴条/注入器/面板并发刷新共享一次请求与结果）。 */
+    var __panelMessagesInflight = new Map()
     const bumpPanelMessagesSidDeleteGen = bare => {
       const next = (__panelMessagesSidDeleteGen.get(bare) || 0) + 1
       __panelMessagesSidDeleteGen.delete(bare)
@@ -1288,9 +1290,18 @@
      *   响应已被取代/删除/切会话/写代际作废时附加 `stale:true`（不改缓存），
      *   调用方必须显式忽略（`data`/`rows` 保留仅为兼容未检查该字段的调用方）
      */
-    var loadPanelMessages = async (rawSid, view = 'compact') => {
+    var loadPanelMessages = (rawSid, view = 'compact') => {
       const sid = barePanelSid(rawSid)
       const key = panelMessagesKey(view, rawSid)
+      const flightContext = [
+        __panelMessagesGen,
+        __panelMessagesGlobalDeleteGen,
+        panelMessagesSidDeleteSnapshot(sid),
+        __panelReadEpoch,
+      ].join('|')
+      const existing = __panelMessagesInflight.get(key)
+      if (existing && existing.context === flightContext) return existing.promise
+      const promise = (async () => {
       const base =
         '/api/message-ops/messages?sessionId=' + encodeURIComponent(rawSid) + (view === 'compact' ? '&view=compact' : '')
       const req = recordPanelMessagesReq(key)
@@ -1370,6 +1381,14 @@
         trimPanelMessagesCache(key)
       } else __panelMessages.delete(key)
       return { data, rows: merged }
+      })()
+      const entry = { context: flightContext, promise }
+      __panelMessagesInflight.set(key, entry)
+      const cleanup = () => {
+        if (__panelMessagesInflight.get(key) === entry) __panelMessagesInflight.delete(key)
+      }
+      promise.then(cleanup, cleanup)
+      return promise
     }
     /**
      * 0.80.10 缓存预算测试面（挂在已导出的 `loadPanelText.__internals` 上，

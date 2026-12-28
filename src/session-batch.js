@@ -243,6 +243,22 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
     let descendantFailure = null
     for (const childId of lineage.descendants) {
       const row = await removeOne(childId, '', { cascadeOf: item.sessionId, role: 'descendant' })
+      if (row === null) {
+        // 该子代理已被本批次的另一条请求处理过：若它已被级联/独立删除，跳过即可；
+        // 若它此前失败（或降级）仍留在磁盘上，绝不能删父会话留下看不见的孤儿。
+        const childKey = canonicalSessionId(childId)
+        const outcome = outcomes.get(childKey)
+        if (descendantFailure === null && (!deleted.has(childKey) || (outcome && outcome.state !== 'deleted'))) {
+          const existing = results.find(r => canonicalSessionId(r.sessionId) === childKey && r.ok === false)
+          descendantFailure = existing || {
+            sessionId: childId,
+            ok: false,
+            status: 409,
+            error: `subagent session ${childId} could not be deleted because an earlier attempt failed`,
+          }
+        }
+        continue
+      }
       if (row && row.ok === false) {
         if (row.status === 404) {
           // 子代理已经被别处删掉 / 只剩 0.4 删除残留：没有东西需要级联，不阻断根会话。

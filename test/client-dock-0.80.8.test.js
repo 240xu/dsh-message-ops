@@ -141,6 +141,10 @@ test('RevertDock：旧请求失败晚到但新请求仍在途时不得显示错�
     // 发起请求 2（挂起）再发起请求 3（挂起）
     h.g.window.dispatchEvent(new h.g.CustomEvent(CHANGED_EVENT, { detail: { sessionId: SID_A, kind: 'restore' } }))
     await new Promise(r => setTimeout(r, 0))
+    // 0.80.17：同 key 同代际的并发读取会合并；模拟一次写代际变化（drop 缓存）
+    // 让第二次 CHANGED 真正发出独立请求 3，以继续验证「旧请求 2 失败晚到」。
+    const internals = h.api.__test.loadPanelText.__internals
+    internals.dropPanelMessages(SID_A, 'full')
     h.g.window.dispatchEvent(new h.g.CustomEvent(CHANGED_EVENT, { detail: { sessionId: SID_A, kind: 'restore' } }))
     await new Promise(r => setTimeout(r, 0))
     assert.ok(messageCalls >= 3, '两次 CHANGED 都应触发新请求，实际: ' + messageCalls)

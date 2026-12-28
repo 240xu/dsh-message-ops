@@ -1043,6 +1043,8 @@ window.__ModuleLoader__.load({
     /** 同 key 最新一次读取序号：旧请求不得覆盖新请求的缓存或清掉新数据。 */
     var __panelMessagesReqCounter = 0
     var __panelMessagesLatestReq = new Map()
+    /** 0.80.17：同 key、同代际的在途读取合并（贴条/注入器/面板并发刷新共享一次请求与结果）。 */
+    var __panelMessagesInflight = new Map()
     const bumpPanelMessagesSidDeleteGen = bare => {
       const next = (__panelMessagesSidDeleteGen.get(bare) || 0) + 1
       __panelMessagesSidDeleteGen.delete(bare)
@@ -1301,9 +1303,18 @@ window.__ModuleLoader__.load({
      *   响应已被取代/删除/切会话/写代际作废时附加 `stale:true`（不改缓存），
      *   调用方必须显式忽略（`data`/`rows` 保留仅为兼容未检查该字段的调用方）
      */
-    var loadPanelMessages = async (rawSid, view = 'compact') => {
+    var loadPanelMessages = (rawSid, view = 'compact') => {
       const sid = barePanelSid(rawSid)
       const key = panelMessagesKey(view, rawSid)
+      const flightContext = [
+        __panelMessagesGen,
+        __panelMessagesGlobalDeleteGen,
+        panelMessagesSidDeleteSnapshot(sid),
+        __panelReadEpoch,
+      ].join('|')
+      const existing = __panelMessagesInflight.get(key)
+      if (existing && existing.context === flightContext) return existing.promise
+      const promise = (async () => {
       const base =
         '/api/message-ops/messages?sessionId=' + encodeURIComponent(rawSid) + (view === 'compact' ? '&view=compact' : '')
       const req = recordPanelMessagesReq(key)
@@ -1383,6 +1394,14 @@ window.__ModuleLoader__.load({
         trimPanelMessagesCache(key)
       } else __panelMessages.delete(key)
       return { data, rows: merged }
+      })()
+      const entry = { context: flightContext, promise }
+      __panelMessagesInflight.set(key, entry)
+      const cleanup = () => {
+        if (__panelMessagesInflight.get(key) === entry) __panelMessagesInflight.delete(key)
+      }
+      promise.then(cleanup, cleanup)
+      return promise
     }
     /**
      * 0.80.10 缓存预算测试面（挂在已导出的 `loadPanelText.__internals` 上，
@@ -2395,6 +2414,27 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 0.80.17：元素能否作为面板关闭时的焦点归还目标（已卸载 / 失能 / 隐藏的不算）。
+     * 与 merged client 的 `canRestoreFocus` 同口径：移动端触摸点按不会先把焦点
+     * 交给按钮，因此打开入口必须显式传入触发元素，并在这里做可用性校验。
+     * @param {*} el 候选元素
+     * @returns {boolean}
+     */
+    function canRestorePanelFocus(el) {
+      if (!el || el.isConnected === false || el.disabled === true || typeof el.focus !== 'function') return false
+      if (typeof el.tagName === 'string' && el.tagName.toUpperCase() === 'BODY') return false
+      if (el.hidden === true) return false
+      if (
+        typeof el.getClientRects === 'function'
+        && el.getClientRects().length === 0
+        && typeof el.offsetWidth === 'number'
+        && !(el.offsetWidth > 0)
+        && !(el.offsetHeight > 0)
+      ) return false
+      return true
+    }
+
+    /**
      * 遮蔽归属三分：回滚/删除（revert）、编辑替换（edit）、宿主压缩/重写（host）。
      * 旧 payload 缺 `ownShadowed` 且 `shadowed=true` 时回退为 revert；只有显式
      * `ownShadowed:false` 才归 host。
@@ -2710,6 +2750,19 @@ window.__ModuleLoader__.load({
         ensurePanelStyle()
         const handler = e => {
           const d = e && e.detail ? e.detail : {}
+          // 0.80.17：优先采用入口显式传入的实际触发元素（触摸点按不一定聚焦按钮），
+          // 不可用时才回退 document.activeElement；旧事件无 trigger 保持原行为。
+          const detailTrigger = d.trigger && canRestorePanelFocus(d.trigger) ? d.trigger : null
+          const captureTrigger = () => {
+            if (detailTrigger) {
+              triggerRef.current = detailTrigger
+              return
+            }
+            const active = document.activeElement
+            if (!panelRef.current || !panelRef.current.contains(active)) {
+              triggerRef.current = active && canRestorePanelFocus(active) ? active : null
+            }
+          }
           // 0.54.0：回收站专用入口（shell.overlay 的胶囊）。没有 sessionId ——
           // 最后一个会话被删掉后用户也需要能进回收站把它恢复回来。
           if (d.trashOnly === true) {
@@ -2748,11 +2801,11 @@ window.__ModuleLoader__.load({
             setAnnounce('')
             scrollTopLatestRef.current = 0
             setScrollTop(0)
+            captureTrigger()
             return
           }
           if (typeof d.sessionId !== 'string' || d.sessionId === '') return
-          const active = document.activeElement
-          if (!panelRef.current || !panelRef.current.contains(active)) triggerRef.current = active
+          captureTrigger()
           notePanelSessionSwitch()
           loadSeqRef.current += 1
           trashSeqRef.current += 1
@@ -3337,11 +3390,14 @@ window.__ModuleLoader__.load({
           if (openRef.current) return
           const trigger = triggerRef.current
           triggerRef.current = null
-          if (trigger && typeof trigger.focus === 'function') {
+          // 0.80.17：触发元素在面板打开期间被卸载/隐藏/失能时不再强塞焦点
+          // （例如删除最后一个回收站条目后胶囊消失），避免移动端误弹 composer 键盘。
+          if (trigger && canRestorePanelFocus(trigger)) {
             // 0.80.10：回焦定时器纳入 panelTimersRef —— 面板卸载或立即重开时
             // clearPanelTimers() 能取消它，避免旧面板在卸载后延迟抢走焦点。
             const id = setTimeout(() => {
               panelTimersRef.current.delete(id)
+              if (!canRestorePanelFocus(trigger)) return
               try {
                 trigger.focus()
               } catch {
@@ -7074,13 +7130,16 @@ window.__ModuleLoader__.load({
       const summary = sessions && sessions.byId ? sessions.byId[sessionId] : undefined
       const running = summary ? summary.running === true : false
 
-      const openDialog = useCallback(() => {
-        window.dispatchEvent(
-          new CustomEvent(EVENT, {
-            detail: { sessionId, title: summary && summary.title ? summary.title : null, running },
-          }),
-        )
-      }, [sessionId, summary, running])
+      const openDialog = useCallback(
+        event => {
+          const detail = { sessionId, title: summary && summary.title ? summary.title : null, running }
+          const trigger = event && event.currentTarget
+          // 0.80.17：触摸点按不一定聚焦按钮，打开入口显式传入实际触发元素。
+          if (trigger && typeof trigger.focus === 'function') detail.trigger = trigger
+          window.dispatchEvent(new CustomEvent(EVENT, { detail }))
+        },
+        [sessionId, summary, running],
+      )
 
       return React.createElement(
         'button',
@@ -13388,8 +13447,12 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function openTrashView() {
-      window.dispatchEvent(new CustomEvent(EVENT, { detail: { trashOnly: true } }))
+    function openTrashView(event) {
+      const detail = { trashOnly: true }
+      const trigger = event && event.currentTarget
+      // 0.80.17：触摸点按不一定聚焦按钮，打开入口显式传入实际触发元素。
+      if (trigger && typeof trigger.focus === 'function') detail.trigger = trigger
+      window.dispatchEvent(new CustomEvent(EVENT, { detail }))
     }
 
     /** 右下角浮层胶囊（0.54.0 形态；只在偏好为 floating 时渲染）。 */

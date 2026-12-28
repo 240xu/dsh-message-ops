@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.16
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.17
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,14 +50,15 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.16**：回收站胶囊错误态真机复验（零条目 500 →「回收站读取失败」+ 10s 自动重试恢复，旧条目保留计数+!）；
-> 客户端作废响应返回 `stale:true`（面板/贴条/注入器忽略）、composer 回焦支持宿主 contenteditable、RevertDock
-> 重试成功不抢用户焦点、错误态重挂载补回 10s retry；7 个测试临时目录迁到 TMPDIR 并加静态守卫。详见
-> [验证报告](docs/verification/2026-12-27-0.80.16-stale-tmpdir-focus.md)。
+> **最新版本 0.80.17**：修复回撤后 RevertDock 与注入器并发重拉被 stale 互相取代导致贴条不出现（同 key 同代际在途
+> 读取合并为一次，真机验证贴条正常出现）；面板关闭/Esc 焦点归还实际触发按钮（支持触摸/移动端）；批量删除父会话
+> 时子代理失败不再留下孤儿；opId 指纹改 SHA-256 定长摘要并修 `__proto__` 冲突；375px Delete forever 双确认与
+> 0.3 编辑器 Mobile LH 93（失败均宿主）。详见
+> [验证报告](docs/verification/2026-12-27-0.80.17-revert-dock-coalesce-focus.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.16 验证报告](docs/verification/2026-12-27-0.80.16-stale-tmpdir-focus.md)。
-> 版本摘要按版本倒序 → [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.17 验证报告](docs/verification/2026-12-27-0.80.17-revert-dock-coalesce-focus.md)。
+> 版本摘要按版本倒序 → [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -205,7 +206,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.16
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.17
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -279,7 +280,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.16
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.17
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2359,6 +2360,30 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.17 变更摘要
+
+- **RevertDock 并发竞态（0.80.16 回归）**：0.80.16 的 stale 语义下，回撤后 RevertDock 与注入器几乎同时以
+  `view=full` 重拉 `/messages`，后者递增 latestReq 将前者判 stale → 贴条检查 stale 后放弃，服务端 marker 已写入
+  但 `.mopsRd` 不出现。修复：`loadPanelMessages` 对同 key、同代际（gen/globalDelete/sidDelete/readEpoch）在途
+  读取做 single-flight 合并，两路共享同一请求与结果；写代际/删除/切会话变化后不合并仍各自独立。新增
+  `client-load-coalesce-0.80.17.test.js`（2 条）；真实隔离 0.3 Chrome 点击 Revert 后 `.mopsRd` 正常出现
+  `1 pending to restore (5 still rolled back)`。`client-dock-0.80.8` 旧失败晚到用例改为中间 drop 代际以继续验证。
+- **面板焦点归还触发入口**：打开事件 detail 携带实际触发按钮（头部 `OpsButton`、Trash 胶囊/侧栏快捷入口），
+  `30-panel` 优先采用已连接/可用/未隐藏/有尺寸且可聚焦的 trigger，否则回退 activeElement；关闭时再校验，
+  触发元素已卸载/隐藏/失能则不抢焦到 composer。新增 `client-panel-focus-trigger-0.80.17.test.js`（8 条，先 RED
+  5 fail → GREEN）；375×812 真机：焦点在 composer 时点击 0.3 头部入口/0.4 Trash 胶囊打开面板，Esc 后焦点分别
+  回到 `Message ops (revert / delete / branch)` 按钮与 `Trash · 1` 胶囊，面板稳态 0..375 无溢出。
+- **批量子代理孤儿**：`deleteSessionsBatch` 中同一批 `items` 子代理排在父会话前且自身校验失败（如 expectedTitle
+  错）时，子代理被标 checked；父级联 `removeOne(child)` 返回 null 后仍删父目录 → 子目录留盘成孤儿。修复：
+  级联循环仅在子项确实 `deleted` 时跳过，否则复用失败行挂到父会话、阻止删根并保留失败结果。新增 1 条测试。
+- **opId 指纹硬化**：原指纹把整份规范化请求体（HTTP 上限 1MB）存入 512 条 LRU 可占数百 MB；改 route+规范串
+  SHA-256 定长摘要（保留 `|stage:<identity>` 语义）；并直接用键值列表构建规范串，修复 `__proto__` 触发原型
+  setter 被丢键导致不同参数误判同一动作。新增 2 条测试（200KB 填充指纹长度 ≤256；两次不同 `__proto__` 第二次 409）。
+- **真机补验**：0.4 375px Delete forever 首次点击变 `Click again to delete forever`、第二次命中 `POST /session/purge`、
+  面板 `Trash entry permanently deleted`+空态+胶囊消失；侧栏删除弹窗 343px 在视口内；0.3 铅笔编辑器 Mobile LH
+  Accessibility 93（失败均宿主 Q51KRG_trigger/缺 main/meta）。`clean-test-residue` 加 `iso-sa17-`。
+- 集成全量 **1940 tests / 0 fail / 0 skip**（约 59s）。
 
 ## 0.80.16 变更摘要
 

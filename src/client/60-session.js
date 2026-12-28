@@ -810,13 +810,16 @@
       const summary = sessions && sessions.byId ? sessions.byId[sessionId] : undefined
       const running = summary ? summary.running === true : false
 
-      const openDialog = useCallback(() => {
-        window.dispatchEvent(
-          new CustomEvent(EVENT, {
-            detail: { sessionId, title: summary && summary.title ? summary.title : null, running },
-          }),
-        )
-      }, [sessionId, summary, running])
+      const openDialog = useCallback(
+        event => {
+          const detail = { sessionId, title: summary && summary.title ? summary.title : null, running }
+          const trigger = event && event.currentTarget
+          // 0.80.17：触摸点按不一定聚焦按钮，打开入口显式传入实际触发元素。
+          if (trigger && typeof trigger.focus === 'function') detail.trigger = trigger
+          window.dispatchEvent(new CustomEvent(EVENT, { detail }))
+        },
+        [sessionId, summary, running],
+      )
 
       return React.createElement(
         'button',

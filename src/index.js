@@ -7,6 +7,7 @@
  */
 
 import { zstdCompressSync } from 'node:zlib'
+import { createHash } from 'node:crypto'
 import {
   constants as fsConstants,
   closeSync,
@@ -4945,14 +4946,21 @@ export function apply(ctx, config) {
           '}'
         )
       }
-      const params = {}
+      const entries = []
       if (body && typeof body === 'object' && !Array.isArray(body)) {
         for (const key of Object.keys(body).sort()) {
           if (key === 'opId') continue
-          params[key] = key === 'sessionId' ? canonicalScalar(body[key]) : body[key]
+          entries.push(
+            JSON.stringify(key) +
+              ':' +
+              canonical(key === 'sessionId' ? canonicalScalar(body[key]) : body[key]),
+          )
         }
       }
-      return String(route) + '|' + canonical(params)
+      // 固定长度摘要：请求体上限 1MB，若把整份规范化文本存进 LRU，512 条就能长期
+      // 占住数百 MB 内存。摘要保留完整参数区分度，长度与请求体大小无关。
+      const raw = String(route) + '|{' + entries.join(',') + '}'
+      return createHash('sha256').update(raw).digest('hex')
     }
 
     const withOpId = async (body, run, route, stageIdentity = null) => {

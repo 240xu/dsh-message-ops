@@ -78,6 +78,27 @@
     }
 
     /**
+     * 0.80.17：元素能否作为面板关闭时的焦点归还目标（已卸载 / 失能 / 隐藏的不算）。
+     * 与 merged client 的 `canRestoreFocus` 同口径：移动端触摸点按不会先把焦点
+     * 交给按钮，因此打开入口必须显式传入触发元素，并在这里做可用性校验。
+     * @param {*} el 候选元素
+     * @returns {boolean}
+     */
+    function canRestorePanelFocus(el) {
+      if (!el || el.isConnected === false || el.disabled === true || typeof el.focus !== 'function') return false
+      if (typeof el.tagName === 'string' && el.tagName.toUpperCase() === 'BODY') return false
+      if (el.hidden === true) return false
+      if (
+        typeof el.getClientRects === 'function'
+        && el.getClientRects().length === 0
+        && typeof el.offsetWidth === 'number'
+        && !(el.offsetWidth > 0)
+        && !(el.offsetHeight > 0)
+      ) return false
+      return true
+    }
+
+    /**
      * 遮蔽归属三分：回滚/删除（revert）、编辑替换（edit）、宿主压缩/重写（host）。
      * 旧 payload 缺 `ownShadowed` 且 `shadowed=true` 时回退为 revert；只有显式
      * `ownShadowed:false` 才归 host。
@@ -393,6 +414,19 @@
         ensurePanelStyle()
         const handler = e => {
           const d = e && e.detail ? e.detail : {}
+          // 0.80.17：优先采用入口显式传入的实际触发元素（触摸点按不一定聚焦按钮），
+          // 不可用时才回退 document.activeElement；旧事件无 trigger 保持原行为。
+          const detailTrigger = d.trigger && canRestorePanelFocus(d.trigger) ? d.trigger : null
+          const captureTrigger = () => {
+            if (detailTrigger) {
+              triggerRef.current = detailTrigger
+              return
+            }
+            const active = document.activeElement
+            if (!panelRef.current || !panelRef.current.contains(active)) {
+              triggerRef.current = active && canRestorePanelFocus(active) ? active : null
+            }
+          }
           // 0.54.0：回收站专用入口（shell.overlay 的胶囊）。没有 sessionId ——
           // 最后一个会话被删掉后用户也需要能进回收站把它恢复回来。
           if (d.trashOnly === true) {
@@ -431,11 +465,11 @@
             setAnnounce('')
             scrollTopLatestRef.current = 0
             setScrollTop(0)
+            captureTrigger()
             return
           }
           if (typeof d.sessionId !== 'string' || d.sessionId === '') return
-          const active = document.activeElement
-          if (!panelRef.current || !panelRef.current.contains(active)) triggerRef.current = active
+          captureTrigger()
           notePanelSessionSwitch()
           loadSeqRef.current += 1
           trashSeqRef.current += 1
@@ -1020,11 +1054,14 @@
           if (openRef.current) return
           const trigger = triggerRef.current
           triggerRef.current = null
-          if (trigger && typeof trigger.focus === 'function') {
+          // 0.80.17：触发元素在面板打开期间被卸载/隐藏/失能时不再强塞焦点
+          // （例如删除最后一个回收站条目后胶囊消失），避免移动端误弹 composer 键盘。
+          if (trigger && canRestorePanelFocus(trigger)) {
             // 0.80.10：回焦定时器纳入 panelTimersRef —— 面板卸载或立即重开时
             // clearPanelTimers() 能取消它，避免旧面板在卸载后延迟抢走焦点。
             const id = setTimeout(() => {
               panelTimersRef.current.delete(id)
+              if (!canRestorePanelFocus(trigger)) return
               try {
                 trigger.focus()
               } catch {

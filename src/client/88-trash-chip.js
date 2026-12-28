@@ -36,8 +36,12 @@
       )
     }
 
-    function openTrashView() {
-      window.dispatchEvent(new CustomEvent(EVENT, { detail: { trashOnly: true } }))
+    function openTrashView(event) {
+      const detail = { trashOnly: true }
+      const trigger = event && event.currentTarget
+      // 0.80.17：触摸点按不一定聚焦按钮，打开入口显式传入实际触发元素。
+      if (trigger && typeof trigger.focus === 'function') detail.trigger = trigger
+      window.dispatchEvent(new CustomEvent(EVENT, { detail }))
     }
 
     /** 右下角浮层胶囊（0.54.0 形态；只在偏好为 floating 时渲染）。 */
