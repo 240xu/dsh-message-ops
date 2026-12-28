@@ -2,23 +2,18 @@
  * xproc-lock 文件系统加固（0.80.9 §7 残余）：锁/声明权限、O_NOFOLLOW、有界读、
  * 仅对真实普通文件释放/回收，以及写路径权限错误仍映射 403。
  *
- * 临时目录统一用 `/tmp/iso-xh10-*`，测试结束递归清理。
+ * 临时目录统一用 `makeTempDir('iso-xh10-*')`（落在 os.tmpdir() 下），测试结束递归清理。
  */
-import test, { after } from 'node:test'
+import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
+import { makeTempDir } from './_tmp.js'
 
-const HOME = fs.mkdtempSync('/tmp/iso-xh10-lock-home-')
+const HOME = makeTempDir('iso-xh10-lock-home-')
 process.env.DSH_HOME = HOME
-const TMP_DIRS = [HOME]
-after(() => {
-  for (const dir of TMP_DIRS) {
-    try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* already gone */ }
-  }
-})
 
 const {
   withXprocLock,
@@ -32,9 +27,7 @@ const SID = 'session-60000000-9999-4aaa-8bbb-000000000001'
 const SESSION_CWD = '/workspace/xproc-hardening'
 
 function tempDir(prefix = 'dir-') {
-  const dir = fs.mkdtempSync('/tmp/iso-xh10-' + prefix)
-  TMP_DIRS.push(dir)
-  return dir
+  return makeTempDir('iso-xh10-' + prefix)
 }
 
 function modeOf(p) {

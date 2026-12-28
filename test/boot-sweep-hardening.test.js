@@ -228,10 +228,28 @@ test('D3 变体：不可能成功的 stage 在 3 次自动提交失败后被清�
     for (let round = 1; round <= 3; round++) {
       _internals.resetBootSweepLatchForTests()
       _internals.sweepStagesOnStartForTests()
-      await new Promise(r => setTimeout(r, 350))
-      const still = fs.existsSync(path.join(STAGE_DIR, bareFile))
-      if (round < 3) assert.equal(still, true, '第 ' + round + ' 次失败后仍应保留（可能是暂时性 409）')
-      else assert.equal(still, false, '第 3 次失败后必须清掉（该目标永远不可能成功）')
+      const stagePath = path.join(STAGE_DIR, bareFile)
+      const deadline = Date.now() + 8000
+      if (round < 3) {
+        // 等这一轮自动提交失败真正落盘（autoAttempts 递增）；固定 sleep 在高负载下会假红。
+        let attempts = 0
+        while (Date.now() < deadline) {
+          try {
+            attempts = JSON.parse(fs.readFileSync(stagePath, 'utf8')).autoAttempts || 0
+          } catch {
+            attempts = 0
+          }
+          if (attempts >= round) break
+          await new Promise(r => setTimeout(r, 25))
+        }
+        assert.equal(attempts, round, '第 ' + round + ' 次失败后应记录 autoAttempts=' + round)
+        assert.equal(fs.existsSync(stagePath), true, '第 ' + round + ' 次失败后仍应保留（可能是暂时性 409）')
+      } else {
+        while (Date.now() < deadline && fs.existsSync(stagePath)) {
+          await new Promise(r => setTimeout(r, 25))
+        }
+        assert.equal(fs.existsSync(stagePath), false, '第 3 次失败后必须清掉（该目标永远不可能成功）')
+      }
     }
   } finally {
     _internals.setStageCommitDelayMsForTests(null)

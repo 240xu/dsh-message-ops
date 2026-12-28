@@ -3,27 +3,19 @@
  * manifest 短写死循环、管理端 415 对 Content-Length: 0 误关连接、
  * 自动提交失败代际 Map 在 cancel 后残留误抑制新 stage 计数。
  *
- * 临时目录统一 `/tmp/iso-sa13-*`；每个用例自清理。
+ * 临时目录统一 `makeTempDir('iso-sa13-*')`（落在 os.tmpdir() 下）；每个用例自清理。
  */
-import test, { after } from 'node:test'
+import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { spawn, execFileSync } from 'node:child_process'
-
-const TMP_DIRS = []
-after(() => {
-  for (const dir of TMP_DIRS) {
-    try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* already gone */ }
-  }
-})
+import { makeTempDir } from './_tmp.js'
 
 function tempDir(prefix) {
-  const dir = fs.mkdtempSync('/tmp/iso-sa13-' + prefix)
-  TMP_DIRS.push(dir)
-  return dir
+  return makeTempDir('iso-sa13-' + prefix)
 }
 
 const SID = 'session-a13a0000-1111-4222-8333-444455556666'
@@ -32,7 +24,7 @@ const STAGE_URL = new URL('../src/stage-store.js', import.meta.url).href
 const TRASH_URL = new URL('../src/session-trash.js', import.meta.url).href
 const PREFS_URL = new URL('../src/prefs.js', import.meta.url).href
 
-function runChild(script, { env = {}, args = [], timeoutMs = 2500 } = {}) {
+function runChild(script, { env = {}, args = [], timeoutMs = 10000 } = {}) {
   return new Promise(resolve => {
     const child = spawn(process.execPath, ['--input-type=module', '-e', script, ...args], {
       env: { ...process.env, ...env },

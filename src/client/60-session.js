@@ -566,11 +566,41 @@
       return false
     }
 
-    /** 可回焦的 textarea：可见、启用，且不在插件面板/对话框/隐藏或 inert 子树内。 */
-    function isUsableComposerTextarea(el) {
+    /** 元素是否可作为 composer 回焦目标（textarea 或 contenteditable 输入区）。 */
+    function isComposerInputElement(el) {
+      const tag = String(el.tagName || '').toUpperCase()
+      if (tag === 'TEXTAREA') return true
+      const ceAttr = el.getAttribute ? el.getAttribute('contenteditable') : null
+      const ceProp = typeof el.contentEditable === 'string' ? el.contentEditable : null
+      if (ceAttr === 'false' || ceProp === 'false') return false
+      const hasInput = !!(el.hasAttribute && el.hasAttribute('data-composer-input'))
+      return ceAttr === 'true' || ceAttr === '' || ceProp === 'true' || hasInput
+    }
+    /** 输入区所属区域优先级：seat=2（真实 composer），其它 composer/conversation 容器=1，外部=0。 */
+    function composerRegionScore(el) {
+      let score = 0
+      let node = el
+      while (node && node.nodeType === 1) {
+        if (node.hasAttribute) {
+          if (node.hasAttribute('data-composer-seat')) return 2
+          if (
+            node.hasAttribute('data-composer-input') ||
+            node.hasAttribute('data-composer') ||
+            node.hasAttribute('data-conversation-content')
+          ) {
+            if (score < 1) score = 1
+          }
+        }
+        node = node.parentElement
+      }
+      return score
+    }
+    /** 可回焦的输入控件：可见、启用，且不在插件面板/对话框/隐藏或 inert 子树内。 */
+    function isUsableComposerInput(el) {
       if (!el || el.nodeType !== 1) return false
-      if (String(el.tagName || '').toUpperCase() !== 'TEXTAREA') return false
+      if (!isComposerInputElement(el)) return false
       if (el.disabled === true || (el.hasAttribute && el.hasAttribute('disabled'))) return false
+      if (el.getAttribute && el.getAttribute('aria-disabled') === 'true') return false
       let node = el
       while (node && node.nodeType === 1) {
         if (node.hidden === true) return false
@@ -599,23 +629,36 @@
     }
 
     /**
-     * 0.80.14：稳健选择回焦 textarea。
-     * 旧实现取页面首个 textarea，可能命中插件面板内/隐藏/禁用/其它插件的输入框。
-     * 现在跳过不可用与 `.mopsPanel`/`[role=dialog]`/`[aria-hidden=true]`/`[inert]` 子树，
-     * 优先聊天 composer 区域（`[data-composer-seat]`/`[data-conversation-content]`），
+     * 0.80.14：稳健选择回焦输入区；0.80.16 起同时支持宿主 composer 的
+     * contenteditable（`[data-composer-seat] [data-composer-input]`），并按区域优先级
+     * 选目标（composer seat > 其它 composer/conversation 容器 > 外部 textarea 兜底）。
+     * 跳过不可用与 `.mopsPanel`/`[role=dialog]`/`[aria-hidden=true]`/`[inert]` 子树，
      * 找不到可用目标时返回 null（调用方不强行聚焦）。
      */
     function findComposerTextarea() {
       try {
         if (typeof document === 'undefined' || !document || typeof document.querySelectorAll !== 'function') return null
-        const all = Array.from(document.querySelectorAll('textarea'))
-        let fallback = null
+        const all = Array.from(document.querySelectorAll('textarea, [contenteditable], [data-composer-input]'))
+        let best = null
+        let bestScore = -1
         for (const el of all) {
-          if (!isUsableComposerTextarea(el)) continue
-          if (isComposerRegion(el)) return el
-          if (!fallback) fallback = el
+          if (!isUsableComposerInput(el)) continue
+          const isTextarea = String(el.tagName || '').toUpperCase() === 'TEXTAREA'
+          let score = composerRegionScore(el)
+          // contenteditable 只接受明确属于 composer 的节点，避免命中消息/插件编辑器。
+          if (!isTextarea && score === 0) continue
+          if (!isTextarea && score === 1) {
+            const hasComposerCue =
+              (el.hasAttribute && el.hasAttribute('data-composer-input')) ||
+              !!(el.closest && el.closest('[data-composer], [data-composer-seat]'))
+            if (!hasComposerCue) continue
+          }
+          if (score > bestScore) {
+            best = el
+            bestScore = score
+          }
         }
-        return fallback
+        return best
       } catch (e) {
         return null
       }

@@ -541,8 +541,9 @@
             // 负责「带 since / 增量合并 / 失败或 full:true 降级为一次全量」，
             // 这里拿到的 `rows` 永远是**完整**行表（面板的统计/虚拟滚动/影响面都
             // 按全表算），`data` 仍是服务端响应（running/partial/session 从这里读）。
-            const { data, rows: rawRows } = await loadPanelMessages(requestSid)
-            if (requestId !== loadSeqRef.current) return
+            const loaded = await loadPanelMessages(requestSid)
+            if (requestId !== loadSeqRef.current || !loaded || loaded.stale === true) return
+            const { data, rows: rawRows } = loaded
             const dataStage = normalizeStaged(data && data.stage)
             // 0.66.2：stage 由服务端下发摘要、客户端本地叠加（不破坏 since 增量）。
             const rows = applyStageToRows(rawRows, dataStage)

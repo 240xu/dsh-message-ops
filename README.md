@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.15
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.16
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,15 +50,14 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.15**：0.4 修复后 Lighthouse 复测（面板详情 96→100、manager 93→97，剩余失败节点均为宿主）；
-> 手机端回收站胶囊错误态修复（空列表错误不再显示「读取失败：」，改「回收站读取失败」，10s 单 timer 自动重试自愈）；
-> 批量 opId 指纹递归归一化 sessionId 双拼写（幂等命中）、公开 warnings 脱敏、xproc `.dead-*`/`.steal.dead-*` 清扫；
-> Node 22/24 各 2 轮 + 高负载全量 + 双跑压力全绿，CI 双 leg lockfile 复现。详见
-> [验证报告](docs/verification/2026-12-27-0.80.15-a11y-retest-trash-error-server-tail.md)。
+> **最新版本 0.80.16**：回收站胶囊错误态真机复验（零条目 500 →「回收站读取失败」+ 10s 自动重试恢复，旧条目保留计数+!）；
+> 客户端作废响应返回 `stale:true`（面板/贴条/注入器忽略）、composer 回焦支持宿主 contenteditable、RevertDock
+> 重试成功不抢用户焦点、错误态重挂载补回 10s retry；7 个测试临时目录迁到 TMPDIR 并加静态守卫。详见
+> [验证报告](docs/verification/2026-12-27-0.80.16-stale-tmpdir-focus.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.15 验证报告](docs/verification/2026-12-27-0.80.15-a11y-retest-trash-error-server-tail.md)。
-> 版本摘要按版本倒序 → [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.16 验证报告](docs/verification/2026-12-27-0.80.16-stale-tmpdir-focus.md)。
+> 版本摘要按版本倒序 → [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -206,7 +205,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.15
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.16
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -280,7 +279,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.15
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.16
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2360,6 +2359,25 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.16 变更摘要
+
+- **回收站胶囊真机复验**：0.4 隔离宿主拦截首次 `/session/trash` 500 且零条目 → 胶囊 `回收站读取失败`（无
+  `读取失败：`/0 计数/`!`），aria/title 带错误详情；约 10.1s 后自动重试 200，胶囊消失；有旧 entries 时失败保留
+  `回收站 · 1` + `!`，恢复后清除；英文 locale 为 `Trash failed to load`。修复错误态重挂载丢 retry timer：
+  首订阅者加入时若 store 仍 error 重新 `armTrashRetry()`。
+- **客户端作废响应/焦点**：`loadPanelMessages` 被新请求/删除/切会话/写代际作废时返回 `{stale:true,data,rows}`；
+  `30-panel`/`70-revert`/`80-inject`（`fetchRows`/`refreshSurface`）忽略 stale，不更新 UI/缓存/错误态；
+  正常响应 shape 不变。`findComposerTextarea` 改为支持宿主 0.3/0.4 实际的 `[data-composer-input][contenteditable]`
+  并优先 `[data-composer-seat]`，跳过禁用/隐藏/面板/对话框/inert；RevertDock 重试成功仅在焦点确已丢失时归还
+  头部/回 composer，不再抢用户输入。新增 `client-audit-16`（6 条）与 `client-ui16-remount-stale`（3 条）。
+- **测试隔离**：7 个硬编码 `/tmp/iso-*` 测试改 `makeTempDir`（落在 TMPDIR 并自动清理）；`clean-test-residue` 补
+  `iso-h9-`/`iso-se11-`/`iso-xh10-`；`clean-test-residue.test` 扩展静态守卫（makeTempDir 前缀登记、硬编码
+  `/tmp` 创建/绝对前缀/绕过 os.tmpdir 的 mkdtemp 拒绝、合法数据/断言 `/tmp` 字面量放行 + 正负对照）；自定义
+  TMPDIR 探针 40 次创建全部落于 TMPDIR、测试后 0 残留。
+- **测试稳健性**：boot-sweep D3 变体改轮询 `autoAttempts`/文件消失（8s 上限）不再固定 350ms；FIFO 子进程
+  timeout 2.5s→10s；消除并行高负载下的假红。
+- 集成全量 **1927 tests / 0 fail / 0 skip**（约 79s，高负载并行时段）。
 
 ## 0.80.15 变更摘要
 

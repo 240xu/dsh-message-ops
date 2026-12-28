@@ -22,8 +22,9 @@ import path from 'node:path'
 import net from 'node:net'
 import http from 'node:http'
 import { execFileSync } from 'node:child_process'
+import { makeTempDir } from './_tmp.js'
 
-const HOME = fs.mkdtempSync('/tmp/iso-h9-home-')
+const HOME = makeTempDir('iso-h9-home-')
 process.env.DSH_HOME = HOME
 process.env.DSH_MESSAGE_OPS_DEBUG = ''
 
@@ -50,7 +51,7 @@ const CLOSE_BUDGET_MS = 2500
 const CLOSE_WAIT_MS = 3000
 
 function tempHome(t) {
-  const home = fs.mkdtempSync('/tmp/iso-h9-')
+  const home = makeTempDir('iso-h9-')
   const prev = process.env.DSH_HOME
   process.env.DSH_HOME = home
   t.after(() => {
@@ -584,7 +585,7 @@ test('session-trash：manifest 读取 lstat→open 窗口被 symlink 替换时�
 
 test('deleteProducedFile：FIFO 等特殊文件显式 403 not-a-file，不执行 unlink', async t => {
   resetManagerCaptured()
-  const workspace = fs.realpathSync(fs.mkdtempSync('/tmp/iso-h9-ws-'))
+  const workspace = fs.realpathSync(makeTempDir('iso-h9-ws-'))
   t.after(() => fs.rmSync(workspace, { recursive: true, force: true }))
   const fifo = path.join(workspace, 'pipe.fifo')
   execFileSync('mkfifo', [fifo])

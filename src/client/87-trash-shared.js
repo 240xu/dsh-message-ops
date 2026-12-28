@@ -322,6 +322,10 @@
         })
         __trashStore.listeners = { onChanged, offXtab, onResume, onVisibility, doc }
         armTrashFallback()
+        // 0.80.16：失败态下最后一个订阅者卸载会清掉 10s retry timer；若在 5s
+        // 新鲜窗口内重挂载，loadTrashEntriesShared() 会直接返回缓存错误快照而不
+        // 发请求，必须在这里补回自动重试，否则只剩 5 分钟兜底。
+        if (__trashStore.state === 'error') armTrashRetry()
       }
       let released = false
       return () => {

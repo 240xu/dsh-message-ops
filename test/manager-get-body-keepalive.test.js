@@ -6,17 +6,15 @@
  * 并关闭 socket，避免残留 body 占用 keep-alive 或污染管线中的后续请求；正常无 body
  * 的请求仍保持连接复用。真实 Node HTTP socket 验证。
  */
-import test, { after, beforeEach } from 'node:test'
+import test, { beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
+import { makeTempDir } from './_tmp.js'
 
-const HOME = fs.mkdtempSync('/tmp/iso-se11-manager-body-')
+const HOME = makeTempDir('iso-se11-manager-body-')
 process.env.DSH_HOME = HOME
-after(() => {
-  try { fs.rmSync(HOME, { recursive: true, force: true }) } catch { /* already gone */ }
-})
 
 const { apply: managerApply } = await import('../src/merged/manager/index.js')
 const { resetCapturedServicesForTests } = await import('../src/merged/manager/session-data.js')

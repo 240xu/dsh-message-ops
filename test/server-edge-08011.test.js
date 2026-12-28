@@ -5,17 +5,15 @@
  * EACCES/EPERM→403），不能落 500「internal error」；响应体不得泄露绝对路径。
  * 既有 `errorStatusOf`/`publicErrorOf` 的通用契约（未知错误仍 500、500 脱敏）不变。
  */
-import test, { after } from 'node:test'
+import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { makeTempDir } from './_tmp.js'
 
-const HOME = fs.mkdtempSync('/tmp/iso-se11-edge-home-')
+const HOME = makeTempDir('iso-se11-edge-home-')
 process.env.DSH_HOME = HOME
 process.env.DSH_MESSAGE_OPS_DEBUG = ''
-after(() => {
-  try { fs.rmSync(HOME, { recursive: true, force: true }) } catch { /* already gone */ }
-})
 
 const { storageError, writeFailureError } = await import('../src/errors.js')
 const { apply, _internals } = await import('../src/index.js')
@@ -154,7 +152,8 @@ for (const [c, expected, phrase] of [
     assert.equal(res.body?.ok, false)
     assert.match(String(res.body?.error), phrase)
     if (c !== 'EPERM') assert.match(String(res.body?.error), new RegExp(c))
-    assert.doesNotMatch(res.text, /\/home\/secret|\/tmp\/iso-se11|session\.v4\.jsonl\.zstd/, '响应体不得泄露路径')
+    assert.doesNotMatch(res.text, /\/home\/secret|session\.v4\.jsonl\.zstd/, '响应体不得泄露路径')
+    assert.equal(res.text.includes(HOME), false, '响应体不得泄露隔离 HOME 路径')
     assert.deepEqual(fs.readFileSync(logPath), before, '被拒时日志不得改动')
     assert.equal(fs.existsSync(lockPath), false, '失败后不得留下锁文件')
   })

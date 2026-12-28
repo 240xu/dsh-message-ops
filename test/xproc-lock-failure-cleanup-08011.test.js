@@ -7,19 +7,13 @@
  * 会把它当成本进程存活持有的锁，阻塞到 5min 硬上限。清理只能删 dev/ino 匹配的
  * 普通文件（不跟随 symlink、不误删别人的锁）。
  */
-import test, { after } from 'node:test'
+import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
-
-const TMP_DIRS = []
-after(() => {
-  for (const dir of TMP_DIRS) {
-    try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* already gone */ }
-  }
-})
+import { makeTempDir } from './_tmp.js'
 
 const {
   withXprocLock,
@@ -27,9 +21,7 @@ const {
 } = await import('../src/xproc-lock.js')
 
 function tempDir(prefix = 'dir-') {
-  const dir = fs.mkdtempSync('/tmp/iso-se11-xproc-' + prefix)
-  TMP_DIRS.push(dir)
-  return dir
+  return makeTempDir('iso-se11-xproc-' + prefix)
 }
 
 function logPathIn(dir) {

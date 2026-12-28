@@ -262,16 +262,21 @@
         if (!retryFocusIntentRef.current || retrying) return
         retryFocusIntentRef.current = false
         if (loadError) return
+        const active = document.activeElement
+        // 只有焦点确实随重试按钮消失（body / documentElement / 原重试按钮）才归还；
+        // 用户在其它控件（含 composer）输入时不抢焦点。
+        const lost =
+          !active ||
+          active === document.body ||
+          active === document.documentElement ||
+          active === retryRef.current
+        if (!lost) return
         const target = headRef.current || (markersRenderable ? dockRef.current : null)
         if (target && typeof target.focus === 'function') {
           target.focus()
           return
         }
-        // markers 全部消失时头部/贴条均已卸载：只有焦点确实随重试按钮消失
-        // （body / 原按钮）才归还 composer；用户正在其它控件输入时不抢焦点。
-        const active = document.activeElement
-        const lost = !active || active === document.body || active === retryRef.current
-        if (!lost) return
+        // markers 全部消失时头部/贴条均已卸载：把焦点归还 composer。
         const composer = findComposerTextarea()
         if (composer && typeof composer.focus === 'function') composer.focus()
       }, [loadError, retrying, markersRenderable])
@@ -387,8 +392,8 @@
           // `full:true` → 整表替换）；`cursor:null`（只读尾窗）自动退回全量。
           // 这样一次跨标签页写不再让贴条与注入器各自整表重拉一份。
           return loadPanelMessages(sessionId, 'full')
-            .then(({ data, rows }) => {
-              if (!alive || !data || !data.ok) return
+            .then(({ data, rows, stale }) => {
+              if (!alive || stale === true || !data || !data.ok) return
               // R2：只有**最新发起且仍未被更新的请求**的结果才允许落地。
               // 注意不能只看 reqSeq 是否等于当前发起序号 —— 后发请求若失败（fetchMessagesJson
               // 对非 2xx / ok!==true 会 throw，被下面 catch 吞掉），它的序号已被占用，

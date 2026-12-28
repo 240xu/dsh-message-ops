@@ -312,7 +312,11 @@
           forcedNow = true
         }
         return loadPanelMessages(sid, 'full')
-          .then(({ data, rows }) => {
+          .then(result => {
+            // 0.80.16：请求在途期间被取代/删除/切会话/写代际作废时，loadPanelMessages
+            // 返回 stale:true；不得把旧行表 adopt 进来覆盖当前视图。
+            if (result && result.stale === true) return rowsCache
+            const { data, rows } = result
             adoptSurfaceRows(sid, {
               rows,
               stage: data && data.stage,
@@ -1498,8 +1502,11 @@
                 return
               }
               loadPanelMessages(id, 'full')
-                .then(({ data, rows }) => {
+                .then(result => {
                   if (epoch !== refreshEpoch) return
+                  // 0.80.16：作废响应（stale:true）不得 adopt 旧行表或重算隐藏。
+                  if (result && result.stale === true) return
+                  const { data, rows } = result
                   const idx = adoptSurfaceRows(id, {
                     rows,
                     stage: data && data.stage,

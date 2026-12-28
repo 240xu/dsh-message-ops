@@ -1297,7 +1297,9 @@ window.__ModuleLoader__.load({
      * 只有 compact 带 `&view=compact`；full 保持旧 URL 形态。
      * @param {string} rawSid 会话 id（两种拼写都接受）
      * @param {'compact'|'full'} [view] 视图（缺省 compact）
-     * @returns {Promise<{data:object, rows:Array}>} 服务端响应与**完整**行表
+     * @returns {Promise<{data:object, rows:Array, stale?:true}>} 服务端响应与**完整**行表；
+     *   响应已被取代/删除/切会话/写代际作废时附加 `stale:true`（不改缓存），
+     *   调用方必须显式忽略（`data`/`rows` 保留仅为兼容未检查该字段的调用方）
      */
     var loadPanelMessages = async (rawSid, view = 'compact') => {
       const sid = barePanelSid(rawSid)
@@ -1342,7 +1344,7 @@ window.__ModuleLoader__.load({
         const desync = merged !== null && Number.isSafeInteger(data.total) && merged.length !== data.total
         if (data === null || stale || desync) {
           // 新请求已接管该缓存槽，或会话已删除/切走：旧请求不得清缓存或再回退全量。
-          if (isSuperseded(token) || isAbandoned(token)) return { data, rows: merged }
+          if (isSuperseded(token) || isAbandoned(token)) return { stale: true, data, rows: merged }
           dropPanelMessages(sid, view)
           data = null
           merged = null
@@ -1353,7 +1355,7 @@ window.__ModuleLoader__.load({
         const token = makeToken()
         data = await fetchMessagesJson(base)
         merged = mergePanelRows(null, data)
-        if (!isCurrent(token)) return { data, rows: merged }
+        if (!isCurrent(token)) return { stale: true, data, rows: merged }
       }
       // 0.68.3（写超时自适应）：记下该会话的日志大小，写操作按它放大超时。
       if (data && Number.isSafeInteger(data.logBytes)) noteLogBytes(sid, data.logBytes)
@@ -2856,8 +2858,9 @@ window.__ModuleLoader__.load({
             // 负责「带 since / 增量合并 / 失败或 full:true 降级为一次全量」，
             // 这里拿到的 `rows` 永远是**完整**行表（面板的统计/虚拟滚动/影响面都
             // 按全表算），`data` 仍是服务端响应（running/partial/session 从这里读）。
-            const { data, rows: rawRows } = await loadPanelMessages(requestSid)
-            if (requestId !== loadSeqRef.current) return
+            const loaded = await loadPanelMessages(requestSid)
+            if (requestId !== loadSeqRef.current || !loaded || loaded.stale === true) return
+            const { data, rows: rawRows } = loaded
             const dataStage = normalizeStaged(data && data.stage)
             // 0.66.2：stage 由服务端下发摘要、客户端本地叠加（不破坏 since 增量）。
             const rows = applyStageToRows(rawRows, dataStage)
@@ -6827,11 +6830,41 @@ window.__ModuleLoader__.load({
       return false
     }
 
-    /** 可回焦的 textarea：可见、启用，且不在插件面板/对话框/隐藏或 inert 子树内。 */
-    function isUsableComposerTextarea(el) {
+    /** 元素是否可作为 composer 回焦目标（textarea 或 contenteditable 输入区）。 */
+    function isComposerInputElement(el) {
+      const tag = String(el.tagName || '').toUpperCase()
+      if (tag === 'TEXTAREA') return true
+      const ceAttr = el.getAttribute ? el.getAttribute('contenteditable') : null
+      const ceProp = typeof el.contentEditable === 'string' ? el.contentEditable : null
+      if (ceAttr === 'false' || ceProp === 'false') return false
+      const hasInput = !!(el.hasAttribute && el.hasAttribute('data-composer-input'))
+      return ceAttr === 'true' || ceAttr === '' || ceProp === 'true' || hasInput
+    }
+    /** 输入区所属区域优先级：seat=2（真实 composer），其它 composer/conversation 容器=1，外部=0。 */
+    function composerRegionScore(el) {
+      let score = 0
+      let node = el
+      while (node && node.nodeType === 1) {
+        if (node.hasAttribute) {
+          if (node.hasAttribute('data-composer-seat')) return 2
+          if (
+            node.hasAttribute('data-composer-input') ||
+            node.hasAttribute('data-composer') ||
+            node.hasAttribute('data-conversation-content')
+          ) {
+            if (score < 1) score = 1
+          }
+        }
+        node = node.parentElement
+      }
+      return score
+    }
+    /** 可回焦的输入控件：可见、启用，且不在插件面板/对话框/隐藏或 inert 子树内。 */
+    function isUsableComposerInput(el) {
       if (!el || el.nodeType !== 1) return false
-      if (String(el.tagName || '').toUpperCase() !== 'TEXTAREA') return false
+      if (!isComposerInputElement(el)) return false
       if (el.disabled === true || (el.hasAttribute && el.hasAttribute('disabled'))) return false
+      if (el.getAttribute && el.getAttribute('aria-disabled') === 'true') return false
       let node = el
       while (node && node.nodeType === 1) {
         if (node.hidden === true) return false
@@ -6860,23 +6893,36 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 0.80.14：稳健选择回焦 textarea。
-     * 旧实现取页面首个 textarea，可能命中插件面板内/隐藏/禁用/其它插件的输入框。
-     * 现在跳过不可用与 `.mopsPanel`/`[role=dialog]`/`[aria-hidden=true]`/`[inert]` 子树，
-     * 优先聊天 composer 区域（`[data-composer-seat]`/`[data-conversation-content]`），
+     * 0.80.14：稳健选择回焦输入区；0.80.16 起同时支持宿主 composer 的
+     * contenteditable（`[data-composer-seat] [data-composer-input]`），并按区域优先级
+     * 选目标（composer seat > 其它 composer/conversation 容器 > 外部 textarea 兜底）。
+     * 跳过不可用与 `.mopsPanel`/`[role=dialog]`/`[aria-hidden=true]`/`[inert]` 子树，
      * 找不到可用目标时返回 null（调用方不强行聚焦）。
      */
     function findComposerTextarea() {
       try {
         if (typeof document === 'undefined' || !document || typeof document.querySelectorAll !== 'function') return null
-        const all = Array.from(document.querySelectorAll('textarea'))
-        let fallback = null
+        const all = Array.from(document.querySelectorAll('textarea, [contenteditable], [data-composer-input]'))
+        let best = null
+        let bestScore = -1
         for (const el of all) {
-          if (!isUsableComposerTextarea(el)) continue
-          if (isComposerRegion(el)) return el
-          if (!fallback) fallback = el
+          if (!isUsableComposerInput(el)) continue
+          const isTextarea = String(el.tagName || '').toUpperCase() === 'TEXTAREA'
+          let score = composerRegionScore(el)
+          // contenteditable 只接受明确属于 composer 的节点，避免命中消息/插件编辑器。
+          if (!isTextarea && score === 0) continue
+          if (!isTextarea && score === 1) {
+            const hasComposerCue =
+              (el.hasAttribute && el.hasAttribute('data-composer-input')) ||
+              !!(el.closest && el.closest('[data-composer], [data-composer-seat]'))
+            if (!hasComposerCue) continue
+          }
+          if (score > bestScore) {
+            best = el
+            bestScore = score
+          }
         }
-        return fallback
+        return best
       } catch (e) {
         return null
       }
@@ -7375,16 +7421,21 @@ window.__ModuleLoader__.load({
         if (!retryFocusIntentRef.current || retrying) return
         retryFocusIntentRef.current = false
         if (loadError) return
+        const active = document.activeElement
+        // 只有焦点确实随重试按钮消失（body / documentElement / 原重试按钮）才归还；
+        // 用户在其它控件（含 composer）输入时不抢焦点。
+        const lost =
+          !active ||
+          active === document.body ||
+          active === document.documentElement ||
+          active === retryRef.current
+        if (!lost) return
         const target = headRef.current || (markersRenderable ? dockRef.current : null)
         if (target && typeof target.focus === 'function') {
           target.focus()
           return
         }
-        // markers 全部消失时头部/贴条均已卸载：只有焦点确实随重试按钮消失
-        // （body / 原按钮）才归还 composer；用户正在其它控件输入时不抢焦点。
-        const active = document.activeElement
-        const lost = !active || active === document.body || active === retryRef.current
-        if (!lost) return
+        // markers 全部消失时头部/贴条均已卸载：把焦点归还 composer。
         const composer = findComposerTextarea()
         if (composer && typeof composer.focus === 'function') composer.focus()
       }, [loadError, retrying, markersRenderable])
@@ -7500,8 +7551,8 @@ window.__ModuleLoader__.load({
           // `full:true` → 整表替换）；`cursor:null`（只读尾窗）自动退回全量。
           // 这样一次跨标签页写不再让贴条与注入器各自整表重拉一份。
           return loadPanelMessages(sessionId, 'full')
-            .then(({ data, rows }) => {
-              if (!alive || !data || !data.ok) return
+            .then(({ data, rows, stale }) => {
+              if (!alive || stale === true || !data || !data.ok) return
               // R2：只有**最新发起且仍未被更新的请求**的结果才允许落地。
               // 注意不能只看 reqSeq 是否等于当前发起序号 —— 后发请求若失败（fetchMessagesJson
               // 对非 2xx / ok!==true 会 throw，被下面 catch 吞掉），它的序号已被占用，
@@ -8415,7 +8466,11 @@ window.__ModuleLoader__.load({
           forcedNow = true
         }
         return loadPanelMessages(sid, 'full')
-          .then(({ data, rows }) => {
+          .then(result => {
+            // 0.80.16：请求在途期间被取代/删除/切会话/写代际作废时，loadPanelMessages
+            // 返回 stale:true；不得把旧行表 adopt 进来覆盖当前视图。
+            if (result && result.stale === true) return rowsCache
+            const { data, rows } = result
             adoptSurfaceRows(sid, {
               rows,
               stage: data && data.stage,
@@ -9601,8 +9656,11 @@ window.__ModuleLoader__.load({
                 return
               }
               loadPanelMessages(id, 'full')
-                .then(({ data, rows }) => {
+                .then(result => {
                   if (epoch !== refreshEpoch) return
+                  // 0.80.16：作废响应（stale:true）不得 adopt 旧行表或重算隐藏。
+                  if (result && result.stale === true) return
+                  const { data, rows } = result
                   const idx = adoptSurfaceRows(id, {
                     rows,
                     stage: data && data.stage,
@@ -13154,6 +13212,10 @@ window.__ModuleLoader__.load({
         })
         __trashStore.listeners = { onChanged, offXtab, onResume, onVisibility, doc }
         armTrashFallback()
+        // 0.80.16：失败态下最后一个订阅者卸载会清掉 10s retry timer；若在 5s
+        // 新鲜窗口内重挂载，loadTrashEntriesShared() 会直接返回缓存错误快照而不
+        // 发请求，必须在这里补回自动重试，否则只剩 5 分钟兜底。
+        if (__trashStore.state === 'error') armTrashRetry()
       }
       let released = false
       return () => {

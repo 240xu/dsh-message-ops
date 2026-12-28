@@ -5,19 +5,17 @@
  * 避免残留 body 占用连接或与后续请求字节混淆；正常无 body GET 仍保持 keep-alive。
  * 真实 Node HTTP socket 验证。
  */
-import test, { after } from 'node:test'
+import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
+import { makeTempDir } from './_tmp.js'
 
-const HOME = fs.mkdtempSync('/tmp/iso-xh10-getbody-')
+const HOME = makeTempDir('iso-xh10-getbody-')
 process.env.DSH_HOME = HOME
 process.env.DSH_MESSAGE_OPS_DEBUG = ''
-after(() => {
-  try { fs.rmSync(HOME, { recursive: true, force: true }) } catch { /* already gone */ }
-})
 
 const main = await import('../src/index.js')
 

@@ -1284,7 +1284,9 @@
      * 只有 compact 带 `&view=compact`；full 保持旧 URL 形态。
      * @param {string} rawSid 会话 id（两种拼写都接受）
      * @param {'compact'|'full'} [view] 视图（缺省 compact）
-     * @returns {Promise<{data:object, rows:Array}>} 服务端响应与**完整**行表
+     * @returns {Promise<{data:object, rows:Array, stale?:true}>} 服务端响应与**完整**行表；
+     *   响应已被取代/删除/切会话/写代际作废时附加 `stale:true`（不改缓存），
+     *   调用方必须显式忽略（`data`/`rows` 保留仅为兼容未检查该字段的调用方）
      */
     var loadPanelMessages = async (rawSid, view = 'compact') => {
       const sid = barePanelSid(rawSid)
@@ -1329,7 +1331,7 @@
         const desync = merged !== null && Number.isSafeInteger(data.total) && merged.length !== data.total
         if (data === null || stale || desync) {
           // 新请求已接管该缓存槽，或会话已删除/切走：旧请求不得清缓存或再回退全量。
-          if (isSuperseded(token) || isAbandoned(token)) return { data, rows: merged }
+          if (isSuperseded(token) || isAbandoned(token)) return { stale: true, data, rows: merged }
           dropPanelMessages(sid, view)
           data = null
           merged = null
@@ -1340,7 +1342,7 @@
         const token = makeToken()
         data = await fetchMessagesJson(base)
         merged = mergePanelRows(null, data)
-        if (!isCurrent(token)) return { data, rows: merged }
+        if (!isCurrent(token)) return { stale: true, data, rows: merged }
       }
       // 0.68.3（写超时自适应）：记下该会话的日志大小，写操作按它放大超时。
       if (data && Number.isSafeInteger(data.logBytes)) noteLogBytes(sid, data.logBytes)
