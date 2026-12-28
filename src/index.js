@@ -342,6 +342,104 @@ function jsonDepthExceeds(value, maxDepth) {
   return false
 }
 
+/**
+ * 把单个请求参数值规范化压入 `out`（迭代实现，不依赖调用栈）。
+ *
+ * 与旧递归 `canonical` 保持逐字节一致的输出；对象键排序、`sessionId` 双拼写
+ * 归一只作用于对象属性（数组元素不做 sessionId 归一）。超深嵌套与循环引用抛
+ * 受控 400（与 HTTP 的 `MAX_JSON_DEPTH` 对齐），不会 RangeError 落 500。
+ * @param {unknown} root 参数值
+ * @param {number} startDepth 起始深度（顶层 body 的字段为 1）
+ * @param {string[]} out 输出片段数组
+ * @returns {void}
+ */
+function canonicalOpIdValue(root, startDepth, out) {
+  const canonicalScalar = value => (typeof value === 'string' ? bareStageId(value).toLowerCase() : value)
+  const stack = [{ type: 'value', value: root, depth: startDepth, inArray: false }]
+  const ancestors = new Set()
+  while (stack.length > 0) {
+    const item = stack.pop()
+    if (item.type === 'exit') {
+      ancestors.delete(item.value)
+      continue
+    }
+    if (item.type === 'text') {
+      out.push(item.text)
+      continue
+    }
+    const { value, depth, inArray } = item
+    if (value === null || typeof value !== 'object') {
+      const scalar = JSON.stringify(value)
+      if (scalar === undefined) {
+        // 旧实现：数组 join 把 undefined 当空串，对象拼接得到字符串 "undefined"。
+        if (!inArray) out.push('undefined')
+      } else {
+        out.push(scalar)
+      }
+      continue
+    }
+    if (ancestors.has(value)) {
+      throw new OpsError('request body contains a circular reference', 400)
+    }
+    if (depth >= MAX_JSON_DEPTH) {
+      throw new OpsError(`request body is nested too deeply (max depth ${MAX_JSON_DEPTH})`, 400)
+    }
+    ancestors.add(value)
+    stack.push({ type: 'exit', value })
+    if (Array.isArray(value)) {
+      out.push('[')
+      stack.push({ type: 'text', text: ']' })
+      for (let i = value.length - 1; i >= 0; i -= 1) {
+        stack.push({ type: 'value', value: value[i], depth: depth + 1, inArray: true })
+        if (i > 0) stack.push({ type: 'text', text: ',' })
+      }
+      continue
+    }
+    out.push('{')
+    stack.push({ type: 'text', text: '}' })
+    const keys = Object.keys(value).sort()
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const key = keys[i]
+      const child = key === 'sessionId' ? canonicalScalar(value[key]) : value[key]
+      stack.push({ type: 'value', value: child, depth: depth + 1, inArray: false })
+      stack.push({ type: 'text', text: JSON.stringify(key) + ':' })
+      if (i > 0) stack.push({ type: 'text', text: ',' })
+    }
+  }
+}
+
+/**
+ * 请求作用域指纹：路由 + 逐层归一化的 sessionId + 其余参数（去掉顶层 opId）。
+ *
+ * 幂等重试必须携带**同一动作的同一组参数**；跨端点/跨会话/改 seq 复用同一
+ * opId 是另一件事，必须拒绝而不是返回首次结果（假成功）或再执行一次。
+ * 批量请求的 `items[].sessionId` 与顶层 `sessionId` 一样存在两种拼写，必须
+ * 归一到同一指纹（否则同一次重试仅改拼写会被误判成改参数 409）；其它字段
+ * 仍严格比较，数组保序。
+ *
+ * 迭代规范化 + 显式深度上限（`MAX_JSON_DEPTH=64`，与 HTTP body 解析同源）：
+ * agent tool 或其它入口直接传入超深/循环对象时抛受控 400，而不是 `RangeError`
+ * 落 500。固定长度 SHA-256 摘要避免把规范串长期留在 LRU。
+ * @param {string} route 路由路径（动作身份）
+ * @param {object} body 已解析请求体
+ * @returns {string} 稳定的请求指纹
+ */
+export function opIdFingerprint(route, body) {
+  const canonicalScalar = value => (typeof value === 'string' ? bareStageId(value).toLowerCase() : value)
+  const entries = []
+  if (body && typeof body === 'object' && !Array.isArray(body)) {
+    for (const key of Object.keys(body).sort()) {
+      if (key === 'opId') continue
+      const piece = [JSON.stringify(key) + ':']
+      const child = key === 'sessionId' ? canonicalScalar(body[key]) : body[key]
+      canonicalOpIdValue(child, 1, piece)
+      entries.push(piece.join(''))
+    }
+  }
+  const raw = String(route) + '|{' + entries.join(',') + '}'
+  return createHash('sha256').update(raw).digest('hex')
+}
+
 async function readJsonBody(req, options = {}) {
   const maxBytes = Number.isSafeInteger(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : MAX_BODY_BYTES
   const timeoutMs = Number.isSafeInteger(options.timeoutMs) && options.timeoutMs >= 0 ? options.timeoutMs : __bodyReadTimeoutMs
@@ -3550,6 +3648,7 @@ let __maxLogBytes = DEFAULT_MAX_LOG_BYTES
 /** 测试钩子（非公开 API）：直接驱动 list / search / text 与文件派生缓存。 */
 export const _internals = {
   errorStatusOf,
+  opIdFingerprint,
   DEFAULT_MAX_LOG_BYTES,
   setMaxLogBytes: n => {
     __maxLogBytes = n
@@ -4920,49 +5019,6 @@ export function apply(ctx, config) {
      * @param {Function} run 真正的执行函数（返回要回给客户端的对象）
      * @returns {Promise<object>} 首次结果或缓存结果（附 `idempotent:true`）
      */
-    /**
-     * 请求作用域指纹：路由 + 逐层归一化的 sessionId + 其余参数（去掉顶层 opId）。
-     *
-     * 幂等重试必须携带**同一动作的同一组参数**；跨端点/跨会话/改 seq 复用同一
-     * opId 是另一件事，必须拒绝而不是返回首次结果（假成功）或再执行一次。
-     * 批量请求的 `items[].sessionId` 与顶层 `sessionId` 一样存在两种拼写，必须
-     * 归一到同一指纹（否则同一次重试仅改拼写会被误判成改参数 409）；其它字段
-     * 仍严格比较，数组保序。
-     * @param {string} route 路由路径（动作身份）
-     * @param {object} body 已解析请求体
-     * @returns {string} 稳定的请求指纹
-     */
-    const opIdFingerprint = (route, body) => {
-      const canonicalScalar = value => (typeof value === 'string' ? bareStageId(value).toLowerCase() : value)
-      const canonical = value => {
-        if (value === null || typeof value !== 'object') return JSON.stringify(value)
-        if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
-        const keys = Object.keys(value).sort()
-        return (
-          '{' +
-          keys
-            .map(key => JSON.stringify(key) + ':' + canonical(key === 'sessionId' ? canonicalScalar(value[key]) : value[key]))
-            .join(',') +
-          '}'
-        )
-      }
-      const entries = []
-      if (body && typeof body === 'object' && !Array.isArray(body)) {
-        for (const key of Object.keys(body).sort()) {
-          if (key === 'opId') continue
-          entries.push(
-            JSON.stringify(key) +
-              ':' +
-              canonical(key === 'sessionId' ? canonicalScalar(body[key]) : body[key]),
-          )
-        }
-      }
-      // 固定长度摘要：请求体上限 1MB，若把整份规范化文本存进 LRU，512 条就能长期
-      // 占住数百 MB 内存。摘要保留完整参数区分度，长度与请求体大小无关。
-      const raw = String(route) + '|{' + entries.join(',') + '}'
-      return createHash('sha256').update(raw).digest('hex')
-    }
-
     const withOpId = async (body, run, route, stageIdentity = null) => {
       const opId = body && body.opId
       if (!OpIdStore.isValid(opId)) return run()

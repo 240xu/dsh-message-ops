@@ -455,7 +455,15 @@ export async function deleteSessionUnderLock(ctx, rawId, opts) {
   // must not leave hidden subagent sessions orphaned on disk. Descendants go
   // first (deepest first); if one fails the parent stays so the user can retry.
   const cascade = !(opts && opts.cascade === false)
-  const descendants = cascade ? cascadeDescendantsOf(id, { root: sessionsRoot() }).descendants : []
+  const lineage = cascade ? cascadeDescendantsOf(id, { root: sessionsRoot() }) : null
+  if (lineage && lineage.truncated) {
+    throw new OpsError(
+      'session lineage scan was truncated (more than 5000 sessions or nesting deeper than 64); refusing to delete because hidden subagent sessions could be left orphaned — verify the session subtree is complete, then retry',
+      409,
+      'delete-cascade-truncated',
+    )
+  }
+  const descendants = lineage ? lineage.descendants : []
   const cascaded = []
   for (const childId of descendants) {
     try {

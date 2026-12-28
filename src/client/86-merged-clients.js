@@ -706,6 +706,7 @@
 .ssm-dialogFoot{display:flex;justify-content:flex-end;gap:8px;margin-top:2px}
 .ssm-dialog .ssm-btn{font-size:13px;padding:5px 12px}
 .ssm-danger-solid{background:var(--dsw-alias-state-error-primary,#e5484d);border-color:var(--dsw-alias-state-error-primary,#e5484d);color:#fff}
+@supports (color:color-mix(in srgb,red 50%,blue)){.ssm-danger{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 55%,var(--dsw-alias-label-primary,#0f1115))}.ssm-error{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 55%,var(--dsw-alias-label-primary,#0f1115))}}
 `
 
     const CSS_TAG_ID = 'dsh-session-manager/SettingsSection.css'
@@ -2074,6 +2075,7 @@
 .sdel-btn[disabled]{opacity:.5;cursor:default}
 .sdel-dangerSolid{background:var(--dsw-alias-state-error-primary,#e5484d);border-color:var(--dsw-alias-state-error-primary,#e5484d);color:#fff}
 .sdel-dangerSolid:hover{background:var(--dsw-alias-state-error-primary,#e5484d)}
+@supports (color:color-mix(in srgb,red 50%,blue)){.sdel-error{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 55%,var(--dsw-alias-label-primary,#0f1115))}.sdel-warn{color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#c99a06) 55%,var(--dsw-alias-label-primary,#0f1115))}}
 `
     const CSS_TAG_ID = 'dsh-session-delete/Dialog.css'
     if (typeof document !== 'undefined' && document.querySelector(`style[data-plugin-css="${CSS_TAG_ID}"]`) === null) {

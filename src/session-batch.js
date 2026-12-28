@@ -212,6 +212,24 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
       continue
     }
     const lineage = subagentDescendantsOf(index, item.sessionId)
+    if (lineage.truncated) {
+      // 0.80.18：谱系扫描/深度被截断时无法确认是否还有更深后代；删根会留下
+      // 不可见子代理孤儿，因此 fail-closed 保留根与已知后代并报告失败。
+      results.push({ sessionId: item.sessionId, ok: true, kind: 'warning', warning: 'lineage-depth-truncated', role: 'root' })
+      if (!checked.has(itemKey)) {
+        checked.add(itemKey)
+        outcomes.set(itemKey, { state: 'failed' })
+        record(item.sessionId, {
+          sessionId: item.sessionId,
+          ok: false,
+          status: 409,
+          error:
+            'session lineage scan was truncated (more than 5000 sessions or nesting deeper than 64); refusing to delete because hidden subagent sessions could be left orphaned — verify the session subtree is complete, then retry',
+          role: 'root',
+        })
+      }
+      continue
+    }
     const hasDescendants = lineage.descendants.length > 0
     let preflight = {}
     if (hasDescendants) {
@@ -342,9 +360,6 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
         sides: sides.slice(),
         role: 'root',
       })
-    }
-    if (lineage.truncated) {
-      results.push({ sessionId: item.sessionId, ok: true, kind: 'warning', warning: 'lineage-depth-truncated', role: 'root' })
     }
   }
 

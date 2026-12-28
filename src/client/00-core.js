@@ -130,7 +130,10 @@
       __readTimeoutMs = Number.isSafeInteger(ms) && ms > 0 ? ms : 15000
     }
     var __messagesMemo = { url: null, at: 0, p: null, settled: false }
+    /** 读合并失效代际：显式 invalidate 之后的新读取不得并入失效前的在途读取。 */
+    var __messagesMemoGen = 0
     var invalidateMessagesMemo = () => {
+      __messagesMemoGen += 1
       __messagesMemo = { url: null, at: 0, p: null, settled: false }
     }
 
@@ -1293,14 +1296,17 @@
     var loadPanelMessages = (rawSid, view = 'compact') => {
       const sid = barePanelSid(rawSid)
       const key = panelMessagesKey(view, rawSid)
-      const flightContext = [
+      const flightContextOf = () => [
         __panelMessagesGen,
         __panelMessagesGlobalDeleteGen,
         panelMessagesSidDeleteSnapshot(sid),
         __panelReadEpoch,
+        __messagesMemoGen,
       ].join('|')
+      const flightContext = flightContextOf()
       const existing = __panelMessagesInflight.get(key)
       if (existing && existing.context === flightContext) return existing.promise
+      let inflightEntry = null
       const promise = (async () => {
       const base =
         '/api/message-ops/messages?sessionId=' + encodeURIComponent(rawSid) + (view === 'compact' ? '&view=compact' : '')
@@ -1344,6 +1350,8 @@
           // 新请求已接管该缓存槽，或会话已删除/切走：旧请求不得清缓存或再回退全量。
           if (isSuperseded(token) || isAbandoned(token)) return { stale: true, data, rows: merged }
           dropPanelMessages(sid, view)
+          // 自身降级全量是失效后的新请求：把在途项迁到新代际，后来者合并到同一次恢复取数。
+          if (inflightEntry) inflightEntry.context = flightContextOf()
           data = null
           merged = null
         }
@@ -1383,6 +1391,7 @@
       return { data, rows: merged }
       })()
       const entry = { context: flightContext, promise }
+      inflightEntry = entry
       __panelMessagesInflight.set(key, entry)
       const cleanup = () => {
         if (__panelMessagesInflight.get(key) === entry) __panelMessagesInflight.delete(key)

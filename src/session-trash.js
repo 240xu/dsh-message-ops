@@ -1133,7 +1133,21 @@ function agentRunning(ctx, sessionId) {
   const agents = serviceOf(ctx, 'agents')
   if (!agents || typeof agents.get !== 'function') return false
   for (const variant of sessionIdVariants(sessionId)) {
-    const agent = agents.get(variant)
+    let agent
+    try {
+      agent = agents.get(variant)
+    } catch (error) {
+      // 0.80.18：宿主 agents 服务异常时无法判断会话是否在运行；保守拒绝删除
+      // （409），绝不把未知状态当成 idle 去搬/删可能正在写入的会话。
+      console.warn(
+        '[message-ops] agents.get failed while checking running state:',
+        String((error && error.message) || error),
+      )
+      throw new OpsError(
+        'session running state could not be verified because the agents service failed; retry once the host is healthy',
+        409,
+      )
+    }
     if (agent && agent.status === 'running') return true
   }
   return false
@@ -1514,7 +1528,14 @@ export async function deleteSessionToTrash(ctx, sessionId, confirmTitle, opts) {
       if (liveSessionId(ctx, sessionId) !== null && !workspaceRegistry(ctx)) {
         throw new OpsError('session is live and the workspace service is unavailable; restart the host, then delete', 409)
       }
-      const descendants = cascade ? cascadeDescendantsOf(sessionId).descendants : []
+      const lineage = cascade ? cascadeDescendantsOf(sessionId) : null
+      if (lineage && lineage.truncated) {
+        throw new OpsError(
+          'session lineage scan was truncated (more than 5000 sessions or nesting deeper than 64); refusing to delete because hidden subagent sessions could be left orphaned — verify the session subtree is complete, then retry',
+          409,
+        )
+      }
+      const descendants = lineage ? lineage.descendants : []
       // 先一次性检查所有子代理都不在运行：避免删掉一部分子代理后才发现另一个在运行，
       // 留下半删除状态。
       for (const childId of descendants) {
@@ -2848,7 +2869,14 @@ export async function purgeSessionDirect(ctx, sessionId, confirmTitle, opts) {
           throw new OpsError(`title mismatch: type "${expected}" to delete`, 400)
         }
       }
-      const descendants = cascade ? cascadeDescendantsOf(sessionId).descendants : []
+      const lineage = cascade ? cascadeDescendantsOf(sessionId) : null
+      if (lineage && lineage.truncated) {
+        throw new OpsError(
+          'session lineage scan was truncated (more than 5000 sessions or nesting deeper than 64); refusing to delete because hidden subagent sessions could be left orphaned — verify the session subtree is complete, then retry',
+          409,
+        )
+      }
+      const descendants = lineage ? lineage.descendants : []
       for (const childId of descendants) {
         if (agentRunning(ctx, childId)) {
           throw new OpsError(`subagent session ${childId} is running; stop it first`, 409)

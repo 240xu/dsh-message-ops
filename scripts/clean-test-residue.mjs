@@ -52,6 +52,7 @@ export const PREFIXES = [
   'iso-sa14-',
   'iso-st15-',
   'iso-sa17-',
+  'iso-sr18-',
   // 0.80.16：以下夹具此前硬编码 /tmp，绕过 TMPDIR 且未登记前缀；已迁到 makeTempDir。
   'iso-h9-',
   'iso-se11-',

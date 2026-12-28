@@ -143,7 +143,10 @@ window.__ModuleLoader__.load({
       __readTimeoutMs = Number.isSafeInteger(ms) && ms > 0 ? ms : 15000
     }
     var __messagesMemo = { url: null, at: 0, p: null, settled: false }
+    /** 读合并失效代际：显式 invalidate 之后的新读取不得并入失效前的在途读取。 */
+    var __messagesMemoGen = 0
     var invalidateMessagesMemo = () => {
+      __messagesMemoGen += 1
       __messagesMemo = { url: null, at: 0, p: null, settled: false }
     }
 
@@ -1306,14 +1309,17 @@ window.__ModuleLoader__.load({
     var loadPanelMessages = (rawSid, view = 'compact') => {
       const sid = barePanelSid(rawSid)
       const key = panelMessagesKey(view, rawSid)
-      const flightContext = [
+      const flightContextOf = () => [
         __panelMessagesGen,
         __panelMessagesGlobalDeleteGen,
         panelMessagesSidDeleteSnapshot(sid),
         __panelReadEpoch,
+        __messagesMemoGen,
       ].join('|')
+      const flightContext = flightContextOf()
       const existing = __panelMessagesInflight.get(key)
       if (existing && existing.context === flightContext) return existing.promise
+      let inflightEntry = null
       const promise = (async () => {
       const base =
         '/api/message-ops/messages?sessionId=' + encodeURIComponent(rawSid) + (view === 'compact' ? '&view=compact' : '')
@@ -1357,6 +1363,8 @@ window.__ModuleLoader__.load({
           // 新请求已接管该缓存槽，或会话已删除/切走：旧请求不得清缓存或再回退全量。
           if (isSuperseded(token) || isAbandoned(token)) return { stale: true, data, rows: merged }
           dropPanelMessages(sid, view)
+          // 自身降级全量是失效后的新请求：把在途项迁到新代际，后来者合并到同一次恢复取数。
+          if (inflightEntry) inflightEntry.context = flightContextOf()
           data = null
           merged = null
         }
@@ -1396,6 +1404,7 @@ window.__ModuleLoader__.load({
       return { data, rows: merged }
       })()
       const entry = { context: flightContext, promise }
+      inflightEntry = entry
       __panelMessagesInflight.set(key, entry)
       const cleanup = () => {
         if (__panelMessagesInflight.get(key) === entry) __panelMessagesInflight.delete(key)
@@ -7925,9 +7934,14 @@ window.__ModuleLoader__.load({
             if (__refreshSurface) __refreshSurface(sessionId)
             // F8：本地先摘掉这一行（给即时反馈，且重拉失败时不留下可点的死行）。
             setMarkers(prev => (prev ? prev.filter(m => m.seq !== row.seq) : prev))
+            const restoreGen = __panelMessagesGen
+            const restoreReqSeq = reqSeqRef.current
             const fresh = await fetchMessagesJson('/api/message-ops/messages?sessionId=' + encodeURIComponent(sessionId)).catch(() => null)
             // 0.80.6：等待期间用户可能已切到别的会话；旧会话的 marker 不得写进新会话视图。
             if (!stillCurrent() || bareSessionId(__currentSessionId) !== bareSessionId(sessionId)) return
+            // 0.80.18：等待期间又发生写操作/新一轮刷新时，这次直读可能是写前响应：
+            // 不得拿过期行表覆盖更新的 markers（由其触发的重拉负责落地）。
+            if (__panelMessagesGen !== restoreGen || reqSeqRef.current !== restoreReqSeq) return
             if (fresh && fresh.ok) setMarkers(activeMarkers(fresh.messages || []))
             else loadRef.current()
           })
@@ -11138,6 +11152,7 @@ window.__ModuleLoader__.load({
 .ssm-dialogFoot{display:flex;justify-content:flex-end;gap:8px;margin-top:2px}
 .ssm-dialog .ssm-btn{font-size:13px;padding:5px 12px}
 .ssm-danger-solid{background:var(--dsw-alias-state-error-primary,#e5484d);border-color:var(--dsw-alias-state-error-primary,#e5484d);color:#fff}
+@supports (color:color-mix(in srgb,red 50%,blue)){.ssm-danger{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 55%,var(--dsw-alias-label-primary,#0f1115))}.ssm-error{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 55%,var(--dsw-alias-label-primary,#0f1115))}}
 `
 
     const CSS_TAG_ID = 'dsh-session-manager/SettingsSection.css'
@@ -12506,6 +12521,7 @@ window.__ModuleLoader__.load({
 .sdel-btn[disabled]{opacity:.5;cursor:default}
 .sdel-dangerSolid{background:var(--dsw-alias-state-error-primary,#e5484d);border-color:var(--dsw-alias-state-error-primary,#e5484d);color:#fff}
 .sdel-dangerSolid:hover{background:var(--dsw-alias-state-error-primary,#e5484d)}
+@supports (color:color-mix(in srgb,red 50%,blue)){.sdel-error{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 55%,var(--dsw-alias-label-primary,#0f1115))}.sdel-warn{color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#c99a06) 55%,var(--dsw-alias-label-primary,#0f1115))}}
 `
     const CSS_TAG_ID = 'dsh-session-delete/Dialog.css'
     if (typeof document !== 'undefined' && document.querySelector(`style[data-plugin-css="${CSS_TAG_ID}"]`) === null) {

@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.17
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.18
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,15 +50,14 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.17**：修复回撤后 RevertDock 与注入器并发重拉被 stale 互相取代导致贴条不出现（同 key 同代际在途
-> 读取合并为一次，真机验证贴条正常出现）；面板关闭/Esc 焦点归还实际触发按钮（支持触摸/移动端）；批量删除父会话
-> 时子代理失败不再留下孤儿；opId 指纹改 SHA-256 定长摘要并修 `__proto__` 冲突；375px Delete forever 双确认与
-> 0.3 编辑器 Mobile LH 93（失败均宿主）。详见
-> [验证报告](docs/verification/2026-12-27-0.80.17-revert-dock-coalesce-focus.md)。
+> **最新版本 0.80.18**：same-flight 读取合并纳入 memo 失效代际、增量降级迁移上下文、RevertDock 直读代际守卫；
+> opId 指纹迭代化+深度上限 64、警告脱敏覆盖 file/UNC/引号、agentRunning 异常 409、级联 truncated fail-closed 409；
+> 0.3 剩余 Lighthouse 全采样（贴条/侧栏删除/manager 批量确认/manager 列表 Mobile 96→100，修复 `.ssm-danger` 对比度）。详见
+> [验证报告](docs/verification/2026-12-28-0.80.18-audit18-truncated-coalesce.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.17 验证报告](docs/verification/2026-12-27-0.80.17-revert-dock-coalesce-focus.md)。
-> 版本摘要按版本倒序 → [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.18 验证报告](docs/verification/2026-12-28-0.80.18-audit18-truncated-coalesce.md)。
+> 版本摘要按版本倒序 → [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -206,7 +205,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.17
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.18
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -280,7 +279,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.17
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.18
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2360,6 +2359,26 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.18 变更摘要
+
+- **same-flight / 回撤守卫**：`loadPanelMessages` 的合并上下文纳入 `__messagesMemoGen`（`invalidateMessagesMemo` 递增），
+  失效后的读取独立发新请求不返回旧在途结果；增量失败内部降级全量时迁移在途 context，使恢复期间的新调用方合并到
+  恢复取数、全部拿到非 stale 结果；RevertDock 恢复成功后直读前记录 `__panelMessagesGen` 与 `reqSeq`，晚到直读不覆盖
+  新 markers。新增 `client-audit-18.test.js`（3 条，先 RED 3 fail）；客户端 569 pass。
+- **服务端残余**：`opIdFingerprint` 改显式栈迭代 + 深度上限 64（循环引用/5000 层嵌套受控 400，不再 RangeError 500；
+  正常指纹逐字节不变，导出纯函数/`_internals`）；`sanitizePublicWarning` 覆盖 `file://`/多重斜杠/UNC/`\\?\`/盘符/
+  多种引号与控制字符、`what` 前缀清洗并限长 280；`session-trash` `agentRunning` 捕获 `agents.get` 异常→409 保守拒绝；
+  `session-cascade` `truncated`（>5000 会话/深度 64）改为 fail-closed 409，单条回收站/永久删除、批量项与 manager
+  `delete-core` 均不再删除根目录（批量保留 `lineage-depth-truncated` warning 与 failed 行）。新增
+  `server-residual-18.test.js`（9 条，先 RED）；聚焦 197 + 193 tests 0 fail。`clean-test-residue` 加 `iso-sr18-`。
+- **0.3 Lighthouse 全采样**：回撤贴条展开/丢弃确认 Desktop 95 / Mobile 98；侧栏删除弹窗 100/100；manager 批量确认
+  弹窗 100/100；manager 列表 Mobile 修复前 96 → **100**（`.ssm-btn.ssm-danger` #ec1313 白底 4.49:1，与 0.80.14 同款
+  color-mix 55% 混 `label-primary`；同时 `.ssm-error`/`.sdel-error`/`.sdel-warn` 同步）；Desktop manager 97；剩余失败
+  节点均宿主（Account menu、缺 main、turn markers target-size、meta-description）。375px 贴条/侧栏删除/manager 批量
+  确认无横向溢出、Esc 焦点分别归还 discard link/会话行/Delete selected。新增 `merged-danger-contrast-0.80.18.test.js`
+  （2 条，先 RED 2 fail）。0.4 375px 贴条/编辑器/manager 批量确认未执行。
+- 集成全量 **1954 tests / 0 fail / 0 skip**（约 57s）。
 
 ## 0.80.17 变更摘要
 
