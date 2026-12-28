@@ -250,7 +250,7 @@ test('真实 HTTP：chunked 超限排空回 413 且可复用连接；超过 4MB 
   received = ''
   sock.write(`GET /api/message-ops/prefs HTTP/1.1\r\n${HOST}\r\n`)
   await new Promise(resolve => {
-    const timer = setTimeout(resolve, 800)
+    const timer = setTimeout(resolve, 5000)
     const onData = d => {
       received += d.toString()
       if (received.includes('{"ok":true')) { clearTimeout(timer); sock.removeListener('data', onData); resolve() }
@@ -271,7 +271,10 @@ test('真实 HTTP：chunked 超限排空回 413 且可复用连接；超过 4MB 
         await new Promise(r => setImmediate(r))
       }
     },
-    waitMs: 900,
+    // 6MB chunked 需先写入约 5MB 才会触发服务端 4MB 排空上限；全量套件并行时
+    // 客户端 setImmediate 循环 + 服务端排空在 CPU 竞争下可能超过 900ms。
+    // waitMs 只是防挂死上限（close 事件先到即返回），断言仍要求 413 + close。
+    waitMs: 5000,
   })
   assert.equal(big.status, 413)
   assert.match(big.raw, /connection: close/i)

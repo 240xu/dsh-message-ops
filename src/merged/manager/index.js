@@ -167,6 +167,28 @@ function hasRequestBody(req) {
   return text !== '' && text !== '0'
 }
 
+const BODYLESS_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+/**
+ * 无需请求体的方法（GET/HEAD/OPTIONS）却声明了 body 时，强制关闭连接。
+ *
+ * 与主插件 `guardBodylessRequest` 同口径：入口先设 `Connection: close` 与
+ * `shouldKeepAlive=false`，不消费不可信 body；Node 的 HTTP parser 否则会等待/解析
+ * 残留 body，占住 keep-alive 或把后续请求字节当作 body 消费。正常无 body 请求不变。
+ * @param {object} req HTTP 请求
+ * @param {object} res HTTP 响应
+ * @returns {void}
+ */
+function guardBodylessRequest(req, res) {
+  if (!req || !BODYLESS_METHODS.has(req.method) || !hasRequestBody(req)) return
+  if (res && typeof res.setHeader === 'function') {
+    try { res.setHeader('connection', 'close') } catch { /* headers already sent: best effort */ }
+  }
+  if (res && typeof res === 'object') {
+    try { res.shouldKeepAlive = false } catch { /* 旧/桩响应对象没有该属性：忽略 */ }
+  }
+}
+
 function bodyError(message, status, code, closeConnection) {
   const error = new OpsError(message, status, code)
   if (closeConnection) error.closeConnection = true
@@ -465,6 +487,7 @@ function sendEarlyFailure(req, res, status, code, message) {
 }
 
 async function handleRequest(ctx, req, res) {
+  guardBodylessRequest(req, res)
   if (req.method !== 'POST') {
     sendEarlyFailure(req, res, 405, 'method-error', 'method not allowed')
     return

@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.10
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.11
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,15 +50,15 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.10**：补完 0.4 真机交互并修复合并/删除确认弹窗焦点归还；澄清/验证 quietArchive 已通过
-> workspace feed 实时刷新侧栏（无需刷新页面）；xproc-lock 文件 0600/O_NOFOLLOW 有界读与 GET 带 body
-> 关闭连接；客户端文本 48MiB/行表 96MiB 字节预算 LRU、关闭回焦定时器可取消；拆分慢测试（对齐 12.6s→5.1s、
-> p2 3.9s→2.6s）与固定依赖全新安装验证；端点闸支持 registerRoute wrapper。详见
-> [验证报告](docs/verification/2026-12-27-0.80.10-ui-focus-cache-xproc.md)。
+> **最新版本 0.80.11**：0.3 真机点击回归补完；0.4 Trash tab/Restore/Delete forever 与 Trash chip 真机验证
+> （面板删除即时更新，0.80.10 观察系直连 API 绕过 CHANGED）；管理端 GET/HEAD/OPTIONS 带 body 关闭连接、
+> ENAMETOOLONG/ENOENT 错误映射 413/404、xproc 创建失败自清理；客户端缓存 meta 淘汰/行表 stage 估算补强；
+> 多轮测试与端点闸 wrapper 独立回归测试（8 条）。详见
+> [验证报告](docs/verification/2026-12-27-0.80.11-real-ui-closeout-edge.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.10 验证报告](docs/verification/2026-12-27-0.80.10-ui-focus-cache-xproc.md)。
-> 版本摘要按版本倒序 → [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.11 验证报告](docs/verification/2026-12-27-0.80.11-real-ui-closeout-edge.md)。
+> 版本摘要按版本倒序 → [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -206,7 +206,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.10
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.11
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -280,7 +280,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.10
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.11
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2361,6 +2361,29 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
 
+## 0.80.11 变更摘要
+
+- **真机收尾**：0.3 隔离 0.3.0-rc.3 真机完整点击回归（槽 Copy→Revert→Edit、铅笔打开/修改/Cancel 焦点归还、
+  回撤 200→hidden/贴条、丢弃确认 Tab/Esc、真实 discard/restore、console 0 error）；0.4 真机面板删除→
+  Trash chip 立即 `Trash · 1`→Trash tab 条目/Restore 200→空态/胶囊消失；Delete forever 双确认→purge 200
+  （运行中宿主加载的会话按 0.70.0 契约 deferred `pending-move`）；0.4 全程 console 0 error/warn。
+  0.80.10 Trash chip 不即时观察确认为直接 `fetch POST /session/delete` 不派发插件 CHANGED，UI 删除路径
+  `emitChanged(kind:'session-delete')` 触发共享 store 重拉；未改 87/88。
+- **管理端/错误映射/xproc**：`src/merged/manager/index.js` 入口对 GET/HEAD/OPTIONS 声明 body 设
+  `Connection: close`/`shouldKeepAlive=false`（11 条真实 socket 测试）；`src/errors.js` 在 storage/writeFailure
+  映射 `ENAMETOOLONG→413`、`ENOENT→404`、`EACCES/EPERM/EROFS→403`（文案脱敏，4 条测试）；`src/xproc-lock.js`
+  `tryCreate` 在 fchmod/writeSync/fsyncSync 失败时精准关闭 fd 并仅在 dev/ino 匹配时删除自己刚建的半成品锁，
+  消除半写锁阻塞 5min 与 fd 泄漏；父目录 symlink realpath/锁 symlink fail-closed 测试（6 条）。
+- **客户端缓存审计**：文本缓存按条数淘汰同步清理 `__panelTextMeta`；行表估算补 `turnEndSeq`/`stage`/
+  `partialReason` 与 range/preview 字符串；`setPanelMessagesStage` 重算 size 并调用裁剪、WeakMap 丢失时
+  重算回填；新增 `client-cache-audit-0.80.11.test.js`（3 条，先红后绿）。
+- **测试/CI**：干净副本 3 轮全量（1823）R1/R2 稳定、R3 复现 >4MB chunked 测试等待 900ms 过短 flake
+  （0.80.10 误改了另一处 waitMs；本轮实测改到正确用例 5000ms，前置 prefs 800→5000ms）；双跑负载下失败
+  仅来自既有硬时间预算与极端 TCP RST 竞态（已记录）；新增端点闸 wrapper 纯函数/CLI 回归测试
+  `test/gates-endpoint-wrapper.test.js`（8 条，含嵌套 sessionAction、动态路径告警、README 缺失/方法错）；
+  `scripts/verify-endpoint-docs.mjs` 修复动态 wrapper path 告警抑制逻辑；`clean-test-residue.mjs` 加
+  `iso-tr11-`。集成全量 1855 tests / 0 fail / 0 skip（约 46s）。
+
 ## 0.80.10 变更摘要
 
 - **真机交互补完/UI 遗留**：合并 manager 与侧栏 DeleteSessionDialog 确认弹窗记录实际触发元素
@@ -2383,8 +2406,7 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 - **慢测试拆分 / CI 可复现**：`server-align-0805` 拆 5 文件（12.61s→5.13s 并行）、`server-p2-followup`
   拆 4 文件（3.92s→2.60s），断言计数一致；固定 `cordisPlugins` 全新安装 0.3/0.4 各 64 包/17–18s 成功，
   host-contract 75/75、0.4 兼容闸 4/4；全量集成 1823 pass / 0 fail / 0 skip（约 44s）。端点文档闸支持
-  `registerRoute({ path, handler })` wrapper 调用（19 路由 0 error/0 warning）；`server-hardening` chunked
-  测试等待 900→3000ms 消除并行负载时序 flake。
+  `registerRoute({ path, handler })` wrapper 调用（19 路由 0 error/0 warning）；`server-hardening` 测试等待放宽（实际 >5MB chunked 用例在 0.80.11 修为 5000ms 并消除时序 flake）。
 
 ## 0.80.9 变更摘要
 

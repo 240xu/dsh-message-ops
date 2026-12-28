@@ -326,8 +326,15 @@ export function parseRegisteredRoutes(indexSource) {
       return out
     }
     const pathTokens = readProp('path')
-    if (!pathTokens || pathTokens.length !== 1 || pathTokens[0].type !== 'str') continue
     const handlerTokens = readProp('handler')
+    // 该调用点无论路径是否字面量，都说明 wrapper 声明（以及声明内嵌的
+    // `host.register({...spec})`）被实际使用；inner 的动态告警由 helperRegions
+    // 抑制，真无法还原的调用点在下方单独记录，避免被同文件其它字面量调用掩盖。
+    helperRegions.push(decl)
+    if (!pathTokens || pathTokens.length !== 1 || pathTokens[0].type !== 'str') {
+      dynamic.push({ tokenIndex: i, line: tokens[i].line })
+      continue
+    }
     let region = handlerTokens || []
     if (handlerTokens && handlerTokens.length) {
       const first = handlerTokens[0]
@@ -343,7 +350,6 @@ export function parseRegisteredRoutes(indexSource) {
       line: tokens[i].line,
       kind: 'wrapper-call',
     })
-    helperRegions.push(decl)
   }
 
   // 被辅助函数调用点还原过的动态路径注册不再重复告警：只保留「真没还原出来」的

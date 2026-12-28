@@ -182,6 +182,20 @@ const STORAGE_PERMISSION_CODES = new Set(['EACCES', 'EPERM', 'EROFS'])
  */
 const STORAGE_LAYOUT_CODES = new Set(['EEXIST', 'EISDIR', 'ENOTDIR', 'ELOOP'])
 const FIX_LAYOUT = 'remove or rename the conflicting entry under the dsh data directory (message-ops/), then retry'
+/**
+ * 路径组件超过内核/文件系统上限（ENAMETOOLONG）→ 413（不是 500）。
+ * 请求本身合法，但数据目录/session 路径过长，任何重试都不会自愈；必须给出缩短路径
+ * 的动作。`detail` 仅进日志，响应体不含任何路径。
+ */
+const STORAGE_PATH_TOO_LONG_CODES = new Set(['ENAMETOOLONG'])
+const FIX_PATH_LENGTH = 'move the dsh data directory to a shorter path (or use a shorter session id), then retry'
+/**
+ * 目标条目不存在（ENOENT）→ 404（不是 500）。
+ * 写路径上日志目录缺失/会话被并发删除属「目标不存在」；客户端按 404 收起会话，
+ * 500 会诱发无效重试。与 `errorStatusOf` 的通用未知异常 500 兜底不冲突：
+ * 只有进入存储错误映射的 ENOENT 才收敛为 404。
+ */
+const STORAGE_MISSING_CODES = new Set(['ENOENT'])
 
 /**
  * 把底层存储错误转成**可操作**的 OpsError（磁盘满 507 / 权限 403）。
@@ -215,6 +229,14 @@ export function storageError(action, what, error, opts = {}) {
   if (STORAGE_LAYOUT_CODES.has(code)) {
     console.warn('[message-ops] storage layout conflict (' + action + '):', detail)
     return new OpsError(`${action} failed: unexpected filesystem entry for ${what} (${code}); ${FIX_LAYOUT}`, 409)
+  }
+  if (STORAGE_PATH_TOO_LONG_CODES.has(code)) {
+    console.warn('[message-ops] storage path too long (' + action + '):', detail)
+    return new OpsError(`${action} failed: ${what} path is too long (${code}); ${FIX_PATH_LENGTH}`, 413)
+  }
+  if (STORAGE_MISSING_CODES.has(code)) {
+    console.warn('[message-ops] storage target missing (' + action + '):', detail)
+    return new OpsError(`${action} failed: ${what} was not found (${code}); it may have been deleted or moved — refresh and retry`, 404)
   }
   return new OpsError(`${action} failed: ${what} could not be accessed (${code || 'unknown error'})`, 500)
 }
@@ -260,6 +282,14 @@ export function writeFailureError(action, error) {
         403,
       )
     }
+    if (STORAGE_PATH_TOO_LONG_CODES.has(code)) {
+      console.warn('[message-ops] append + rollback failed (path too long):', String((error && error.message) || error))
+      return new OpsError(`${action} failed: the session log path is too long (${code}); ${FIX_PATH_LENGTH}`, 413)
+    }
+    if (STORAGE_MISSING_CODES.has(code)) {
+      console.warn('[message-ops] append + rollback failed (missing):', String((error && error.message) || error))
+      return new OpsError(`${action} failed: the session log was not found (${code}); it may have been deleted or moved — reopen the session from the list and retry`, 404)
+    }
     return error
   }
   if (STORAGE_FULL_CODES.has(code)) {
@@ -276,6 +306,14 @@ export function writeFailureError(action, error) {
       `${action} failed: unexpected filesystem entry for the session log (${code}); the session log is unchanged — ${FIX_LAYOUT}`,
       409,
     )
+  }
+  if (STORAGE_PATH_TOO_LONG_CODES.has(code)) {
+    console.warn('[message-ops] append failed (path too long):', String((error && error.message) || error))
+    return new OpsError(`${action} failed: the session log path is too long (${code}); the session log is unchanged — ${FIX_PATH_LENGTH}`, 413)
+  }
+  if (STORAGE_MISSING_CODES.has(code)) {
+    console.warn('[message-ops] append failed (missing):', String((error && error.message) || error))
+    return new OpsError(`${action} failed: the session log was not found (${code}); it may have been deleted or moved — reopen the session from the list and retry`, 404)
   }
   return error
 }

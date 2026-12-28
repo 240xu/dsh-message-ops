@@ -46,6 +46,7 @@ export const PREFIXES = [
   'iso-stor5-home-',
   'iso-stp2-',
   'iso-stp2-dir-',
+  'iso-tr11-',
   'iso-wt7-',
 ]
 

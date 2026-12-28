@@ -285,6 +285,28 @@ window.__ModuleLoader__.load({
     /** 文本缓存条目估算字节（长度 O(1)）。 */
     const estimatePanelTextBytes = text =>
       typeof text === 'string' ? text.length * 2 + PANEL_TEXT_ENTRY_OVERHEAD_BYTES : 0
+    /** 通用浅层值估算（仅用于 stage / turnEndSeq 等小对象字段，不序列化、限深度）。 */
+    const estimatePanelValueBytes = (value, depth) => {
+      if (typeof value === 'string') return 16 + value.length * 2
+      if (typeof value === 'number' || typeof value === 'boolean') return 8
+      if (!value || typeof value !== 'object' || depth <= 0) return 0
+      if (Array.isArray(value)) {
+        let bytes = 24
+        for (let i = 0; i < value.length; i += 1) {
+          const item = value[i]
+          bytes += 8 + (item && typeof item === 'object' ? estimatePanelValueBytes(item, depth - 1) : estimatePanelValueBytes(item, depth))
+        }
+        return bytes
+      }
+      let bytes = 24
+      const keys = Object.keys(value)
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i]
+        bytes += 16 + key.length * 2
+        bytes += estimatePanelValueBytes(value[key], depth - 1)
+      }
+      return bytes
+    }
     /** 单行行表估算字节：行壳 + 文本字段长度（不做 JSON 序列化）。 */
     const estimatePanelRowBytes = row => {
       if (!row || typeof row !== 'object') return PANEL_MESSAGE_ROW_OVERHEAD_BYTES
@@ -293,11 +315,14 @@ window.__ModuleLoader__.load({
         const value = row[key]
         if (typeof value === 'string') bytes += 16 + value.length * 2
       }
-      if (row.range) bytes += 64
+      if (row.range) bytes += 64 + estimatePanelValueBytes(row.range, 1)
       if (Array.isArray(row.pendingTurns)) {
         bytes += 48 * row.pendingTurns.length
         for (const turn of row.pendingTurns) {
-          if (turn && typeof turn.preview === 'string') bytes += 16 + turn.preview.length * 2
+          if (turn && typeof turn === 'object') {
+            if (typeof turn.preview === 'string') bytes += 16 + turn.preview.length * 2
+            if (typeof turn.label === 'string') bytes += 16 + turn.label.length * 2
+          }
         }
       }
       return bytes
@@ -307,6 +332,13 @@ window.__ModuleLoader__.load({
       let bytes = PANEL_MESSAGES_ENTRY_OVERHEAD_BYTES
       const rows = entry && Array.isArray(entry.rows) ? entry.rows : []
       for (let i = 0; i < rows.length; i++) bytes += estimatePanelRowBytes(rows[i])
+      if (entry && typeof entry === 'object') {
+        // 缓存条目还常驻 turnEndSeq（随轮数线性）与 stage 摘要；不计入会让
+        // 字节预算漏算这两块可增长数据。
+        bytes += estimatePanelValueBytes(entry.turnEndSeq, 2)
+        bytes += estimatePanelValueBytes(entry.stage, 2)
+        if (typeof entry.partialReason === 'string') bytes += 16 + entry.partialReason.length * 2
+      }
       return bytes
     }
     var __panelTextCache = new Map()
@@ -424,6 +456,10 @@ window.__ModuleLoader__.load({
               __panelTextCache.delete(key)
               __panelTextCache.set(key, full)
               capMap(__panelTextCache, PANEL_TEXT_CACHE_MAX)
+              // 条数淘汰时同步清理 __panelTextMeta，避免已淘汰条目的 partial 标记残留。
+              for (const metaKey of Array.from(__panelTextMeta.keys())) {
+                if (!__panelTextCache.has(metaKey)) __panelTextMeta.delete(metaKey)
+              }
               capMap(__panelTextMeta, PANEL_TEXT_CACHE_MAX)
               if (r.data.partial === true) {
                 __panelTextMeta.set(key, {
@@ -433,6 +469,7 @@ window.__ModuleLoader__.load({
               } else {
                 __panelTextMeta.delete(key)
               }
+              capMap(__panelTextMeta, PANEL_TEXT_CACHE_MAX)
               trimPanelTextCache(key)
             }
             return full
@@ -849,6 +886,15 @@ window.__ModuleLoader__.load({
     var __panelMessages = new Map()
     /** 行表缓存条目 → 估算字节（与条目对象同生共死，不写进对外字段）。 */
     var __panelMessagesEntryBytes = new WeakMap()
+    /** 读取条目估算字节；WeakMap 丢失时按当前条目重算并回填，避免按 0 计。 */
+    const panelMessagesEntryBytesOf = entry => {
+      if (!entry || typeof entry !== 'object') return 0
+      const cached = __panelMessagesEntryBytes.get(entry)
+      if (typeof cached === 'number') return cached
+      const bytes = estimatePanelMessagesEntryBytes(entry)
+      __panelMessagesEntryBytes.set(entry, bytes)
+      return bytes
+    }
     /** 作废代数：await 期间发生写操作 → 本次增量基线过期，必须改走全量。 */
     var __panelMessagesGen = 0
     const barePanelSid = raw => String(raw == null ? '' : raw).replace(/^session-/, '')
@@ -891,7 +937,7 @@ window.__ModuleLoader__.load({
     /** 行表缓存超字节预算时按 LRU 淘汰最旧条目（pinKey 永不淘汰）。 */
     const trimPanelMessagesCache = pinKey => {
       let bytes = 0
-      for (const entry of __panelMessages.values()) bytes += __panelMessagesEntryBytes.get(entry) || 0
+      for (const entry of __panelMessages.values()) bytes += panelMessagesEntryBytesOf(entry)
       while (bytes > __panelMessagesBudgetBytes && __panelMessages.size > 1) {
         let victimKey = null
         for (const key of __panelMessages.keys()) {
@@ -902,7 +948,7 @@ window.__ModuleLoader__.load({
         if (victimKey === null) break
         const victim = __panelMessages.get(victimKey)
         __panelMessages.delete(victimKey)
-        bytes -= __panelMessagesEntryBytes.get(victim) || 0
+        bytes -= panelMessagesEntryBytesOf(victim)
       }
     }
     var peekPanelMessages = (rawSid, view = 'compact') =>
@@ -979,9 +1025,11 @@ window.__ModuleLoader__.load({
       for (const [key, entry] of matched) {
         entry.stage = next
         entry.at = Date.now()
+        __panelMessagesEntryBytes.set(entry, estimatePanelMessagesEntryBytes(entry))
         __panelMessages.delete(key)
         __panelMessages.set(key, entry)
       }
+      if (matched.length > 0) trimPanelMessagesCache()
     }
     /**
      * 把一次响应合并成完整行表。
@@ -1165,7 +1213,7 @@ window.__ModuleLoader__.load({
         let textBytes = 0
         for (const text of __panelTextCache.values()) textBytes += estimatePanelTextBytes(text)
         let messageBytes = 0
-        for (const entry of __panelMessages.values()) messageBytes += __panelMessagesEntryBytes.get(entry) || 0
+        for (const entry of __panelMessages.values()) messageBytes += panelMessagesEntryBytesOf(entry)
         return {
           textEntries: __panelTextCache.size,
           textBytes,

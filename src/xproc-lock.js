@@ -353,6 +353,33 @@ function staleReasonOf(lockPath, info) {
 }
 
 /**
+ * 清理创建失败时属于自己的半成品锁：只删 dev/ino 匹配的真实普通文件，不跟随
+ * symlink、不误删已被替换的锁。清理失败只 warn，原始失败仍向上抛。
+ * @param {string} lockPath 锁文件路径
+ * @param {{dev: number|bigint, ino: number|bigint}} identity 创建 fd 的 fstat 身份
+ * @returns {void}
+ */
+function removeOwnedPartialLock(lockPath, identity) {
+  let stat
+  try {
+    stat = fs.lstatSync(lockPath)
+  } catch (err) {
+    if (!(err && err.code === 'ENOENT')) {
+      console.warn('[message-ops] could not inspect a partially created cross-process write lock:', err && err.message)
+    }
+    return
+  }
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.dev !== identity.dev || stat.ino !== identity.ino) return
+  try {
+    fs.unlinkSync(lockPath)
+  } catch (err) {
+    if (!(err && err.code === 'ENOENT')) {
+      console.warn('[message-ops] could not remove a partially created cross-process write lock:', err && err.message)
+    }
+  }
+}
+
+/**
  * 尝试创建锁文件（排他创建 + 写内容 + 自检）。
  *
  * `O_CREAT|O_EXCL|O_NOFOLLOW` 保证「同一路径同时只有一方创建成功」，且已有 symlink
@@ -360,6 +387,10 @@ function staleReasonOf(lockPath, info) {
  * 一次写入 + `fsync`。创建成功后**再读一遍路径**：极端竞态里刚建的锁可能已被另一个
  * 抢占者当陈旧锁移走，此时绝不能继续（返回 null → 忙），这是「双持锁」的最后一道
  * 自检。
+ *
+ * 创建后写/fchmod/fsync/close 任一步失败：关闭 fd 并立即删除自己刚建出的半成品
+ * 锁（仅 fstat dev/ino 匹配的真实普通文件）。否则完整 JSON 已被写入时，另一个
+ * 宿主进程会把这条残留锁当成「同机存活持有者」并阻塞到 5min 硬上限。
  * @param {string} lockPath 锁文件路径
  * @returns {{lockPath: string, token: string}|null} 持锁句柄；被同时创建/被抢走时 null
  */
@@ -374,6 +405,14 @@ function tryCreate(lockPath) {
     if (err && (err.code === 'EEXIST' || err.code === 'ELOOP')) return null
     throw err
   }
+  let identity = null
+  try {
+    const stat = fs.fstatSync(fd)
+    identity = { dev: stat.dev, ino: stat.ino }
+  } catch {
+    /* 普通文件 fstat 不应失败；拿不到身份时失败路径不清理，交给宽限回收 */
+  }
+  let failure = null
   try {
     if (typeof fs.fchmodSync === 'function') fs.fchmodSync(fd, 0o600)
     // lock-file metadata, not a session log write —— 这里写的是锁文件内容（pid/host/
@@ -384,13 +423,23 @@ function tryCreate(lockPath) {
     while (written < payload.length) {
       const step = fs.writeSync(fd, payload, written, payload.length - written)
       // 常规文件不会返回 0；返回 0 只可能来自异常 fd，不能死循环，直接失败让调用方
-      // 走「锁没建成功」的错误面（锁文件会在租约后回收）。
+      // 走「锁没建成功」的错误面（锁文件会被清理）。
       if (step === 0) throw new Error('cross-process write lock: short write (0 bytes)')
       written += step
     }
     fs.fsyncSync(fd)
+  } catch (err) {
+    failure = err
   } finally {
-    fs.closeSync(fd)
+    try {
+      fs.closeSync(fd)
+    } catch (closeError) {
+      if (failure === null) failure = closeError
+    }
+  }
+  if (failure !== null) {
+    if (identity !== null) removeOwnedPartialLock(lockPath, identity)
+    throw failure
   }
   const check = readLock(lockPath)
   if (check === null || check.content === null || check.content.token !== token) return null
