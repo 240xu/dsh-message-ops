@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.22
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.23
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,14 +50,13 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.22**：跨标签页广播修复（合并删除直发 CHANGED 补发 xtab、`sessionIds` 多 id 协议、防抖保留
-> session-delete/混合 kinds、manager 列表响应删除/恢复广播）；stage 代际纳入 `upToSeq`/`opId`（同毫秒两份 stage
-> 不再串结果/连坐删除）；agent 工具畸形 args 受控 400；`boot-sweep-hardening` 高负载固定 sleep 改轮询。详见
-> [验证报告](docs/verification/2026-12-28-0.80.22-xtab-stage-generation-tools.md)。
+> **最新版本 0.80.23**：修复 `commitStage` unreachable 分支无条件清掉新登记 stage B 的并发缺陷；为 0.80.20 实底 danger
+> 按钮补纯色 `color-mix` 旧浏览器 fallback；Node22/24 全量 2044、6 hog 高负载与 npm pack 47 entries/隔离安装冒烟复核通过。详见
+> [验证报告](docs/verification/2026-12-28-0.80.23-stage-unreachable-fallback-final.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.22 验证报告](docs/verification/2026-12-28-0.80.22-xtab-stage-generation-tools.md)。
-> 版本摘要按版本倒序 → [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.23 验证报告](docs/verification/2026-12-28-0.80.23-stage-unreachable-fallback-final.md)。
+> 版本摘要按版本倒序 → [0.80.23](#08023-变更摘要) · [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -205,7 +204,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.22
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.23
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -279,7 +278,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.22
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.23
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2359,6 +2358,25 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.23 变更摘要
+
+- **stage 并发修复**：`commitStage()` 的 unreachable（404 / 409 not found/not visible）分支原无条件 `clearStage(sessionId)`、
+  清 `stageTimers` 与 `autoCommitFailedGeneration`——当 A 提交在途（等锁）期间用户登记新 stage B，A 以目标失效失败会
+  把不属于 A 的 B 静默删除并取消其自动提交。修复：与成功路径同口径先 `readStage` 比较 `stageGenerationOf(current)===generation`，
+  仅仍属于 A 才清理；B 保留。新增 `server-final-23.test.js`（1 条，先 RED 复现 B 被删 → GREEN）；`clean-test-residue`
+  加 `iso-sf23-`。manager 接口缺失 Content-Type 仍保持兼容接受（宿主来源信任终局，未改动）。
+- **color-mix 旧浏览器 fallback**：0.80.20 实底 danger 按钮 `background`/`border-color` 直接换 color-mix 无纯色兜底，
+  旧浏览器会丢声明；现先写原 error 纯色再写 color-mix（现代浏览器后者胜出，旧浏览器回落纯色）：`.ssm-danger-solid`
+  （background/border + hover）、`.sdel-dangerSolid`（background/border + hover）、`.mopsRdDanger`、`.mopsTrashWarn`。
+  新增 `ui-color-mix-fallback-0.80.23.test.js`（4 条，先 RED 4 fail），同步 `ui-dark-danger-solid-0.80.20` 断言；
+  真实 0.4 Chrome computed 仍为混色（`color(srgb 0.694 0.0559 0.0559)` = #b10e0e）。
+- **最终稳定性/打包**：0.80.22 干净副本 Node24 2044/2044、Node22 2044/2044、6 CPU hog Node24 2044/2044（114s），
+  0 flake；`npm pack` 47 entries / 888,255 bytes（仅 src 43 + LICENSE/README/cordis.patch.yml/package.json），无
+  .github/tests/docs/敏感项，解包逐文件一致，隔离 profile `dsh plugin add` rc=0、bundles 追加、dump-config 含插件层、
+  `node --check` 入口通过；CI lockfile/workflow sha 未漂移、`ci-host-lockfile` Node22/24 7/7；clean-test-residue 5/5。
+- 未完成：0.4 mobile manager Lighthouse（隔离 0.4 已启动/4 行显示，未进入 Settings → Session manager 取分）。
+- 集成全量 **2049 tests / 0 fail / 0 skip**（约 65.3s）。
 
 ## 0.80.22 变更摘要
 

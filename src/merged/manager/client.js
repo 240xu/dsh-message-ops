@@ -717,8 +717,8 @@ window.__ModuleLoader__.load({
 .ssm-ack input{margin-top:2px;width:14px;height:14px;flex:none;accent-color:var(--dsw-alias-state-error-primary,#e5484d)}
 .ssm-dialogFoot{display:flex;justify-content:flex-end;gap:8px;margin-top:2px}
 .ssm-dialog .ssm-btn{font-size:13px;padding:5px 12px}
-.ssm-danger-solid{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 75%,#000);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 75%,#000);color:#fff}
-.ssm-danger-solid:hover{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 75%,#000)}
+.ssm-danger-solid{background:var(--dsw-alias-state-error-primary,#e5484d);border-color:var(--dsw-alias-state-error-primary,#e5484d);color:#fff;background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 75%,#000);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 75%,#000)}
+.ssm-danger-solid:hover{background:var(--dsw-alias-state-error-primary,#e5484d);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 75%,#000)}
 @supports (color:color-mix(in srgb,red 50%,blue)){.ssm-danger{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 55%,var(--dsw-alias-label-primary,#0f1115))}.ssm-error{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 55%,var(--dsw-alias-label-primary,#0f1115))}}
 `
 

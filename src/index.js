@@ -746,16 +746,21 @@ async function commitStage(ctx, sessionId, opts = {}) {
         (error && error.status === 404)
       if (unreachable) {
         console.warn('[message-ops] staged action is no longer executable; dropping it:', message)
-        try {
-          clearStage(sessionId)
-        } catch {
-          /* 清不掉就交给下次启动清扫 */
-        }
-        autoCommitFailedGeneration.delete(key)
-        const timer = stageTimers.get(key)
-        if (timer) {
-          clearTimeout(timer)
-          stageTimers.delete(key)
+        // 同成功路径：只清理本次提交的那一代。A 在途期间用户登记了 B 时，
+        // 磁盘上的文件与定时器都属于 B —— 不能把 B 连坐删掉/取消。
+        const current = readStage(sessionId)
+        if (current && stageGenerationOf(current) === generation) {
+          try {
+            clearStage(sessionId)
+          } catch {
+            /* 清不掉就交给下次启动清扫 */
+          }
+          if (autoCommitFailedGeneration.get(key) === generation) autoCommitFailedGeneration.delete(key)
+          const timer = stageTimers.get(key)
+          if (timer) {
+            clearTimeout(timer)
+            stageTimers.delete(key)
+          }
         }
         return { ok: true, dropped: true, reason: message }
       }

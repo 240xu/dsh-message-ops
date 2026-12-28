@@ -29,6 +29,7 @@
 
 | 日期 | 版本 | 主题 | 报告 |
 | --- | --- | --- | --- |
+| 2026-12-28 | 0.80.23 | commitStage unreachable 代际保护、color-mix 纯色 fallback、Node22/24+高负载+pack/安装最终复核 | [2026-12-28-0.80.23-stage-unreachable-fallback-final.md](2026-12-28-0.80.23-stage-unreachable-fallback-final.md) |
 | 2026-12-28 | 0.80.22 | xtab 广播/多 id/防抖/manager 刷新、stage 代际 upToSeq/opId、agent 工具畸形 args、boot-sweep 轮询、npm pack/安装冒烟 | [2026-12-28-0.80.22-xtab-stage-generation-tools.md](2026-12-28-0.80.22-xtab-stage-generation-tools.md) |
 | 2026-12-28 | 0.80.21 | 客户端注入静态锁/undo 引用计数/HMR dispose 清理、尾窗前导损坏与增长 maxWindow、derived parity CPU 时间判据、Node22/24 复核 | [2026-12-28-0.80.21-inject-lifecycle-tail-fuzz.md](2026-12-28-0.80.21-inject-lifecycle-tail-fuzz.md) |
 | 2026-12-28 | 0.80.20 | 0.4 manager 375px 真机、深色实底 danger 对比度、xproc .stale janitor、host-meta 源头脱敏、缺 storageDomain 降级、核心 fuzz 窗口真假值分歧 | [2026-12-28-0.80.20-dark-manager-stale-fuzz.md](2026-12-28-0.80.20-dark-manager-stale-fuzz.md) |
