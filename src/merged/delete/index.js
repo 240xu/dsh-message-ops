@@ -14,6 +14,17 @@ import { validateConfig } from './config.js'
 import { captureServices, deleteSession } from '../manager/delete-core.js'
 import { publicErrorOf } from '../../errors.js'
 
+/**
+ * 工具失败文案的统一公共投影（0.80.14）：保留状态码，500 不回显内部 message/路径。
+ * @param {unknown} error 失败原因
+ * @returns {string} 面向模型的错误文案
+ */
+export function formatDeleteToolError(error) {
+  const status = error && Number.isSafeInteger(error.status) ? error.status : 500
+  const pub = publicErrorOf(error, status, 'tool workbench_session_delete')
+  return `delete failed (${status}): ${pub.error}`
+}
+
 const name = 'dsh-session-delete'
 /** The tool registry is needed only when the optional agent tool is enabled. */
 const inject = ['tools']
@@ -71,9 +82,7 @@ function apply(ctx, config) {
                 `workspace accounting removed: ${result.workspaceRemoved}`,
               ].join('\n')
             } catch (error) {
-              const status = error && Number.isSafeInteger(error.status) ? error.status : 500
-              const pub = publicErrorOf(error, status, 'tool workbench_session_delete')
-              return `delete failed (${status}): ${pub.error}`
+              return formatDeleteToolError(error)
             }
           },
         }),

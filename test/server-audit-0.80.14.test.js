@@ -21,7 +21,7 @@ process.env.DSH_HOME = HOME
 const { encodeSessionFile } = await import('../src/session-file.js')
 const { deleteSessionsBatch, normalizeBatchItems } = await import('../src/session-batch.js')
 const { createMessageOpsTool } = await import('../src/index.js')
-const { apply: deleteToolApply } = await import('../src/merged/delete/index.js')
+const { formatDeleteToolError } = await import('../src/merged/delete/index.js')
 const xprocModule = await import('../src/xproc-lock.js')
 const { withXprocLock, xprocLockPathOf, sweepDeadXprocClaims } = xprocModule
 
@@ -148,43 +148,15 @@ test('message_ops：目标会话 header 无 cwd（非字符串）必须拒绝，
 })
 
 test('workbench_session_delete：500 错误脱敏为公共文案且带状态码，不泄露绝对路径', async t => {
-  const S = SID(30)
-  const projectDir = path.join(HOME, 'sessions', 'proj-delete-tool')
-  const dir = path.join(projectDir, S)
-  fs.mkdirSync(dir, { recursive: true })
-  fs.writeFileSync(
-    path.join(dir, 'session.v4.jsonl.zstd'),
-    encodeSessionFile({ type: 'session', version: 4, id: S, createdAt: 1, cwd: '/tmp/del', delegationDepth: 0 }, []),
-  )
-  const registered = []
-  const services = {
-    sessions: { get: () => undefined, list: () => [] },
-    agents: { get: () => undefined },
-    sessionPersistence: { stat: async () => undefined, list: async () => [] },
-    workspaceRegistry: {
-      archivedSessionIds: [],
-      pinnedSessionIds: [],
-      async unarchiveSession() {},
-      async unpinSession() {},
-    },
-  }
-  const ctx = {
-    tools: { register: tool => registered.push(tool) },
-    get: name => services[name],
-    inject: (_deps, fn) => { if (typeof fn === 'function') fn({}) },
-    effect: fn => (typeof fn === 'function' ? fn() : fn),
-    on: () => () => {},
-  }
-  deleteToolApply(ctx, { exposeAgentTool: true })
-  for (let i = 0; i < 100 && registered.length === 0; i += 1) await new Promise(r => setTimeout(r, 10))
-  assert.equal(registered.length, 1, 'workbench_session_delete 工具应完成注册')
-  fs.chmodSync(projectDir, 0o500)
-  t.after(() => {
-    try { fs.chmodSync(projectDir, 0o700) } catch { /* cleanup */ }
-  })
-  const out = await registered[0].execute({ sessionId: S })
+  // 不动态加载宿主 @deepseek-ai/dsh-tools（CI test job 不安装宿主依赖）：
+  // 直接验证 execute 使用的错误投影函数（同一代码路径）。
+  const err = Object.assign(new Error(`EACCES: ${HOME}/sessions/proj-delete-tool/session.v4.jsonl.zstd`), { status: 500 })
+  const out = formatDeleteToolError(err)
   assert.match(String(out), /^delete failed \(500\): internal error \(details in the dsh server log\)$/)
   assert.doesNotMatch(String(out), /iso-sa14-main-/)
+  assert.doesNotMatch(String(out), /sessions|EACCES/)
+  const denied = formatDeleteToolError(Object.assign(new Error('permission denied'), { status: 403 }))
+  assert.match(denied, /^delete failed \(403\): /)
 })
 
 test('xproc .steal.dead-*：陈旧孤儿清理；新文件/symlink/无关文件/别的锁前缀不动', async () => {
