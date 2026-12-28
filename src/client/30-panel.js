@@ -868,15 +868,15 @@
       useEffect(() => {
         if (open !== true) return undefined
         return subscribeXtabChanges(change => {
-          const want = change && change.sessionId
           const cur = sessionRef.current
           // 广播带了会话维度且不是本面板的会话 → 与已打开的面板无关，不白刷。
-          if (want && cur && bareSessionId(want) !== bareSessionId(cur)) return
+          const ids = typeof xtabChangeIds === 'function' ? xtabChangeIds(change) : []
+          if (cur && ids.length > 0 && !ids.some(id => id === bareSessionId(cur))) return
           // 其它标签页删除了本面板正在看的会话：宿主会关掉那个会话视图，但面板是
           // 独立 overlay，不会跟着关 —— 旧实现留下一个仍列出已删除会话旧行、按钮
           // 指向已不存在 seq 的浮层（它的 scrim 还会挡住回收站胶囊）。与本站删除
-          // 自己时的收尾同口径：关面板。
-          if (change && change.kind === 'session-delete' && cur) {
+          // 自己时的收尾同口径：关面板。多 id/无 id 广播由 xtabChangeIds 判定。
+          if (change && xtabChangeHasKind(change, 'session-delete') && cur) {
             if (closeRef.current) closeRef.current()
             return
           }

@@ -690,6 +690,21 @@ function stageSessionIdOfAgent(agent) {
 }
 
 /**
+ * stage 代际键：会话内区分「是不是同一份待提交动作」。
+ *
+ * 0.80.22：除 createdAt/seq/kind 外必须包含 upToSeq 与 opId —— restore 按轮恢复
+ * （同一 marker、不同 upToSeq）或同一动作换 opId 在**同一毫秒**内登记时，旧键会把
+ * 两份不同 stage 当成同一代：B 提交拿到 A 在途结果，A 完成后还连坐删掉 B。
+ * @param {object} stage readStage/writeStage 返回的 stage
+ * @returns {string} 稳定代际键
+ */
+function stageGenerationOf(stage) {
+  const upToSeq = stage && stage.upToSeq !== undefined && stage.upToSeq !== null ? stage.upToSeq : 'null'
+  const opId = stage && typeof stage.opId === 'string' ? stage.opId : ''
+  return `${stage.createdAt}|${stage.seq}|${stage.kind}|${upToSeq}|${opId}`
+}
+
+/**
  * 提交一个会话的 stage：读 stage → 走既有写路径（revert/delete=opsCommit、
  * restore=opsRestore）→ 成功后删除 stage。
  *
@@ -704,10 +719,10 @@ async function commitStage(ctx, sessionId, opts = {}) {
   const key = bareStageId(sessionId)
   const stage = readStage(sessionId)
   if (!stage) throw new OpsError('no staged action for this session', 404)
-  // 0.66.4（F4）：单飞**按代际**（会话 + stage 的 createdAt/seq/kind）。
+  // 0.66.4（F4）：单飞**按代际**（会话 + stage 的 createdAt/seq/kind/upToSeq/opId）。
   // 旧实现只按会话单飞：A 在途时用户登记了 B，B 的提交请求会拿到 A 的结果（谎报成功），
   // A 成功后又会把 B 的文件删掉。按代际后，B 必须自己再提交一次；A 也只删自己那份。
-  const generation = `${stage.createdAt}|${stage.seq}|${stage.kind}`
+  const generation = stageGenerationOf(stage)
   const inflightKey = `${key}#${generation}`
   const inflight = stageCommits.get(inflightKey)
   if (inflight) return inflight
@@ -748,7 +763,7 @@ async function commitStage(ctx, sessionId, opts = {}) {
     }
     // 只清掉**本次提交的那一份**：期间可能已经有新的 stage（B），不能连坐删除。
     const current = readStage(sessionId)
-    if (current && current.createdAt === stage.createdAt && current.seq === stage.seq && current.kind === stage.kind) {
+    if (current && stageGenerationOf(current) === generation) {
       clearStage(sessionId)
       autoCommitFailedGeneration.delete(key)
       const timer = stageTimers.get(key)
@@ -783,7 +798,7 @@ function stageCommitInFlight(sessionId) {
  */
 function scheduleStageCommit(ctx, stage, delayMs) {
   const key = bareStageId(stage.sessionId)
-  const generation = `${stage.createdAt}|${stage.seq}|${stage.kind}`
+  const generation = stageGenerationOf(stage)
   const existing = stageTimers.get(key)
   if (existing) clearTimeout(existing)
   stageTimers.delete(key)
@@ -809,7 +824,7 @@ function scheduleStageCommit(ctx, stage, delayMs) {
           // 0.80.12：只统计「本次失败对应的那一代 stage」。旧 timer 失败晚到不得
           // 累加/清除后来新登记的 stage；同代因重复预约产生的多个失败回调也只计一次
           // （commitStage 单飞会共享同一个 rejection）。
-          const currentGeneration = `${current.createdAt}|${current.seq}|${current.kind}`
+          const currentGeneration = stageGenerationOf(current)
           if (currentGeneration !== generation) return
           if (autoCommitFailedGeneration.get(key) === generation) return
           autoCommitFailedGeneration.set(key, generation)
@@ -4235,9 +4250,18 @@ export function createMessageOpsTool({ defineTool, ops, ctx, authorizeTarget = a
       },
     },
     async execute(args, exec) {
-      const action = args.action
-      const sessionId = String(args.sessionId || '').trim()
+      let action
       try {
+        // 0.80.22：工具参数来自模型 JSON；null/数组/原始值不得在 try 之外解引用
+        // （旧实现 `args.action` 直接抛 TypeError，未经公共投影就冒到调用方）。
+        if (!args || typeof args !== 'object' || Array.isArray(args)) {
+          throw new OpsError('invalid arguments (JSON object expected)', 400)
+        }
+        action = args.action
+        if (typeof action !== 'string' || action.length === 0) {
+          throw new OpsError('invalid action (string expected)', 400)
+        }
+        const sessionId = typeof args.sessionId === 'string' ? args.sessionId.trim() : ''
         // 0.33.2（安全 P0）：模型工具必须与宿主自己的 session 工具**同口径**授权 ——
         // 调用者 cwd 必须等于目标会话 header.cwd（宿主 dsh-tool-session-query 的
         // authorizeTarget 就是这么做的）。旧实现 execute(args) 完全不看 exec，
@@ -4291,8 +4315,9 @@ export function createMessageOpsTool({ defineTool, ops, ctx, authorizeTarget = a
         // 统一走 errorStatusOf + publicErrorOf：500 只说 internal error（细节进日志），
         // 409 损坏日志给统一修复文案，其余保留可操作的领域文案。
         const status = errorStatusOf(e)
-        const pub = publicErrorOf(e, status, 'tool message_ops/' + action)
-        return `${action} failed (${status}): ${pub.error}`
+        const label = typeof action === 'string' && action !== '' ? action : 'message_ops'
+        const pub = publicErrorOf(e, status, 'tool message_ops/' + label)
+        return `${label} failed (${status}): ${pub.error}`
       }
     },
   })

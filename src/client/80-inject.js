@@ -1761,11 +1761,11 @@
       // 不额外打网络）。广播带了会话维度且不是当前会话时不动 —— 否则会把旧会话的
       // idx 刷到新会话 DOM 上（与 ensureAssign 的同款红线）。
       var offXtab = subscribeXtabChanges(change => {
-        var want = change && change.sessionId
-        if (want && __currentSessionId && bareSessionId(want) !== bareSessionId(__currentSessionId)) return
+        var ids = typeof xtabChangeIds === 'function' ? xtabChangeIds(change) : []
+        if (ids.length > 0 && __currentSessionId && !ids.some(id => id === bareSessionId(__currentSessionId))) return
         try {
-          if (change && change.kind === 'session-delete' && change.sessionId && typeof dropStagedDraftsForSession === 'function') {
-            dropStagedDraftsForSession(change.sessionId)
+          if (typeof xtabChangeHasKind === 'function' && xtabChangeHasKind(change, 'session-delete') && typeof dropStagedDraftsForSession === 'function') {
+            for (var deletedId of ids) dropStagedDraftsForSession(deletedId)
           }
         } catch {
           /* noop */

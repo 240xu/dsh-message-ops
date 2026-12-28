@@ -375,8 +375,8 @@
         // `subscribeXtabChanges`）。本贴条按同一会话过滤后重拉一次；
         // 不可见标签页由总线延后到 visibilitychange，卸载（切会话/HMR）即退订。
         const offXtab = subscribeXtabChanges(change => {
-          const want = change && change.sessionId
-          if (want && bareSessionId(want) !== bareSessionId(sessionId)) return
+          const ids = typeof xtabChangeIds === 'function' ? xtabChangeIds(change) : []
+          if (ids.length > 0 && !ids.some(id => id === bareSessionId(sessionId))) return
           void load()
         })
         const load = () => {

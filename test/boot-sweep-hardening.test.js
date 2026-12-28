@@ -102,7 +102,7 @@ test('D3 端到端：回填后的 stage 在启动清扫时按 commitAt 真的提
   resetStageWarningsForTests()
   fs.rmSync(STAGE_DIR, { recursive: true, force: true })
   const { file } = seedSession()
-  stageFile(SID.replace('session-', '') + '.json', {
+  const stagePath = stageFile(SID.replace('session-', '') + '.json', {
     v: 1,
     kind: 'revert',
     seq: 3,
@@ -114,14 +114,21 @@ test('D3 端到端：回填后的 stage 在启动清扫时按 commitAt 真的提
   _internals.setStageCommitDelayMsForTests(10000)
   try {
     _internals.sweepStagesOnStartForTests()
-    // sweepStagesOnStart 按 commitAt 预约提交（定时器 unref 过，测试里要自己等）
-    await new Promise(r => setTimeout(r, 400))
+    // sweepStagesOnStart 按 commitAt 预约提交（定时器 unref 过，测试里要自己等）：
+    // 等 marker 落盘且 stage 被清掉；固定 sleep 在 CPU 饥饿时会误报 0 条。
+    const deadline = Date.now() + 8000
+    while (Date.now() < deadline) {
+      const written = readSessionFile(file).events.some(e => e.data && e.data.opsMarker)
+      if (written && !fs.existsSync(stagePath)) break
+      await new Promise(r => setTimeout(r, 25))
+    }
   } finally {
     _internals.setStageCommitDelayMsForTests(null)
   }
-  const markers = readSessionFile(file).events.filter(e => e.data && e.data.opsMarker)
+  const events = readSessionFile(file).events
+  const markers = events.filter(e => e.data && e.data.opsMarker)
   assert.equal(markers.length, 1, '回填后的 stage 必须真的写出一条 marker')
-  assert.equal(checkEventSeqDensity(readSessionFile(file).events).ok, true)
+  assert.equal(checkEventSeqDensity(events).ok, true)
 })
 
 test('D6：全新 home 的启动日志不再打印内部诊断（除非 DSH_MESSAGE_OPS_DEBUG）', async () => {

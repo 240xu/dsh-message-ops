@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.21
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.22
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,14 +50,14 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.21**：客户端注入静态锁（49 项）+ `/undo` `/redo` 源按 owner 引用计数 + HMR dispose 清理自建按钮/编辑器；
-> 核心 fuzz 修复尾窗前导损坏仍报 complete 与增长后 maxWindow 旧值误报 unavailable；`derived-incremental-parity` 性能断言改
-> CPU 时间消除高负载假红；Node22/24 多轮+高负载复核。详见
-> [验证报告](docs/verification/2026-12-28-0.80.21-inject-lifecycle-tail-fuzz.md)。
+> **最新版本 0.80.22**：跨标签页广播修复（合并删除直发 CHANGED 补发 xtab、`sessionIds` 多 id 协议、防抖保留
+> session-delete/混合 kinds、manager 列表响应删除/恢复广播）；stage 代际纳入 `upToSeq`/`opId`（同毫秒两份 stage
+> 不再串结果/连坐删除）；agent 工具畸形 args 受控 400；`boot-sweep-hardening` 高负载固定 sleep 改轮询。详见
+> [验证报告](docs/verification/2026-12-28-0.80.22-xtab-stage-generation-tools.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.21 验证报告](docs/verification/2026-12-28-0.80.21-inject-lifecycle-tail-fuzz.md)。
-> 版本摘要按版本倒序 → [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.22 验证报告](docs/verification/2026-12-28-0.80.22-xtab-stage-generation-tools.md)。
+> 版本摘要按版本倒序 → [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -205,7 +205,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.21
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.22
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -279,7 +279,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.21
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.22
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2359,6 +2359,31 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.22 变更摘要
+
+- **跨标签页/xtab 修复**：① 合并删除客户端直接派发本地 `CHANGED_EVENT` 未走 `emitChanged`，从未跨标签页广播 →
+  00-core 本地 CHANGED 监听对非 emitChanged 派发补发 xtab（`__emittingChanged` 防重复）；② xtab 协议丢失
+  `sessionIds`（多 id 删除对端当无 id 清空全部缓存/误关无关面板）与两拼写未归一 → 协议/合并支持 `sessionIds`
+ 归一去重，面板/注入器/贴条/Trash store 按 id 集合精确匹配；③ 250ms 防抖合并吞掉 `session-delete` 语义
+  （后跟 revert/prefs 时只留后者 kind）→ `mergeXtabChange` 优先保留 `session-delete` 并保留 `kinds` 数组，解决
+  prefs+数据写合并时两端订阅者漏刷；④ 管理端设置页列表不响应 xtab/本页删除/恢复/永久删除广播 → manager 客户端
+  订阅本地 CHANGED + xtab，遇 `session-delete/restore/purge` 重拉 `/list`。新增 `client-xtab-22.test.js`（4 条，
+ 先 RED 4 fail）；客户端回归 644 pass。
+- **stage 代际与服务端工具**：`stageCommits` 单飞键/成功后只清自己/调度/自动提交失败代际判断漏 `upToSeq`/`opId`
+  → 同毫秒两份不同 stage 被当同一代（B 拿到 A 结果、A 完成后连坐删 B 文件）；新增 `stageGenerationOf(stage)`
+ 含 `createdAt|seq|kind|upToSeq|opId` 统一 4 处。agent 工具 `execute(args)` 在 try 外解引用 `args`（null/原始值
+  抛未脱敏 TypeError、非字符串 action/sessionId 静默强转）→ `message_ops`/`workbench_session_delete` 移入 try 并
+ 校验，畸形返回 400 公共投影文案。新增 `server-audit-22.test.js`（2 条，先 RED 2 fail）；宽聚焦 311 tests
+  304 pass / 0 fail / 7 既有 skip；真实 HTTP 19 路由矩阵无 500/路径泄漏/HEAD 带体/keep-alive 污染。`clean-test-residue`
+  加 `iso-sa22-`。
+- **稳定性/打包**：0.80.21 干净副本 Node24 2 轮 + Node22 2 轮全量 2038/2038（60–67s）；6 CPU hog 高负载首轮
+  1 fail（`boot-sweep-hardening` D3 端到端固定 sleep 400ms）→ 改 25ms 轮询最长 8s（断言不削弱），修复后 Node24
+  高负载全量 2038/2038（106s，loadavg→12.6）、Node24/22 全量各 2038/2038。`npm pack`：882,884 bytes / 47 entries
+ （仅 src 43 文件 + LICENSE/README/cordis.patch.yml/package.json），不含 `.github`/tests/docs/scripts；解包逐文件与
+ 干净副本一致，隔离 0.3 `dsh plugin add` rc=0，启动 0.3 宿主页面含插件模块（client bundle 4.5MB）且 `/prefs`
+  200、路由/404/405 正常。CI lockfile sha256 未漂移；`ci-host-lockfile` Node22/24 7/7。
+- 集成全量 **2044 tests / 0 fail / 0 skip**（约 59.2s）。
 
 ## 0.80.21 变更摘要
 

@@ -104,7 +104,11 @@
         // 只在「偏好变化」的广播上重读：回收站的增删由 `useTrashEntries` 订阅并重读，
         // 两处都订阅会让一次广播变成两次防抖投递（胶囊测试实测 2 ≠ 1）。
         const offXtab = subscribeXtabChanges(change => {
-          if (change && change.kind && change.kind !== 'prefs') return
+          const hasPrefs =
+            change &&
+            (change.kind === 'prefs' ||
+              (Array.isArray(change.kinds) && change.kinds.indexOf('prefs') >= 0))
+          if (!hasPrefs) return
           refresh()
         })
         return () => {

@@ -12,6 +12,7 @@
  */
 import { validateConfig } from './config.js'
 import { captureServices, deleteSession } from '../manager/delete-core.js'
+import { OpsError } from '../manager/session-data.js'
 import { publicErrorOf } from '../../errors.js'
 
 /**
@@ -61,8 +62,12 @@ function apply(ctx, config) {
             },
           },
           async execute(args) {
-            const sessionId = String(args.sessionId ?? '').trim()
             try {
+              // 0.80.22：畸形 args（null/数组/原始值）不得在 try 外解引用抛 TypeError。
+              if (!args || typeof args !== 'object' || Array.isArray(args)) {
+                throw new OpsError('invalid arguments (JSON object expected)', 400)
+              }
+              const sessionId = typeof args.sessionId === 'string' ? args.sessionId.trim() : ''
               const result = await deleteSession(ctx, sessionId)
               if (result.degraded) {
                 return [

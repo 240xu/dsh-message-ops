@@ -1272,6 +1272,30 @@ window.__ModuleLoader__.load({
 
       useEffect(() => { void reload() }, [reload])
 
+      // 0.80.22：本页/其它标签页删除/恢复/永久删除会话后刷新列表，避免管理端
+      // 停留在过期的会话行（合并删除客户端直接派发 CHANGED_EVENT，跨页走 xtab）。
+      useEffect(() => {
+        const interesting = change => {
+          const kinds = change && Array.isArray(change.kinds) ? change.kinds : [change && change.kind]
+          return kinds.some(kind => kind === 'session-delete' || kind === 'session-restore' || kind === 'session-purge')
+        }
+        const onLocal = event => {
+          const detail = event && event.detail
+          if (interesting(detail)) void reload()
+        }
+        window.addEventListener('dsh-message-ops:changed', onLocal)
+        const offXtab =
+          typeof subscribeXtabChanges === 'function'
+            ? subscribeXtabChanges(change => {
+                if (interesting(change)) void reload()
+              })
+            : undefined
+        return () => {
+          window.removeEventListener('dsh-message-ops:changed', onLocal)
+          if (offXtab) offXtab()
+        }
+      }, [reload])
+
       /** Host rows enriched with the client store's fresher activity time. */
       const enrichedRows = useMemo(
         () => rows.map((row) => ({ ...row, _updatedAt: summaryOf(row.id)?.updatedAt ?? row.createdAt ?? 0 })),

@@ -623,6 +623,8 @@
     // 协议（可扩展）：`{ v: 1, type: 'changed', source, sessionId?, kind }`。
     // 未知 `type` / 未知 `v` / 非对象消息一律忽略。消息走结构化克隆，本层不解析
     // 任何用户内容。
+    /** 正在执行 emitChanged 的本地派发：本地监听器据此避免重复广播。 */
+    var __emittingChanged = false
     const XTAB_CHANNEL = 'dsh-message-ops'
     const XTAB_VERSION = 1
     const XTAB_DEBOUNCE_MS = 250
@@ -666,6 +668,16 @@
             cleanupSessionDeleteDetail(event && event.detail)
           } catch {
             /* 清理失败不得影响事件其它订阅者 */
+          }
+          try {
+            // 合并删除客户端绕过 emitChanged 直接派发 CHANGED_EVENT：本页清理之外
+            // 还要把它转成跨标签页广播，否则其它标签页的面板/回收站/管理端收不到。
+            const d = event && event.detail
+            if (!__emittingChanged && d && typeof d === 'object' && d.kind === 'session-delete') {
+              postXtabChanged(d)
+            }
+          } catch {
+            /* 广播失败不得影响事件其它订阅者 */
           }
         }
         __sessionDeleteListener = listener
@@ -758,6 +770,21 @@
      * @param {{sessionId?: string, kind?: string}} [detail] 会话 id 与动作类别
      *   （都只用于「要不要刷新」，不含用户内容）
      */
+    const xtabSessionIds = raw => {
+      const out = []
+      const push = value => {
+        const sid = xtabSid(value)
+        if (sid && out.indexOf(sid) < 0 && out.length < 512) out.push(sid)
+      }
+      if (typeof raw === 'string') push(raw)
+      else if (raw && typeof raw === 'object') {
+        if (typeof raw.sessionId === 'string') push(raw.sessionId)
+        if (Array.isArray(raw.sessionIds)) {
+          for (const value of raw.sessionIds) if (typeof value === 'string') push(value)
+        }
+      }
+      return out
+    }
     var postXtabChanged = detail => {
       if (__xtabSenderClosed) return
       const Ctor = xtabCtor()
@@ -765,13 +792,20 @@
       const d = detail || {}
       try {
         if (!__xtabSender) __xtabSender = new Ctor(XTAB_CHANNEL)
-        __xtabSender.postMessage({
+        const message = {
           v: XTAB_VERSION,
           type: 'changed',
           source: XTAB_INSTANCE_ID,
           sessionId: xtabSid(d.sessionId),
           kind: d.kind ? String(d.kind) : 'write',
-        })
+        }
+        // 多 id 删除（sessionIds）必须原样携带；否则对端只能按「无 id」清空全部并
+        // 误关无关会话的面板。
+        if (Array.isArray(d.sessionIds)) {
+          const ids = xtabSessionIds({ sessionIds: d.sessionIds })
+          if (ids.length > 0) message.sessionIds = ids
+        }
+        __xtabSender.postMessage(message)
       } catch {
         /* 旧环境 / 策略禁用：静默降级，绝不影响本页写操作的收尾 */
       }
@@ -786,9 +820,11 @@
       if (data.v !== XTAB_VERSION) return null
       if (data.type !== 'changed') return null
       if (typeof data.source !== 'string' || data.source === '') return null
+      const sessionIds = xtabSessionIds({ sessionIds: Array.isArray(data.sessionIds) ? data.sessionIds : [] })
       return {
         source: data.source,
         sessionId: typeof data.sessionId === 'string' && data.sessionId ? xtabSid(data.sessionId) : null,
+        sessionIds,
         kind: typeof data.kind === 'string' && data.kind ? data.kind : 'write',
       }
     }
@@ -809,10 +845,45 @@
      * @param {{sessionId: string|null, kind: string}|null} b 后到的变更
      * @returns {{sessionId: string|null, kind: string}}
      */
-    const mergeXtabChange = (a, b) => ({
-      sessionId: a && b && a.sessionId && b.sessionId && a.sessionId === b.sessionId ? a.sessionId : null,
-      kind: (b && b.kind) || (a && a.kind) || 'write',
-    })
+    const xtabChangeIds = change => {
+      if (!change || typeof change !== 'object') return []
+      return xtabSessionIds({ sessionId: change.sessionId, sessionIds: change.sessionIds })
+    }
+    const xtabChangeHasKind = (change, kind) => {
+      if (!change || typeof change !== 'object') return false
+      if (change.kind === kind) return true
+      return Array.isArray(change.kinds) && change.kinds.indexOf(kind) >= 0
+    }
+    const mergeXtabChange = (a, b) => {
+      const ids = xtabChangeIds(a)
+      for (const id of xtabChangeIds(b)) if (ids.indexOf(id) < 0) ids.push(id)
+      const kinds = []
+      const addKinds = change => {
+        if (!change || typeof change !== 'object') return
+        if (Array.isArray(change.kinds)) {
+          for (const kind of change.kinds) if (typeof kind === 'string' && kind && kinds.indexOf(kind) < 0) kinds.push(kind)
+        }
+        if (typeof change.kind === 'string' && change.kind && kinds.indexOf(change.kind) < 0) kinds.push(change.kind)
+      }
+      addKinds(a)
+      addKinds(b)
+      if (kinds.length === 0) kinds.push('write')
+      // 删除语义不可被后续普通写吞掉；prefs 与数据写合并时以数据写为主 kind，
+      // 同时把 prefs 保留在 kinds 里让偏好订阅者照常刷新。
+      let kind
+      if (kinds.indexOf('session-delete') >= 0) kind = 'session-delete'
+      else if (kinds.indexOf('prefs') >= 0) {
+        const other = kinds.find(item => item !== 'prefs')
+        kind = other || 'prefs'
+      } else kind = kinds[kinds.length - 1]
+      const merged = {
+        sessionId: ids.length === 1 ? ids[0] : null,
+        kind,
+      }
+      if (ids.length > 0) merged.sessionIds = ids
+      if (kinds.length > 1) merged.kinds = kinds
+      return merged
+    }
     /**
      * 订阅其它标签页的变更通知（每个订阅一条独立 BroadcastChannel）。
      *
@@ -842,9 +913,8 @@
         const change = pending
         pending = null
         try {
-          if (change && change.kind === 'session-delete' && typeof cleanupSessionDeleteDetail === 'function') {
-            cleanupSessionDeleteDetail(change)
-          }
+          const isDelete = change && (change.kind === 'session-delete' || xtabChangeHasKind(change, 'session-delete'))
+          if (isDelete && typeof cleanupSessionDeleteDetail === 'function') cleanupSessionDeleteDetail(change)
         } catch {
           /* 清理失败不阻止刷新回调 */
         }
@@ -936,10 +1006,13 @@
         const c = __peekRowsCache()
         if (c) c.at = 0
       }
+      __emittingChanged = true
       try {
         window.dispatchEvent(new CustomEvent(CHANGED_EVENT, { detail: detail || null }))
       } catch {
         /* noop */
+      } finally {
+        __emittingChanged = false
       }
       // 同源其它标签页/窗口：本页的 window 事件到不了它们（0.59.0）。
       postXtabChanged(detail)
