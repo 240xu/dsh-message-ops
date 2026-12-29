@@ -241,14 +241,14 @@ window.__ModuleLoader__.load({
     const css = `
 .sdel-menuItem{display:flex;align-items:center;gap:8px;width:100%;padding:6px 12px;border:0;background:transparent;color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:13px;line-height:20px;text-align:left;border-radius:6px;cursor:pointer}
 .sdel-menuItem:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12))}
-.sdel-overlay{position:fixed;inset:0;z-index:1400;background:rgba(15,17,21,.42);display:flex;align-items:center;justify-content:center;padding:16px}
+.sdel-overlay{position:fixed;inset:0;z-index:1400;background:var(--dsw-alias-bg-mask-1,rgba(15,17,21,.42));display:flex;align-items:center;justify-content:center;padding:16px}
 .sdel-dialog{box-sizing:border-box;width:min(92vw,520px);max-height:min(86vh,680px);overflow:auto;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);border-radius:12px;box-shadow:0 18px 48px rgba(15,17,21,.28);padding:16px 18px;display:flex;flex-direction:column;gap:10px}
 .sdel-title{font-size:14px;font-weight:500;line-height:20px}
 .sdel-meta{display:flex;flex-direction:column;gap:2px;font-size:13px;line-height:19px;color:var(--dsw-alias-label-primary,#0f1115)}
 .sdel-metaLabel{font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary,#61666b)}
 .sdel-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b);word-break:break-all}
 .sdel-desc{font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary,#61666b)}
-.sdel-warn{font-size:13px;line-height:19px;color:var(--dsw-alias-state-warn-primary,#c99a06);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#c99a06) 10%,transparent);border-radius:8px;padding:8px 10px}
+.sdel-warn{font-size:13px;line-height:19px;color:var(--dsw-alias-state-warn-primary,#c99a06);background:rgba(201,154,6,.1);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#c99a06) 10%,transparent);border-radius:8px;padding:8px 10px}
 .sdel-ack{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:19px;cursor:pointer}
 .sdel-ack input{margin-top:2px;width:14px;height:14px;flex:none;accent-color:var(--dsw-alias-state-error-primary,#e5484d)}
 .sdel-error{font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary,#e5484d)}

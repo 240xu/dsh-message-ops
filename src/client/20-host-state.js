@@ -315,7 +315,7 @@
           '.mopsTab:hover{color:var(--dsw-alias-label-primary,#0f1115)}',
           '.mopsTab.on{background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);font-weight:600;box-shadow:0 1px 2px rgba(15,17,21,.12)}',
           '.mopsTabCount{min-width:18px;height:16px;padding:0 5px;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.18));color:var(--dsw-alias-label-secondary,#61666b);font-size:10px;line-height:16px;font-variant-numeric:tabular-nums}',
-          '.mopsTab.on .mopsTabCount{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 16%,transparent);color:var(--dsw-alias-brand-primary,#4d6bfe)}',
+          '.mopsTab.on .mopsTabCount{background:rgba(77,107,254,.16);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 16%,transparent);color:var(--dsw-alias-brand-primary,#4d6bfe)}',
           // 工具栏：搜索框圆角 + 放大镜底色，筛选做成胶囊、开关右对齐
           '.mopsSearchRow{padding:12px 14px 6px}',
           '.mopsSearchField{position:relative;display:flex;flex:1;min-width:0}',
@@ -329,10 +329,10 @@
           '.mopsToggle{margin-left:auto;gap:6px;font-size:11.5px;color:var(--dsw-alias-label-secondary,#61666b);white-space:nowrap}',
           '.mopsToggle input{width:14px;height:14px;accent-color:var(--dsw-alias-brand-primary,#4d6bfe)}',
           // 行：行高 46 不变（虚拟列表 + 用例钉住），只改栅格与层次
-          '.mopsRow{grid-template-columns:46px 74px minmax(0,1fr) 48px;gap:9px;padding:0 12px 0 16px;border-bottom:0;border-radius:10px;margin:0 6px;transition:background .1s}',
+          '.mopsRow{grid-template-columns:46px 74px minmax(0,1fr) 48px;gap:9px;padding:0 12px 0 16px;border-bottom:0;border-radius:10px;margin:0 6px;width:auto;transition:background .1s}',
           '.mopsRow::after{content:\'\';position:absolute;left:16px;right:12px;bottom:0;height:1px;background:var(--dsw-alias-border-l1,rgba(128,128,128,.12))}',
           '.mopsRow:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(15,17,21,.05))}',
-          '.mopsRow.on{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 12%,transparent);box-shadow:inset 3px 0 0 var(--dsw-alias-brand-primary,#4d6bfe)}',
+          '.mopsRow.on{background:rgba(77,107,254,.12);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 12%,transparent);box-shadow:inset 3px 0 0 var(--dsw-alias-brand-primary,#4d6bfe)}',
           '.mopsSeq{font-size:10.5px;color:var(--dsw-alias-label-secondary,#61666b);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums}',
           '.mopsRole{display:flex;align-items:center;gap:5px;width:100%;font-size:11px;color:var(--dsw-alias-label-secondary,#61666b);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
           '.mopsRole::before{content:\'\';width:6px;height:6px;border-radius:999px;flex:none;background:var(--dsw-alias-label-tertiary,#b8b8bc)}',
@@ -344,14 +344,14 @@
           '.mopsRowBadge{display:inline-block;margin-right:5px;padding:0 5px;border-radius:999px;font-size:10px;line-height:15px;background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.2));color:var(--dsw-alias-label-secondary,#61666b)}',
           // 详情：卡片化，去掉整条空白带
           '.mopsDetail{flex:none;overflow-y:auto;max-height:37%;margin:8px 12px 10px;border-radius:12px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.18));background:var(--dsw-alias-bg-base,rgba(128,128,128,.04));padding:12px 14px}',
-          '.mopsDetailMeta{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#8b8b90);letter-spacing:.02em;text-transform:none}',
+          '.mopsDetailMeta{font-size:10.5px;color:var(--dsw-alias-label-secondary,#61666b);letter-spacing:.02em;text-transform:none}',
           '.mopsDetailText{margin-top:6px;font-size:13px;line-height:22px;color:var(--dsw-alias-label-primary,#0f1115)}',
-          '.mopsDetailHint{margin:8px 12px 10px;padding:10px 12px;border-radius:12px;border:1px dashed var(--dsw-alias-border-l2,rgba(128,128,128,.28));font-size:12px;color:var(--dsw-alias-label-tertiary,#8b8b90);text-align:center}',
+          '.mopsDetailHint{margin:8px 12px 10px;padding:10px 12px;border-radius:12px;border:1px dashed var(--dsw-alias-border-l2,rgba(128,128,128,.28));font-size:12px;color:var(--dsw-alias-label-secondary,#61666b);text-align:center}',
           // 底栏：贴底工具条，计数做胶囊，危险动作用填充红
           '.mopsPanelFoot{gap:10px;padding:10px 14px;border-top:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff));border-radius:0 0 0 16px}',
           '.mopsCount{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--dsw-alias-label-secondary,#61666b);font-variant-numeric:tabular-nums}',
-          '.mopsDanger{height:30px;padding:0 14px;border-radius:9px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 34%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 10%,transparent);color:var(--dsw-alias-state-error-primary,#e5484d);font-size:12px;font-weight:500;cursor:pointer;transition:background .12s}',
-          '.mopsDanger:hover:not([disabled]){background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 18%,transparent)}',
+          '.mopsDanger{height:30px;padding:0 14px;border-radius:9px;border:1px solid var(--dsw-alias-state-error-primary,#e5484d);border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 34%,transparent);background:rgba(229,72,77,.1);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 10%,transparent);color:var(--dsw-alias-state-error-primary,#e5484d);font-size:12px;font-weight:500;cursor:pointer;transition:background .12s}',
+          '.mopsDanger:hover:not([disabled]){background:rgba(229,72,77,.18);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 18%,transparent)}',
           '.mopsDanger[disabled]{opacity:.5;cursor:default}',
           // 小屏：整宽抽屉、头部/底栏圆角归零、详情区封顶（原规则已封 42%）
           '@media(max-width:720px){.mopsPanel{width:100%;border-radius:0}.mopsPanelHead,.mopsPanelFoot{border-radius:0}}',

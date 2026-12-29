@@ -705,7 +705,7 @@ window.__ModuleLoader__.load({
 .ssm-notice{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b)}
 .ssm-hint{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b)}
 .ssm-empty{padding:20px 8px;text-align:center;font-size:13px;line-height:18px;color:var(--dsw-alias-label-secondary,#61666b)}
-.ssm-overlay{position:fixed;inset:0;z-index:1200;background:rgba(15,17,21,.42);display:flex;align-items:center;justify-content:center;padding:16px}
+.ssm-overlay{position:fixed;inset:0;z-index:1200;background:var(--dsw-alias-bg-mask-1,rgba(15,17,21,.42));display:flex;align-items:center;justify-content:center;padding:16px}
 .ssm-dialog{box-sizing:border-box;width:min(92vw,540px);max-height:min(86vh,720px);overflow:auto;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);border-radius:12px;box-shadow:0 18px 48px rgba(15,17,21,.28);padding:16px 18px;display:flex;flex-direction:column;gap:10px}
 .ssm-dialogTitle{font-size:14px;font-weight:500;line-height:20px}
 .ssm-dialogBody{font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary,#61666b)}

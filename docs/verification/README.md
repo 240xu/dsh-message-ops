@@ -29,6 +29,7 @@
 
 | 日期 | 版本 | 主题 | 报告 |
 | --- | --- | --- | --- |
+| 2026-12-29 | 0.80.29 | 375 列表行溢出（width:auto）、暗色 375 图标/贴条/编辑器/面板真机复核、label-secondary 与 color-mix fallback、debug 解析单点 | [2026-12-29-0.80.29-ui-375-contrast-debug.md](2026-12-29-0.80.29-ui-375-contrast-debug.md) |
 | 2026-12-29 | 0.80.28 | 图标/UI 显示（搜索图标 currentColor、按钮配色、贴条 14px、共享 SVG、死图标/复制复用）、CLI 错误、未使用 import | [2026-12-29-0.80.28-icons-quality.md](2026-12-29-0.80.28-icons-quality.md) |
 | 2026-12-29 | 0.80.27 | 审查修复：路径包含精确判断、目标非目录 409、runBatches 单在途覆盖 reload | [2026-12-29-0.80.27-review-fixes.md](2026-12-29-0.80.27-review-fixes.md) |
 | 2026-12-29 | 0.80.26 | 回收站父级 symlink 越界写穿/递归删穿、snippet 代理对截断、manager 批量并发/abort | [2026-12-29-0.80.26-trash-symlink-snippets-bulk.md](2026-12-29-0.80.26-trash-symlink-snippets-bulk.md) |

@@ -70,7 +70,7 @@ import {
   isJsonContentType,
   webAuthGate,
 } from './ops-core.js'
-import { captureServices, serviceOf, resetCapturedServicesForTests } from './host-services.js'
+import { captureServices, serviceOf, resetCapturedServicesForTests, debugEnabled } from './host-services.js'
 import { applyDerivedBatch, derivedTextsOf, NotIncrementalError } from './derived-incremental.js'
 // 0.58.0（since 增量）：`GET /messages?since=` 的纯逻辑（参数解析 / 前缀摘要 /
 // 进程内游标水位表）在独立模块里，读盘与派生仍留在本文件（共用同一个派生缓存）。
@@ -3635,24 +3635,6 @@ const autoCommitFailedGeneration = new Map()
  *
  * 宿主若对同一插件重放 `apply`，清扫不该跟着重跑 —— 否则「deferred purge 能否看到
  * sessions 服务」会随重放时机变化，同一份回收站条目在两次 apply 里走不同分支。
- */
-/**
- * 是否打开插件的诊断日志（0.68.4）。
- *
- * 0.5.4 起这些探针是无条件 `console.log` —— 每次宿主启动都刷若干行，其中
- * `sessions=undefined` 会被用户当成故障。现在统一由 `DSH_MESSAGE_OPS_DEBUG` 控制。
- * @returns {boolean} 环境变量为真值时为 true
- */
-function debugEnabled() {
-  const raw = process.env.DSH_MESSAGE_OPS_DEBUG
-  if (typeof raw !== 'string' || raw === '') return false
-  const v = raw.trim().toLowerCase()
-  return v !== '0' && v !== 'false' && v !== 'no' && v !== 'off'
-}
-
-/**
- * 启动清扫的进程级一次性标记（0.68.4，冷启动审计 D8）。真值在 `debugEnabled` 之后
- * 声明，避免「函数用到未初始化的 let」这类 TDZ 误读。
  */
 let bootSweepsScheduled = false
 let bootPurgeSweepScheduled = false

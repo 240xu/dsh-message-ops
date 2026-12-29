@@ -12,12 +12,29 @@
  */
 const captured = { sessions: null, agents: null }
 
+/**
+ * 解析 `DSH_MESSAGE_OPS_DEBUG`：空串（含纯空白）与 `0`/`false`/`no`/`off`（忽略
+ * 大小写与首尾空白）为关，其余非空值为开。
+ * @param {string|undefined|null} raw 环境变量原值
+ * @returns {boolean} 是否启用诊断日志
+ */
+export function parseDebugFlag(raw) {
+  if (typeof raw !== 'string') return false
+  const v = raw.trim().toLowerCase()
+  return v !== '' && v !== '0' && v !== 'false' && v !== 'no' && v !== 'off'
+}
+
+/**
+ * 读取进程环境，判断是否启用诊断日志。
+ * @returns {boolean} 是否启用诊断日志
+ */
+export function debugEnabled() {
+  return parseDebugFlag(process.env.DSH_MESSAGE_OPS_DEBUG)
+}
+
 /** 诊断日志出口（0.68.4）：由 `DSH_MESSAGE_OPS_DEBUG` 控制，避免启动期刷屏。 */
 function debugLog(message) {
-  const raw = process.env.DSH_MESSAGE_OPS_DEBUG
-  if (typeof raw !== 'string' || raw === '') return
-  const v = raw.trim().toLowerCase()
-  if (v === '0' || v === 'false' || v === 'no' || v === 'off') return
+  if (!debugEnabled()) return
   console.log(message)
 }
 
