@@ -2860,6 +2860,20 @@ function originalOffsetOfLower(text, lower, offset) {
   return text.length
 }
 
+/** 把切点从合法代理对中间回退一码元（0.80.26）：start 落在低代理项前退到高代理项，end 切在高代理项后退到其前。 */
+function snapSurrogateStart(text, index) {
+  if (index <= 0 || index >= text.length) return index
+  const low = text.charCodeAt(index)
+  const high = text.charCodeAt(index - 1)
+  return low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff ? index - 1 : index
+}
+function snapSurrogateEnd(text, index) {
+  if (index <= 0 || index >= text.length) return index
+  const high = text.charCodeAt(index - 1)
+  const low = text.charCodeAt(index)
+  return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff ? index - 1 : index
+}
+
 function searchSnippet(text, query, radius = 45) {
   const lower = text.toLowerCase()
   const lowerAt = lower.indexOf(query)
@@ -2867,8 +2881,12 @@ function searchSnippet(text, query, radius = 45) {
   const endAt = lowerAt < 0 ? -1 : originalOffsetOfLower(text, lower, lowerAt + query.length)
   const start = at < 0 ? 0 : Math.max(0, at - radius)
   const end = at < 0 ? Math.min(text.length, 160) : Math.min(text.length, Math.max(endAt, at + query.length) + radius)
-  const raw = text.slice(start, end).replace(/\s+/g, ' ').trim()
-  return (start > 0 ? '…' : '') + raw.slice(0, 158) + (end < text.length ? '…' : '')
+  // 0.80.26：窗口起止与 158 截断都不切坏合法代理对（否则片段以孤立低/高代理项开头/结尾）。
+  const rawStart = snapSurrogateStart(text, start)
+  const rawEnd = snapSurrogateEnd(text, end)
+  const raw = text.slice(rawStart, rawEnd).replace(/\s+/g, ' ').trim()
+  const cut = snapSurrogateEnd(raw, Math.min(raw.length, 158))
+  return (rawStart > 0 ? '…' : '') + raw.slice(0, cut) + (rawEnd < text.length ? '…' : '')
 }
 
 async function opsSearch(targetCtx, sessionId, query, opts = {}) {

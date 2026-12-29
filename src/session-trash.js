@@ -2150,6 +2150,48 @@ function restoreTarget(manifest, action = 'restore') {
 }
 
 /**
+ * 检查 sessions 根下的目标路径不会沿 symlink 逃逸到根外：根与父级分量必须是
+ * 真实目录（或尚不存在，由 moveDir 新建），目标本身不得是 symlink。
+ * @param {string} target sessions 根内的绝对路径（来自已校验的清单）
+ * @returns {string|null} 问题原因（不含路径）；安全时 null
+ */
+function sessionsPathEscapeProblem(target) {
+  const root = path.resolve(sessionsRoot())
+  const rel = path.relative(root, target)
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return 'the target path escapes the sessions root'
+  let rootStat
+  try {
+    rootStat = fs.lstatSync(root)
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return null
+    return 'the sessions directory layout could not be verified'
+  }
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return 'the sessions directory is not a real directory'
+  const parts = rel.split(path.sep)
+  let current = root
+  for (const part of parts.slice(0, -1)) {
+    current = path.join(current, part)
+    let st
+    try {
+      st = fs.lstatSync(current)
+    } catch (error) {
+      if (error && error.code === 'ENOENT') return null
+      return 'the sessions directory layout could not be verified'
+    }
+    if (!st.isDirectory() || st.isSymbolicLink()) return 'the sessions directory path contains a symbolic link or non-directory'
+  }
+  let targetStat
+  try {
+    targetStat = fs.lstatSync(target)
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return null
+    return 'the session directory layout could not be verified'
+  }
+  if (targetStat.isSymbolicLink()) return 'the session directory path is a symbolic link'
+  return null
+}
+
+/**
  * pending-move 条目要删除的会话目录：
  *   · 清单 dirs 合法 → 只删清单指向的那一个目录；
  *   · 旧版清单省略 dirs（恢复只需 unarchive）→ 按合法 sessionId 从 sessions 根定位，
@@ -2159,15 +2201,29 @@ function restoreTarget(manifest, action = 'restore') {
  * @returns {string[]} 绝对会话目录列表
  */
 function pendingMovePurgeTargets(manifest) {
-  if (manifestTargetProblem(manifest) === null) return [restoreTarget(manifest, 'purge').target]
-  if (manifest && manifest.dirs === undefined && manifest.state === 'pending-move' && isSessionId(manifest.sessionId)) {
+  let targets
+  if (manifestTargetProblem(manifest) === null) {
+    targets = [restoreTarget(manifest, 'purge').target]
+  } else if (manifest && manifest.dirs === undefined && manifest.state === 'pending-move' && isSessionId(manifest.sessionId)) {
     const dirs = findAllSessionDirs(manifest.sessionId)
     if (dirs.length > 1) throw ambiguousSessionError(dirs.length)
-    return dirs.map(dir => dir.dir)
+    targets = dirs.map(dir => dir.dir)
+  } else {
+    // 走到 restoreTarget 的 corrupt 分支（保留既有文案/状态码）。
+    restoreTarget(manifest, 'purge')
+    return []
   }
-  // 走到 restoreTarget 的 corrupt 分支（保留既有文案/状态码）。
-  restoreTarget(manifest, 'purge')
-  return []
+  for (const target of targets) {
+    const problem = sessionsPathEscapeProblem(target)
+    if (problem) {
+      throw new OpsError(
+        `session files could not be removed: ${problem}; refusing to touch anything outside the sessions root — ` +
+          'remove or rename the linked entry under the dsh data directory, then retry',
+        409,
+      )
+    }
+  }
+  return targets
 }
 
 /** 会话日志文件名（与 `session-file.findSessionDirs` 的探测序列同源）。 */
@@ -2482,6 +2538,13 @@ async function restoreTrashUnderLock(ctx, trashId, peek) {
 
   const { rel, target } = restoreTarget(manifest)
   const relParts = rel.split(/[\\/]+/)
+  const escapeProblem = sessionsPathEscapeProblem(target)
+  if (escapeProblem) {
+    throw new OpsError(
+      `restore refused: ${escapeProblem}; remove or rename the linked entry under the dsh data directory, then retry`,
+      409,
+    )
+  }
   let payloadChain = path.join(root, 'data')
   try {
     const firstStat = fs.lstatSync(payloadChain)
@@ -2502,7 +2565,15 @@ async function restoreTrashUnderLock(ctx, trashId, peek) {
     }
     if (!st.isDirectory() || st.isSymbolicLink()) throw corruptPayloadError('its payload path contains a symbolic link')
   }
-  if (fs.existsSync(target)) {
+  let existingTarget
+  try {
+    existingTarget = fs.lstatSync(target)
+  } catch (error) {
+    if (!error || error.code !== 'ENOENT') {
+      throw error instanceof OpsError ? error : storageError('restore session from trash', 'the session directory', error, { logUnchanged: false })
+    }
+  }
+  if (existingTarget) {
     throw new OpsError(
       'session directory already exists; refusing to overwrite — move or rename the existing directory, then retry the restore',
       409,

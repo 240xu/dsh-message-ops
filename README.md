@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.25
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.26
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,14 +50,13 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.25**：服务端日志异步读取改单 fd 校验+读取消除 TOCTOU，尾窗 symlink ELOOP 统一 409 不泄露路径；
-> manager archive/unarchive 纳入按会话写锁（修并发删除残留归档墓碑），archive 静默 no-op 返回 409；客户端
-> `toggleAgentTool` 单在途+代次+AbortController 修并发乱序与卸载后迟到响应。详见
-> [验证报告](docs/verification/2026-12-28-0.80.25-read-safety-manager-locks-toggle.md)。
+> **最新版本 0.80.26**：修复回收站 restore/pending-purge 沿 sessions 父级 symlink 越界写入与递归删穿（409 拒绝、条目保留）；
+> 修复 snippet/搜索片段截断切坏 emoji UTF-16 代理对；manager 批量操作加单在途/AbortController 防重复提交与卸载后
+> 迟到写状态。详见 [验证报告](docs/verification/2026-12-29-0.80.26-trash-symlink-snippets-bulk.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.25 验证报告](docs/verification/2026-12-28-0.80.25-read-safety-manager-locks-toggle.md)。
-> 版本摘要按版本倒序 → [0.80.25](#08025-变更摘要) · [0.80.24](#08024-变更摘要) · [0.80.23](#08023-变更摘要) · [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.26 验证报告](docs/verification/2026-12-29-0.80.26-trash-symlink-snippets-bulk.md)。
+> 版本摘要按版本倒序 → [0.80.26](#08026-变更摘要) · [0.80.25](#08025-变更摘要) · [0.80.24](#08024-变更摘要) · [0.80.23](#08023-变更摘要) · [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -205,7 +204,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.25
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.26
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -279,7 +278,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.25
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.26
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2359,6 +2358,32 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.26 变更摘要
+
+- **回收站/删除 symlink 逃逸（安全）**：`restoreTrash` 只校验回收站内 data 目录、未校验 `sessions/<slug>` 父链，沿父级
+  symlink 可把恢复目录 rename 写穿到 sessions 根外；`purgeTrash(pending-move)`/`purgeExpiredEntry`/`sweepDeferredPurges`
+  仅字符串校验目标，`rmSync` 沿 `sessions/<slug>` symlink 递归删除外部目录。修复：`session-trash.js` 新增
+  `sessionsPathEscapeProblem()` 校验 sessions 根/父链真实目录/目标非 symlink，`pendingMovePurgeTargets` 发现 symlink/
+  非目录抛 409（无绝对路径；purgeTrash 保留条目，过期/启动清扫捕获保留），`restoreTrashUnderLock` 恢复前校验父链与
+  lstat 目标（dangling symlink 也 409）。新增 `session-trash-symlink-iso26.test.js`（3 条，先 RED 3 fail：restore 写入
+  外部哨兵、purge 删外部哨兵、sweep 删外部哨兵）；聚焦 161 pass。`clean-test-residue` 加 `iso-st26-`。
+  审计确认 `deleteSessionToTrash`/`purgeSessionDirect`/manager delete-core/`deleteProducedFile`/trashId/manifest/FIFO
+  已有防护；sweep 启动期无会话锁、`recoverCorruptEntryInfo` 无 4MB 有界读、EXDEV cpSync FIFO 未回归列残余。
+- **snippet/搜索片段 UTF-16 代理对**：`collapsedSnippet` 按 160 码元硬截断，`'a'.repeat(159)+'😀'` 产出末尾孤立高代理项
+  （`/messages` compact、标题/恢复预览、尾窗 fallback 均受影响）；`searchSnippet` 命中窗口 ±45 与 158 截断可切坏
+  代理对（孤立低/高代理项）。修复：`session-file.js` 截断点落在合法高+低代理对中间时回退一码元停止（文本自身孤立
+  代理项保持原样）；`index.js` 新增 `snapSurrogateStart/End` 对窗口起止与 158 截断统一回退配对边界，片段 ≤160 且含
+  命中词。新增 `server-search-26.test.js`（3 条，先 RED）；聚焦 145 pass。`clean-test-residue` 加 `iso-ss26-`。
+  审计确认查询/参数/过滤/尾窗/HTTP 错误脱敏等既有边界均通过；重复参数取首值为既有语义。
+- **manager 批量操作客户端并发**：`runBatches` 无同步 in-flight 标志，同帧双击/键盘重入可并发两遍 archive/delete；
+  批量在途关闭设置页（卸载）不取消请求，迟到响应仍写状态并 `/list`。修复：`batchPendingRef` 单在途；共享
+  `AbortController` 传入 `api`，卸载 abort 清 pending；每步前后检查 mounted/signal，仅挂载时结算写状态与 reload。
+  新增 `client-bulk-26.test.js`（2 条，先 RED 2 fail：archiveCalls 2≠1、signal.aborted false）；客户端回归 650 pass。
+  残余：manager `selected` 在列表刷新后未按现存行清理（其他标签页删除后旧选中 ID 可能仍被提交，404 计成功）；
+  `deleteFilesOf` 卸载后仍可能 setDetails/reload；面板 restoreEntry/purgeEntry 无 sessionRef 守卫（当前 busy 阻塞，
+  暂不可达）。
+- 集成全量 **2069 tests / 0 fail / 0 skip**（约 61.7s）。
 
 ## 0.80.25 变更摘要
 

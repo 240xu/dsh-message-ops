@@ -619,9 +619,21 @@ export function collapsedSnippet(text, limit = 160) {
       pendingSpace = false
       if (out.length >= limit) break
     }
-    const take = Math.min(end - i, limit - out.length)
+    const room = limit - out.length
+    let take = Math.min(end - i, room)
+    // 0.80.26：上限恰好落在合法代理对中间时回退一个码元并停止 —— 否则摘要把
+    // 高代理项单独截出（JSON 里是孤立 `\ud83d`）。文本自身的孤立代理项不动。
+    const splitPair =
+      take > 0 &&
+      i + take < text.length &&
+      text.charCodeAt(i + take - 1) >= 0xd800 &&
+      text.charCodeAt(i + take - 1) <= 0xdbff &&
+      text.charCodeAt(i + take) >= 0xdc00 &&
+      text.charCodeAt(i + take) <= 0xdfff
+    if (splitPair) take -= 1
     out += text.slice(i, i + take)
     i = end
+    if (splitPair) break
   }
   // 空串不 flatten（保持 '' 的常量身份，调用方拿它做数组元素时零分配）。
   return out.length === 0 ? out : (' ' + out).slice(1)

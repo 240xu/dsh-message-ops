@@ -1170,6 +1170,9 @@ window.__ModuleLoader__.load({
       const agentToolPendingRef = useRef(false)
       const agentToolSeqRef = useRef(0)
       const agentToolAbortRef = useRef(null)
+      // 0.80.26：批量归档/移出归档/删除同一时刻只允许一个任务在途；卸载时 abort。
+      const batchPendingRef = useRef(false)
+      const batchAbortRef = useRef(null)
       const [confirm, setConfirm] = useState(null)
       const [ack, setAck] = useState(false)
       const tabRefs = useRef({})
@@ -1208,6 +1211,9 @@ window.__ModuleLoader__.load({
           agentToolAbortRef.current = null
           agentToolPendingRef.current = false
           agentToolSeqRef.current += 1
+          abortWith(batchAbortRef.current)
+          batchAbortRef.current = null
+          batchPendingRef.current = false
           for (const controller of detailsAbortRef.current.values()) abortWith(controller)
           detailsAbortRef.current.clear()
           detailsReqRef.current.clear()
@@ -1523,33 +1529,48 @@ window.__ModuleLoader__.load({
       }, [reload])
 
       const runBatches = useCallback(async (kind, ids) => {
+        if (batchPendingRef.current) return
+        batchPendingRef.current = true
+        const controller = typeof AbortController === 'function' ? new AbortController() : null
+        batchAbortRef.current = controller
+        const options = controller ? { signal: controller.signal } : undefined
+        const stopped = () => !mountedRef.current || (controller !== null && controller.signal.aborted)
         const label = kind === 'delete' ? 'deleting' : kind === 'archive' ? 'archiving' : 'unarchiving'
         setBusy(label)
         setNotice(null)
         let ok = 0
         let fail = 0
-        for (let offset = 0; offset < ids.length; offset += BATCH_SIZE) {
-          const chunk = ids.slice(offset, offset + BATCH_SIZE)
-          for (const id of chunk) {
-            try {
-              if (kind === 'delete') await api('delete', { sessionId: id })
-              else if (kind === 'archive') await api('archive', { sessionId: id })
-              else await api('unarchive', { sessionId: id })
-              ok += 1
-            } catch (reason) {
-              // 0.78.0：删除父会话会级联删除它的子代理；若本次也勾选了那些子代理，
-              // 轮到它们时服务端返回 404 —— 视为已随父删除，不记失败。
-              if (kind === 'delete' && reason && reason.status === 404) ok += 1
-              else fail += 1
+        try {
+          for (let offset = 0; offset < ids.length && !stopped(); offset += BATCH_SIZE) {
+            const chunk = ids.slice(offset, offset + BATCH_SIZE)
+            for (const id of chunk) {
+              if (stopped()) break
+              try {
+                if (kind === 'delete') await api('delete', { sessionId: id }, options)
+                else if (kind === 'archive') await api('archive', { sessionId: id }, options)
+                else await api('unarchive', { sessionId: id }, options)
+                ok += 1
+              } catch (reason) {
+                if (stopped()) break
+                // 0.78.0：删除父会话会级联删除它的子代理；若本次也勾选了那些子代理，
+                // 轮到它们时服务端返回 404 —— 视为已随父删除，不记失败。
+                if (kind === 'delete' && reason && reason.status === 404) ok += 1
+                else fail += 1
+              }
             }
           }
+        } finally {
+          if (batchAbortRef.current === controller) batchAbortRef.current = null
+          batchPendingRef.current = false
+          if (!stopped()) {
+            setBusy(null)
+            setSelected(new Set())
+            setConfirm(null)
+            setAck(false)
+            setNotice(translate('batchResult', { ok, fail }))
+          }
         }
-        setBusy(null)
-        setSelected(new Set())
-        setConfirm(null)
-        setAck(false)
-        setNotice(translate('batchResult', { ok, fail }))
-        await reload()
+        if (!stopped()) await reload()
       }, [reload])
 
       const openConfirm = (kind, event) => {
