@@ -141,12 +141,14 @@ function readRegularLogSync(file, options = {}) {
 }
 
 /**
- * 安全确认异步读取目标为普通文件（异步）。随后的 readFile 仍带
- * O_NOFOLLOW|O_NONBLOCK，因此即使检查后被替换成 FIFO/symlink 也不会阻塞/跟随。
+ * 安全异步读取整份会话日志：单次 open（O_NOFOLLOW|O_NONBLOCK）+ fstat 校验 +
+ * 从同一个 FileHandle 读取，校验与读取之间不按路径重开，消除检查后替换窗口。
+ * 读取沿用 `fs.promises.readFile`（FileHandle 形态，完成后自动关闭句柄），
+ * 保持既有读盘计数/慢读测试钩子生效。
  * @param {string} file 日志路径
- * @returns {Promise<void>} 确认后返回
+ * @returns {Promise<Buffer>} 日志字节
  */
-async function assertRegularLogAsync(file) {
+async function readRegularLogAsync(file) {
   let fh
   try {
     fh = await fs.promises.open(file, LOG_READ_FLAGS)
@@ -159,8 +161,15 @@ async function assertRegularLogAsync(file) {
   try {
     const st = await fh.stat()
     if (!st.isFile()) throw notRegularSessionLog()
-  } finally {
-    await fh.close()
+  } catch (err) {
+    try { await fh.close() } catch { /* best effort */ }
+    throw err
+  }
+  try {
+    return await fs.promises.readFile(fh)
+  } catch (err) {
+    try { await fh.close() } catch { /* best effort（readFile 可能已关闭） */ }
+    throw err
   }
 }
 
@@ -1093,8 +1102,7 @@ export function readSessionPrefix(file, { maxFrames = 16, initialBytes = 1 << 20
  *   用户提示「仅完整读取，无截断，但本次请求耗时可能较长」。
  */
 export async function readSessionFileAsync(file, { framesPerYield = 8, frameBudget = 500 } = {}) {
-  await assertRegularLogAsync(file)
-  const buf = await fs.promises.readFile(file, { flag: LOG_READ_FLAGS })
+  const buf = await readRegularLogAsync(file)
   const { frames, tornStart } = scanZstdFrames(buf)
   const tornTail = tornStart !== undefined
   if (tornTail) {
@@ -1224,7 +1232,15 @@ function locateTailFrames(buf, windowStart, fileSize) {
 
 /** 异步读文件的一个字节区间（只读，不把整份日志读进内存）。 */
 async function readFileRange(file, start, length) {
-  const fh = await fs.promises.open(file, LOG_READ_FLAGS)
+  let fh
+  try {
+    fh = await fs.promises.open(file, LOG_READ_FLAGS)
+  } catch (err) {
+    if (err && (err.code === 'ELOOP' || err.code === 'ENXIO' || err.code === 'EINVAL' || err.code === 'ENOTDIR' || err.code === 'EISDIR')) {
+      throw notRegularSessionLog()
+    }
+    throw err
+  }
   try {
     if (!(await fh.stat()).isFile()) throw notRegularSessionLog()
     const buf = Buffer.allocUnsafe(length)
@@ -1233,6 +1249,12 @@ async function readFileRange(file, start, length) {
   } finally {
     await fh.close()
   }
+}
+
+/** 尾窗读取前按路径不跟随 symlink 地确认目标是普通文件（并发替换仍由 readFileRange 的 O_NOFOLLOW+fstat 兜底）。 */
+async function assertRegularTailTarget(file) {
+  const st = await fs.promises.lstat(file)
+  if (st.isSymbolicLink() || !st.isFile()) throw notRegularSessionLog()
 }
 
 /**
@@ -1283,6 +1305,7 @@ export async function readSessionTail(file, {
   minMessages = TAIL_WINDOW_MIN_MESSAGES,
   framesPerYield = 32,
 } = {}) {
+  await assertRegularTailTarget(file)
   let st = await fs.promises.stat(file)
   let size = st.size
   const maxWindowFor = s => Math.min(Math.max(4, maxWindowBytes), Math.max(s, 4))

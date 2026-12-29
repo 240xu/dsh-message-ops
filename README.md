@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.24
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.25
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,14 +50,14 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.24**：0.4 manager mobile/desktop Lighthouse 100/100/75/100（有 5 会话行，失败均宿主节点）；深色确认弹窗
-> 实测 `.ssm-danger` 7.02:1 / `.ssm-danger-solid` 5.42:1、无溢出；服务端磁盘故障注入修复锁释放 EACCES 覆盖成功结果与
-> FIFO/symlink 日志读取阻塞/越界（安全打开 O_NOFOLLOW|O_NONBLOCK+fstat isFile）；合并删除对话框慢响应代次守卫。详见
-> [验证报告](docs/verification/2026-12-28-0.80.24-fault-injection-mobile-lh.md)。
+> **最新版本 0.80.25**：服务端日志异步读取改单 fd 校验+读取消除 TOCTOU，尾窗 symlink ELOOP 统一 409 不泄露路径；
+> manager archive/unarchive 纳入按会话写锁（修并发删除残留归档墓碑），archive 静默 no-op 返回 409；客户端
+> `toggleAgentTool` 单在途+代次+AbortController 修并发乱序与卸载后迟到响应。详见
+> [验证报告](docs/verification/2026-12-28-0.80.25-read-safety-manager-locks-toggle.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.24 验证报告](docs/verification/2026-12-28-0.80.24-fault-injection-mobile-lh.md)。
-> 版本摘要按版本倒序 → [0.80.24](#08024-变更摘要) · [0.80.23](#08023-变更摘要) · [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.25 验证报告](docs/verification/2026-12-28-0.80.25-read-safety-manager-locks-toggle.md)。
+> 版本摘要按版本倒序 → [0.80.25](#08025-变更摘要) · [0.80.24](#08024-变更摘要) · [0.80.23](#08023-变更摘要) · [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -205,7 +205,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.24
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.25
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -279,7 +279,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.24
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.25
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2359,6 +2359,29 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.25 变更摘要
+
+- **服务端文件读取安全**：① `readSessionFileAsync` 由检查后按路径 `readFile` 改单次 `fs.promises.open(LOG_READ_FLAGS)`
+  + 同一 FileHandle `handle.stat().isFile()` + `fs.promises.readFile(fh)`，消除检查后重开读到未校验 inode 的 TOCTOU
+  （同时保留既有读盘计数/慢读钩子）；② `readSessionTail` 遇 symlink 日志原返回底层 `ELOOP` 并泄露绝对路径 → 入口
+  lstat 拒绝 symlink/非普通文件，`readFileRange` 把 ELOOP/ENXIO/EINVAL/ENOTDIR/EISDIR 统一映射 409 可操作文案无路径。
+  新增 `server-read-iso25.test.js`（2 条，先 RED 2 fail：TOCTOU 读到 SWAPPED-B、ELOOP 路径泄露）；聚焦 234 pass。
+  审计确认 `prefs.js`/`stage-store.js`/`xproc-lock.js` 已有 lstat/O_NOFOLLOW|O_NONBLOCK/fstat/有界读+tmp O_EXCL rename
+  防护；host-meta 无直接文件 IO；`clean-test-residue` 加 `iso-sr25-`。
+- **manager 归档并发**：`archive`/`unarchive` 未纳入会话写锁，与并发 manager delete 竞争时会话目录已删且归档集合已清后，
+  挂起的 archive 又把已删 id 写回 `archivedSessionIds` 返回 200 留下归档墓碑 → 两条路由改包 `withSessionLock(id)`，
+  与 delete-core/trash/commit 共用按会话 FIFO 锁；`archiveSession` 后若 registry 暴露 `archivedSessionIds` 且两拼写均未
+  生效不再谎报 200，重试仍失败返回 `409 archive-not-applied`（原始错误仅日志）。新增
+  `manager-archive-concurrency.test.js`（3 条：archive+delete 无墓碑、archive→unarchive 串行、静默 no-op 409；先 RED）；
+  聚焦 184 pass。`clean-test-residue` 加 `iso-sm25-`。残余：跨进程仅日志写用 xproc 锁，目录删除/恢复无跨进程锁；
+  `unarchive` 返回 sessionId 用请求拼写（无功能错误）；purgeAllTrash 与单条竞争时已移走条目记 failed 404 视为幂等。
+- **客户端工具开关并发**：`toggleAgentTool` 快速连点/同帧触发会并发两个 `set-agent-tool`，旧响应覆盖新状态、
+  `finally setAgentToolBusy(null)` 提前解锁；卸载后迟到响应仍写状态/弹 toast。修复：`agentToolPendingRef` 单在途、
+  `agentToolSeqRef` 代次只应用最新响应、请求带 `AbortController`，卸载 abort 并清理递增代次。新增
+  `client-toggle-25.test.js`（2 条：并发连点只发 1 请求；卸载 abort 且迟到不落状态；先 RED 2 fail）；客户端回归
+  648 pass。残余：manager/delete 批量、列表/详情、prefs 保存、mergeXtab 重拉仅走查未逐一补测试。
+- 集成全量 **2061 tests / 0 fail / 0 skip**（约 97s，高负载时段）。
 
 ## 0.80.24 变更摘要
 

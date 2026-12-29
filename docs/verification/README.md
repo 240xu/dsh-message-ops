@@ -29,6 +29,7 @@
 
 | 日期 | 版本 | 主题 | 报告 |
 | --- | --- | --- | --- |
+| 2026-12-28 | 0.80.25 | 日志异步单 fd 读/尾窗 symlink 409、manager archive 写锁与 no-op 409、客户端 toggleAgentTool 并发/abort | [2026-12-28-0.80.25-read-safety-manager-locks-toggle.md](2026-12-28-0.80.25-read-safety-manager-locks-toggle.md) |
 | 2026-12-28 | 0.80.24 | 磁盘故障注入（锁释放 EACCES、FIFO/symlink 安全读）、慢响应删除对话框代次、0.4 manager LH 100/100/75/100、暗色弹窗对比度 | [2026-12-28-0.80.24-fault-injection-mobile-lh.md](2026-12-28-0.80.24-fault-injection-mobile-lh.md) |
 | 2026-12-28 | 0.80.23 | commitStage unreachable 代际保护、color-mix 纯色 fallback、Node22/24+高负载+pack/安装最终复核 | [2026-12-28-0.80.23-stage-unreachable-fallback-final.md](2026-12-28-0.80.23-stage-unreachable-fallback-final.md) |
 | 2026-12-28 | 0.80.22 | xtab 广播/多 id/防抖/manager 刷新、stage 代际 upToSeq/opId、agent 工具畸形 args、boot-sweep 轮询、npm pack/安装冒烟 | [2026-12-28-0.80.22-xtab-stage-generation-tools.md](2026-12-28-0.80.22-xtab-stage-generation-tools.md) |

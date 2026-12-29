@@ -39,6 +39,7 @@ import {
 import { deleteProducedFile, deleteSession } from './delete-core.js'
 import { agentToolsState, setAgentTool } from './agent-tools.js'
 import { unarchiveByVariant } from '../../session-trash.js'
+import { withSessionLock } from '../../write-lock.js'
 
 const name = 'dsh-session-manager'
 /** No hard service dependency: every service is captured through `ctx.inject`. */
@@ -301,15 +302,38 @@ async function readJsonBody(req, options = {}) {
  * @throws {OpsError} 404/409 on unknown or active sessions.
  */
 async function archiveSession(ctx, id) {
+  // 与 delete-core / 回收站删除恢复共用按会话写锁：否则与并发删除交错时，
+  // 后完成的 archive 会把已删除的会话重新写回归档集合。
+  return withSessionLock(id, () => archiveSessionUnderLock(ctx, id))
+}
+
+async function archiveSessionUnderLock(ctx, id) {
   const registry = serviceOf(ctx, 'workspaceRegistry')
   if (registry === undefined || typeof registry.archiveSession !== 'function') {
     throw new OpsError('this Harness cannot archive sessions', 501, 'unsupported')
   }
   if (!(await sessionExists(ctx, id))) throw new OpsError('session not found', 404, 'session-not-found')
+  const variants = variantsOf(id)
+  const archivedNow = () => {
+    try {
+      const archived = registry.archivedSessionIds
+      if (!Array.isArray(archived)) return null
+      return variants.some((variant) => archived.includes(variant))
+    } catch {
+      return null
+    }
+  }
   let lastError
-  for (const variant of variantsOf(id)) {
+  let silentNoop = false
+  for (const variant of variants) {
     try {
       await registry.archiveSession(variant)
+      // 与 unarchiveByVariant 同口径：宿主对未知拼写可能静默 no-op（不抛错也不
+      // 变更集合），读到集合仍是未归档时必须换拼写重试，不能 200 谎报 archived:true。
+      if (archivedNow() === false) {
+        silentNoop = true
+        continue
+      }
       return { sessionId: variant, archived: true }
     } catch (error) {
       if (error?.name === 'WorkspaceActiveSessionError') {
@@ -323,6 +347,14 @@ async function archiveSession(ctx, id) {
     }
   }
   if (lastError) console.warn('[message-ops] archive session lookup failed:', lastError instanceof Error ? lastError.message : String(lastError))
+  if (silentNoop) {
+    throw new OpsError(
+      'archive failed: the host did not record the archived flag, so the session is still visible in the sidebar; ' +
+        'retry after the host settles — restart the dsh host if it persists, then retry',
+      409,
+      'archive-not-applied',
+    )
+  }
   throw new OpsError('session not found', 404, 'session-not-found')
 }
 
@@ -337,17 +369,19 @@ async function archiveSession(ctx, id) {
  *   archive flag did not clear.
  */
 async function unarchiveSession(ctx, id) {
-  const registry = serviceOf(ctx, 'workspaceRegistry')
-  if (registry === undefined || typeof registry.unarchiveSession !== 'function') {
-    throw new OpsError('this Harness cannot unarchive sessions', 501, 'unsupported')
-  }
-  try {
-    await unarchiveByVariant(registry, id)
-  } catch (error) {
-    const status = error && Number.isSafeInteger(error.status) ? error.status : 500
-    throw new OpsError(error instanceof Error ? error.message : String(error), status, 'unarchive-failed')
-  }
-  return { sessionId: id, archived: false }
+  return withSessionLock(id, async () => {
+    const registry = serviceOf(ctx, 'workspaceRegistry')
+    if (registry === undefined || typeof registry.unarchiveSession !== 'function') {
+      throw new OpsError('this Harness cannot unarchive sessions', 501, 'unsupported')
+    }
+    try {
+      await unarchiveByVariant(registry, id)
+    } catch (error) {
+      const status = error && Number.isSafeInteger(error.status) ? error.status : 500
+      throw new OpsError(error instanceof Error ? error.message : String(error), status, 'unarchive-failed')
+    }
+    return { sessionId: id, archived: false }
+  })
 }
 
 /** Last directory opened by this process, for click throttling. */

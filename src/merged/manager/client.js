@@ -1166,6 +1166,10 @@ window.__ModuleLoader__.load({
       const [agentTools, setAgentTools] = useState(null)
       const [agentToolBusy, setAgentToolBusy] = useState(null)
       const [agentToolsReload, setAgentToolsReload] = useState(0)
+      // 0.80.25：开关请求同一时刻只允许一个在途；卸载/代次变化时旧响应作废。
+      const agentToolPendingRef = useRef(false)
+      const agentToolSeqRef = useRef(0)
+      const agentToolAbortRef = useRef(null)
       const [confirm, setConfirm] = useState(null)
       const [ack, setAck] = useState(false)
       const tabRefs = useRef({})
@@ -1200,6 +1204,10 @@ window.__ModuleLoader__.load({
           }
           abortWith(reloadAbortRef.current)
           reloadAbortRef.current = null
+          abortWith(agentToolAbortRef.current)
+          agentToolAbortRef.current = null
+          agentToolPendingRef.current = false
+          agentToolSeqRef.current += 1
           for (const controller of detailsAbortRef.current.values()) abortWith(controller)
           detailsAbortRef.current.clear()
           detailsReqRef.current.clear()
@@ -1400,16 +1408,29 @@ window.__ModuleLoader__.load({
       }
 
       const toggleAgentTool = async (tool, enabled) => {
+        if (agentToolPendingRef.current) return
+        agentToolPendingRef.current = true
+        const seq = ++agentToolSeqRef.current
+        const controller = typeof AbortController === 'function' ? new AbortController() : null
+        agentToolAbortRef.current = controller
         setAgentToolBusy(tool.id)
         try {
-          const value = await api('set-agent-tool', { id: tool.id, enabled })
+          const value = await api(
+            'set-agent-tool',
+            { id: tool.id, enabled },
+            controller ? { signal: controller.signal } : undefined,
+          )
+          if (!mountedRef.current || seq !== agentToolSeqRef.current) return
           setAgentTools(normalizeAgentTools(value))
           emitToast(translate(enabled ? 'agentToolEnabledToast' : 'agentToolDisabledToast', { tool: tool.tool }))
         } catch (reason) {
+          if (!mountedRef.current || seq !== agentToolSeqRef.current) return
           const message = reason instanceof Error ? reason.message : String(reason)
           emitToast(translate('agentToolFailed', { message }))
         } finally {
-          setAgentToolBusy(null)
+          if (agentToolAbortRef.current === controller) agentToolAbortRef.current = null
+          if (agentToolPendingRef.current && seq === agentToolSeqRef.current) agentToolPendingRef.current = false
+          if (mountedRef.current && seq === agentToolSeqRef.current) setAgentToolBusy(null)
         }
       }
 
