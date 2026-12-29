@@ -1547,6 +1547,7 @@
               }
             }
           }
+          if (!stopped()) await reload()
         } finally {
           if (batchAbortRef.current === controller) batchAbortRef.current = null
           batchPendingRef.current = false
@@ -1558,7 +1559,6 @@
             setNotice(translate('batchResult', { ok, fail }))
           }
         }
-        if (!stopped()) await reload()
       }, [reload])
 
       const openConfirm = (kind, event) => {

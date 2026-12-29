@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.26
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.27
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,13 +50,14 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.26**：修复回收站 restore/pending-purge 沿 sessions 父级 symlink 越界写入与递归删穿（409 拒绝、条目保留）；
-> 修复 snippet/搜索片段截断切坏 emoji UTF-16 代理对；manager 批量操作加单在途/AbortController 防重复提交与卸载后
-> 迟到写状态。详见 [验证报告](docs/verification/2026-12-29-0.80.26-trash-symlink-snippets-bulk.md)。
+> **最新版本 0.80.27**：修复代码审查发现——`sessionsPathEscapeProblem` 精确路径包含判断（不误判 `..proj` 等根内名称）并要求
+> 已存在目标必须为真实目录（普通文件/FIFO 目标 purge/restore 409 保留）；`runBatches` 单在途保护覆盖尾部 `/list` 刷新；
+> 新增 4 条回收站边界测试 + 1 条批量刷新窗口测试。详见
+> [验证报告](docs/verification/2026-12-29-0.80.27-review-fixes.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.26 验证报告](docs/verification/2026-12-29-0.80.26-trash-symlink-snippets-bulk.md)。
-> 版本摘要按版本倒序 → [0.80.26](#08026-变更摘要) · [0.80.25](#08025-变更摘要) · [0.80.24](#08024-变更摘要) · [0.80.23](#08023-变更摘要) · [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.27 验证报告](docs/verification/2026-12-29-0.80.27-review-fixes.md)。
+> 版本摘要按版本倒序 → [0.80.27](#08027-变更摘要) · [0.80.26](#08026-变更摘要) · [0.80.25](#08025-变更摘要) · [0.80.24](#08024-变更摘要) · [0.80.23](#08023-变更摘要) · [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -204,7 +205,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.26
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.27
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -278,7 +279,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.26
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.27
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2358,6 +2359,22 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.27 变更摘要
+
+- **审查修复 · 回收站路径校验**：`sessionsPathEscapeProblem` 的包含判断由 `rel.startsWith('..')` 改为
+  `rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)`，根内 `..proj-iso27` 这类合法 project slug
+  不再被误判逃逸；已存在目标除 symlink 外要求 `isDirectory()`，普通文件/FIFO 目标在 purge/restore 返回 409、文件/条目
+  保留。`restoreTrashUnderLock` 已存在正常目录仍走原 `session directory already exists` 409。新增
+  `session-trash-review-0.80.27.test.js`（4 条：pending purge 普通文件 409、`..proj` slug 正常 purge、restore 目标
+  symlink/dangling symlink 409；`iso-st27-` 登记 cleaner）。TOCTOU（lstat 检查后 rename/rmSync 前替换父链）仍为
+  已知残余，需目录 fd/openat2 才能彻底封死。
+- **审查修复 · manager 批量刷新窗口**：`runBatches` 把 `await reload()` 移入 `try` 块（循环之后、finally 之前），
+  单在途保护覆盖批量 API 与尾部 `/list` 刷新；刷新期间 `busy` 保持 `archiving`/`deleting`（按钮/确认弹窗保持禁用），
+  完成后才清 selected/confirm/ack、显示 `batchResult` notice 并释放 pending；卸载/abort 仍跳过 reload 且不写挂载状态。
+  新增 `client-bulk-27.test.js`（1 条：刷新挂起时保持「归档中…」禁用、不发第二批；刷新完成后恢复可操作）。
+- 更新 0.80.26 报告措辞（父链 symlink/非目录或目标 symlink；目标非目录由 0.80.27 补强）。
+- 集成全量待验证/发布后见 0.80.27 验证报告。
 
 ## 0.80.26 变更摘要
 

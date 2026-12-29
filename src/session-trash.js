@@ -2151,14 +2151,16 @@ function restoreTarget(manifest, action = 'restore') {
 
 /**
  * 检查 sessions 根下的目标路径不会沿 symlink 逃逸到根外：根与父级分量必须是
- * 真实目录（或尚不存在，由 moveDir 新建），目标本身不得是 symlink。
+ * 真实目录（或尚不存在，由 moveDir 新建），目标本身存在时必须是真实目录。
  * @param {string} target sessions 根内的绝对路径（来自已校验的清单）
  * @returns {string|null} 问题原因（不含路径）；安全时 null
  */
 function sessionsPathEscapeProblem(target) {
   const root = path.resolve(sessionsRoot())
   const rel = path.relative(root, target)
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return 'the target path escapes the sessions root'
+  if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
+    return 'the target path escapes the sessions root'
+  }
   let rootStat
   try {
     rootStat = fs.lstatSync(root)
@@ -2188,6 +2190,7 @@ function sessionsPathEscapeProblem(target) {
     return 'the session directory layout could not be verified'
   }
   if (targetStat.isSymbolicLink()) return 'the session directory path is a symbolic link'
+  if (!targetStat.isDirectory()) return 'the session directory path is not a directory'
   return null
 }
 
