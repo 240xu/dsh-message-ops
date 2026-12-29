@@ -2444,6 +2444,8 @@ window.__ModuleLoader__.load({
           '.mopsTrashMain{flex:1;min-width:0}',
           '.mopsTrashTitle{font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
           '.mopsTrashMeta{font-size:10px;color:var(--dsw-alias-label-secondary,#61666b);margin-top:2px}',
+          // 0.80.30：375 窄屏 Delete forever 二次确认按钮变宽后会挤压标题/meta 列；窄屏让主信息独占一行、操作换行。
+          '@media(max-width:520px){.mopsTrashItem{flex-wrap:wrap;align-items:flex-start}.mopsTrashMain{flex:1 1 100%}.mopsTrashNote{max-width:none;text-align:left}}',
           // 0.42.0：异常态条目（moving / corrupt）不提供 Restore，改显一行说明
           '.mopsTrashNote{flex:none;max-width:150px;font-size:10px;line-height:1.4;text-align:right;color:var(--dsw-alias-label-secondary,#61666b)}',
           '@media(max-width:760px){.mopsPanelScrim{padding:0}.mopsPanel{width:100%;height:100%;max-width:100%;max-height:100%;border:0}.mopsDetail{max-height:42%}}',
