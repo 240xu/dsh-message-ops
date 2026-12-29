@@ -25,13 +25,13 @@ import {
   readReplaceOp,
   messageText,
   messageTextFull,
-  computeShadowed,
   looksLikeOwnMarker,
   looksLikeEditMarker,
   MAX_EVENT_SOURCE_EXPANSION,
   expandEditSourceSeqs,
   createExpansionBudget,
   chargeForwardShadowRange,
+  sourceExpansionBudgetError,
   MARKER_TEXT_PREFIXES,
   EDIT_MARKER_PREFIX,
   EDIT_OPS_MARKER,
@@ -42,8 +42,6 @@ import { corruptReplaceSpanError } from './errors.js'
 // messageText 的单点实现在 session-file.js（listMessages 同用）；此处转出保持
 // 既有导入面兼容（ops-core 的 messageText 调用方不受影响）。
 export { messageText }
-
-/** 带语义状态码的操作错误（单点已迁至 session-file.js，此处仅转出）。 */
 
 /** planRevert：回撤语义 = 遮蔽 targetSeq 及其之后全部可见节点（连续到末尾）。 */
 /**
@@ -597,13 +595,6 @@ export function noticeWindowPostamble(win) {
 export const MAX_SPAN = 1_000_000
 
 /** 展开预算超限（与 session-file.sourceExpansionBudgetError 同款文案/状态码）。 */
-function sourceExpansionBudgetError(detail) {
-  return new OpsError(
-    `surface replace source expansion budget exceeded (${detail}): refusing to materialize (corrupt or hostile replace marker?)`,
-    409,
-  )
-}
-
 export function expandSourceSeqs(value) {
   const out = []
   const seen = new Set()

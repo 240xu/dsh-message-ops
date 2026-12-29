@@ -17,7 +17,6 @@
  *   node bench/tail-cache.mjs --home /tmp/mops-tailcache/home
  */
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'

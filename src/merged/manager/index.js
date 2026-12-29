@@ -40,6 +40,7 @@ import { deleteProducedFile, deleteSession } from './delete-core.js'
 import { agentToolsState, setAgentTool } from './agent-tools.js'
 import { unarchiveByVariant } from '../../session-trash.js'
 import { withSessionLock } from '../../write-lock.js'
+import { declaredContentLength, guardBodylessRequest, hasRequestBody, jsonDepthExceeds } from '../../http-body.js'
 
 const name = 'dsh-session-manager'
 /** No hard service dependency: every service is captured through `ctx.inject`. */
@@ -147,68 +148,10 @@ function sendFailure(res, error) {
   )
 }
 
-function declaredContentLength(req) {
-  const raw = req && req.headers ? req.headers['content-length'] : undefined
-  if (typeof raw !== 'string' && typeof raw !== 'number') return undefined
-  const text = String(raw).trim()
-  if (!/^\d+$/.test(text)) return undefined
-  const value = Number(text)
-  return Number.isSafeInteger(value) ? value : Number.MAX_SAFE_INTEGER
-}
-
-/** 请求是否声明了尚未消费的请求体（前置拒绝时必须 Connection: close）。 */
-function hasRequestBody(req) {
-  const headers = req && req.headers
-  if (!headers || typeof headers !== 'object') return false
-  const encoding = headers['transfer-encoding']
-  if (encoding !== undefined && String(encoding).trim() !== '') return true
-  const length = headers['content-length']
-  if (length === undefined) return false
-  const text = String(length).trim()
-  return text !== '' && text !== '0'
-}
-
-const BODYLESS_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
-
-/**
- * 无需请求体的方法（GET/HEAD/OPTIONS）却声明了 body 时，强制关闭连接。
- *
- * 与主插件 `guardBodylessRequest` 同口径：入口先设 `Connection: close` 与
- * `shouldKeepAlive=false`，不消费不可信 body；Node 的 HTTP parser 否则会等待/解析
- * 残留 body，占住 keep-alive 或把后续请求字节当作 body 消费。正常无 body 请求不变。
- * @param {object} req HTTP 请求
- * @param {object} res HTTP 响应
- * @returns {void}
- */
-function guardBodylessRequest(req, res) {
-  if (!req || !BODYLESS_METHODS.has(req.method) || !hasRequestBody(req)) return
-  if (res && typeof res.setHeader === 'function') {
-    try { res.setHeader('connection', 'close') } catch { /* headers already sent: best effort */ }
-  }
-  if (res && typeof res === 'object') {
-    try { res.shouldKeepAlive = false } catch { /* 旧/桩响应对象没有该属性：忽略 */ }
-  }
-}
-
 function bodyError(message, status, code, closeConnection) {
   const error = new OpsError(message, status, code)
   if (closeConnection) error.closeConnection = true
   return error
-}
-
-function jsonDepthExceeds(value, maxDepth) {
-  const stack = [[value, 0]]
-  while (stack.length > 0) {
-    const [node, depth] = stack.pop()
-    if (node === null || typeof node !== 'object') continue
-    if (depth >= maxDepth) return true
-    if (Array.isArray(node)) {
-      for (const item of node) stack.push([item, depth + 1])
-    } else {
-      for (const key of Object.keys(node)) stack.push([node[key], depth + 1])
-    }
-  }
-  return false
 }
 
 /**

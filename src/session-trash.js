@@ -359,7 +359,12 @@ async function resolvePurgeConfirmation(ctx, sessionId, dirs) {
 }
 
 /** 已永久删除子代理的不可逆部分成功说明；无子代理时为空字符串。 */
-function purgedChildrenNote(purgedChildren) {
+/**
+ * 已永久删除的子代理的不可逆部分成功说明（批量删除复用同一文案）。
+ * @param {string[]} purgedChildren 已永久删除的子代理会话 id
+ * @returns {string} 追加到错误文案的说明；无删除时为空串
+ */
+export function purgedChildrenNote(purgedChildren) {
   return purgedChildren.length > 0
     ? `; previously purged subagent session(s) were permanently removed before the failure: ${purgedChildren.join(', ')}`
     : ''

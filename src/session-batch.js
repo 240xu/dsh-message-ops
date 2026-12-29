@@ -16,7 +16,14 @@
 import { OpsError } from './ops-core.js'
 import { isSessionId } from './session-file.js'
 import { buildLineageIndex, subagentDescendantsOf } from './session-cascade.js'
-import { deleteSessionToTrash, purgeSessionDirect, restoreTrash, preflightCascadeRoot, preflightCascadeChildren } from './session-trash.js'
+import {
+  deleteSessionToTrash,
+  purgeSessionDirect,
+  restoreTrash,
+  preflightCascadeRoot,
+  preflightCascadeChildren,
+  purgedChildrenNote,
+} from './session-trash.js'
 import { errorStatusOf, publicErrorOf } from './errors.js'
 
 /** 单次批量删除的条目上限。 */
@@ -25,13 +32,6 @@ export const MAX_BATCH_ITEMS = 200
 /** 两种 sessionId 拼写（`uuid` / `session-<uuid>`）归一成同一个键。 */
 function canonicalSessionId(sessionId) {
   return typeof sessionId === 'string' && sessionId.startsWith('session-') ? sessionId.slice('session-'.length) : sessionId
-}
-
-/** 已永久删除子代理的不可逆部分成功说明（仅 purge 级联会用到）。 */
-function purgedNote(purgedChildren) {
-  return purgedChildren.length > 0
-    ? `; previously purged subagent session(s) were permanently removed before the failure: ${purgedChildren.join(', ')}`
-    : ''
 }
 
 /**
@@ -305,7 +305,7 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
         outcomes.set(itemKey, { state: 'failed' })
         const base =
           `not deleted because subagent session ${descendantFailure.sessionId} could not be deleted: ${descendantFailure.error}` +
-          purgedNote(purgedChildren)
+          purgedChildrenNote(purgedChildren)
         record(item.sessionId, {
           sessionId: item.sessionId,
           ok: false,
@@ -327,7 +327,7 @@ export async function deleteSessionsBatch(ctx, body, opts = {}) {
       const restoreFailures = await restoreTrashedChildren(processedChildren)
       if (preflight && typeof preflight.rollback === 'function') await preflight.rollback()
       if (mode === 'purge' && purgedChildren.length > 0) {
-        rootRow.error = `${rootRow.error}${purgedNote(purgedChildren)}`
+        rootRow.error = `${rootRow.error}${purgedChildrenNote(purgedChildren)}`
       }
       if (restoreFailures.length > 0) {
         results.push({

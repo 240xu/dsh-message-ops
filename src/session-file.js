@@ -843,7 +843,12 @@ export const MAX_EVENT_SOURCE_EXPANSION = MAX_SPAN + 1
 export const MAX_TOTAL_SOURCE_EXPANSION = 4 * MAX_SPAN
 
 /** 损坏/伪造 marker 的展开预算超限（409，与 corruptReplaceSpanError 同族，但不冒称区间跨度）。 */
-function sourceExpansionBudgetError(detail) {
+/**
+ * 展开预算超限的统一 409 错误（ops-core 与 session-file 共用同一文案/状态码）。
+ * @param {string} detail 超限明细（含已用量与上限）
+ * @returns {OpsError} 409 错误
+ */
+export function sourceExpansionBudgetError(detail) {
   return new OpsError(
     `surface replace source expansion budget exceeded (${detail}): refusing to materialize (corrupt or hostile replace marker?)`,
     409,

@@ -46,10 +46,3 @@ export function blockAt(text, needle) {
   }
   return text.slice(at)
 }
-
-/** 断言辅助：块必须存在，返回归一化后的块（供后续 match）或原始块。 */
-export function blockOrThrow(text, needle, label) {
-  const block = blockAt(text, needle)
-  if (block == null) throw new Error(`找不到 ${label || needle}`)
-  return block
-}

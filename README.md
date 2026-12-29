@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.31
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.32
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,14 +50,15 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.31**：收尾批——贴条 chevron SVG 补 aria-hidden，新增 `client-ui-invariants-0.80.31` 静态锁（全部内联 SVG
-> aria-hidden、无 data:image、无死 key、0.80.28–30 UI 规则保持）；0.80.28–30 完成图标/UI 修复、375 溢出与回收站窄屏修复、
-> 深色 375 真机复验与代码质量残余（debug 解析单点/CLI 错误/未使用 import）。详见
-> [验证报告](docs/verification/2026-12-29-0.80.31-ui-invariants-final.md)。
+> **最新版本 0.80.32**：代码整洁性与静态质量门禁——新增 `npm run verify:quality`（63 文件 0 error/0 warning：语法、
+> 未使用 import、debugger/TODO、/tmp、eval、裸 console.log、SVG data-URI/aria-hidden、i18n 死 key、死图标、TRASH_PATH
+> 重复）；拆分复用 `http-body.js`/`private-dir.js`，统一 `sourceExpansionBudgetError`/`purgedChildrenNote`，删除死 helper/
+> 导入/重复 JSDoc，`TRASH_PATH` 改名 `TRASH_FILL_PATH`；新增 9 条门禁测试。详见
+> [验证报告](docs/verification/2026-12-29-0.80.32-cleanliness-gate.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.31 验证报告](docs/verification/2026-12-29-0.80.31-ui-invariants-final.md)。
-> 版本摘要按版本倒序 → [0.80.31](#08031-变更摘要) · [0.80.30](#08030-变更摘要) · [0.80.29](#08029-变更摘要) · [0.80.28](#08028-变更摘要) · [0.80.27](#08027-变更摘要) · [0.80.26](#08026-变更摘要) · [0.80.25](#08025-变更摘要) · [0.80.24](#08024-变更摘要) · [0.80.23](#08023-变更摘要) · [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.32 验证报告](docs/verification/2026-12-29-0.80.32-cleanliness-gate.md)。
+> 版本摘要按版本倒序 → [0.80.32](#08032-变更摘要) · [0.80.31](#08031-变更摘要) · [0.80.30](#08030-变更摘要) · [0.80.29](#08029-变更摘要) · [0.80.28](#08028-变更摘要) · [0.80.27](#08027-变更摘要) · [0.80.26](#08026-变更摘要) · [0.80.25](#08025-变更摘要) · [0.80.24](#08024-变更摘要) · [0.80.23](#08023-变更摘要) · [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -205,7 +206,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.31
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.32
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -279,7 +280,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.31
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.32
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2359,6 +2360,27 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.32 变更摘要
+
+- **静态代码质量门禁**：新增 `scripts/verify-code-quality.mjs`（零外部依赖，仅 Node 标准库 + 现有 scan-js 词法扫描器）与
+  `npm run verify:quality`；支持 `--root/--json/--help`，退出码 0 通过/1 error/2 参数错；扫描 `src/**`、`scripts/**`、
+  `bench/**` 63 文件（排除生成物 client.js/86-merged-clients.js）；规则：独立模块语法（node --check）、未使用 import
+  （词法跳注释/字符串，覆盖 default/named/alias/namespace/template）、无 debugger/TODO 注释/运行时 eval/new Function/
+  src 字符串 `/tmp`、裸 console.log 白名单（debug 出口/功能性启动日志）、SVG data-URI、客户端 SVG aria-hidden、
+  i18n 死 key（panel.purgedDirect 禁用、panel.all 必留）、manager 死图标、TRASH_PATH 重复（warning）。当前 0 error /
+  0 warning / 63 files；约 1.5s。新增 `code-quality-gate-32.test.js` 9 条（当前仓库正样本、各规则负样本、CLI flags、
+  性能）；`clean-test-residue` 加 `iso-qg32-`。
+- **整洁性清理与安全去重**：删除无引用 `test/_source.js blockOrThrow`、`src/ops-core.js` 未使用 import
+  `computeShadowed`、`ops-core.js` 悬空 JSDoc、`errors.js` 复制粘贴重复 JSDoc；`bench/tail-cache.mjs` 删未使用
+  `import os`；manager/delete 的 `TRASH_PATH` 改名 `TRASH_FILL_PATH`（与 20-host-state 描边几何区分，门禁 warning 清零）。
+  抽取 `src/http-body.js`（index.js 与 merged/manager/index.js 逐字相同的 declaredContentLength/hasRequestBody/
+  guardBodylessRequest/jsonDepthExceeds）与 `src/private-dir.js`（prefs.js/stage-store.js 逐字相同的
+  ensurePrivateDir/tightenPrivateDir）；`sourceExpansionBudgetError` 单点化到 session-file.js 并由 ops-core.js 复用；
+  `purgedChildrenNote` 由 session-trash.js 导出、session-batch.js 复用并删本地副本。净减约 160 行重复代码。
+  语义不同的 `sendJson/sendFailure/readJsonBody/bodyError`（主/manager 错误包络不同）、`groupPendingTurns`、
+  `isRealDirectory` 判定不合并，公共 subpath 导出保持不变。
+- 集成全量 **2105 tests / 0 fail / 0 skip**（约 66.3s）。
 
 ## 0.80.31 变更摘要
 

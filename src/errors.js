@@ -155,18 +155,6 @@ export function publicErrorOf(err, status, where = 'route') {
 /** 公共 warning 里识别的 errno（与 storageError 同一组映射）。 */
 const PUBLIC_WARNING_CODE_RE = /\b(ENOSPC|EDQUOT|EACCES|EPERM|EROFS|EEXIST|EISDIR|ENOTDIR|ELOOP|ENAMETOOLONG|ENOENT)\b/
 
-/**
- * 把任意 warning 文案压成可回给客户端/模型的公共文本（0.80.15）。
- *
- * 宿主/操作系统错误会带绝对路径（如 `open '/home/.../manifest.json'`）与原始
- * `EACCES` 等底层文本；warnings 会随 purge/delete/restore 响应进入客户端与模型
- * 上下文。这里统一脱敏：识别已知 errno 后改写为与 `storageError` 同口径的可操作
- * 文案（不含路径/原始 OS 报文；`what` 项名与下一步动作保留）；未知文本则替换绝对
- * 路径为 `<path>`、压平控制字符并截断。原始错误仍由调用点写服务端日志。
- * @param {unknown} warning 原始 warning 字符串
- * @param {string} [where] 日志用调用点标签
- * @returns {string} 脱敏后的 warning
- */
 /** 把公共 warning 文本里的绝对路径 / file URI / UNC 路径替换成 `<path>`。 */
 function redactPublicPaths(text) {
   let out = String(text)

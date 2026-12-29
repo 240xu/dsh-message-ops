@@ -14,6 +14,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { resolveDshHome } from './dsh-home.js'
+import { ensurePrivateDir } from './private-dir.js'
 
 /** 回收站入口的三个显示位置。`settings` 是设置页分区本身，另外两个是快捷入口。 */
 export const TRASH_LOCATIONS = Object.freeze(['settings', 'sidebar', 'floating'])
@@ -153,15 +154,4 @@ export function writePrefs(patch) {
     throw err
   }
   return next
-}
-
-/** 创建并收紧目录到 0700（既有目录可能由更宽松 umask 创建）。 */
-function ensurePrivateDir(dir) {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  if (process.platform === 'win32') return
-  try {
-    fs.chmodSync(dir, 0o700)
-  } catch (err) {
-    if (!(err && err.code === 'ENOENT')) throw err
-  }
 }

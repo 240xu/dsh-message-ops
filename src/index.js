@@ -150,6 +150,7 @@ import {
   describeSeqViolation,
   maskSessionId,
 } from './errors.js'
+import { declaredContentLength, guardBodylessRequest, hasRequestBody, jsonDepthExceeds } from './http-body.js'
 
 // 代码级合并：原 dsh-session-manager / dsh-session-delete 的宿主实现已作为
 // 本包内部模块维护；下面在同一个 ctx 内装配，不再依赖外部插件行或 npm 依赖。
@@ -264,79 +265,14 @@ const MAX_JSON_DEPTH = 64
  */
 const INVALID_BODY_COPY = 'invalid request body: expected a JSON object with sessionId/seq fields'
 
-function declaredContentLength(req) {
-  const raw = req && req.headers ? req.headers['content-length'] : undefined
-  if (typeof raw !== 'string' && typeof raw !== 'number') return undefined
-  const text = String(raw).trim()
-  if (!/^\d+$/.test(text)) return undefined
-  const value = Number(text)
-  return Number.isSafeInteger(value) ? value : Number.MAX_SAFE_INTEGER
-}
-
-/**
- * 请求是否声明了尚未消费的请求体（content-length > 0 或 chunked）。
- * 前置拒绝（415/405/401/403）未读取 body 时必须回 Connection: close，
- * 否则慢/未发完的 body 会占住 keep-alive 连接直到 Node 自身超时。
- * @param {object} req HTTP 请求
- * @returns {boolean} 有未消费请求体时为 true
- */
-function hasRequestBody(req) {
-  const headers = req && req.headers
-  if (!headers || typeof headers !== 'object') return false
-  const encoding = headers['transfer-encoding']
-  if (encoding !== undefined && String(encoding).trim() !== '') return true
-  const length = headers['content-length']
-  if (length === undefined) return false
-  const text = String(length).trim()
-  return text !== '' && text !== '0'
-}
-
 function earlyRejectHeaders(req) {
   return hasRequestBody(req) ? { connection: 'close' } : undefined
-}
-
-const BODYLESS_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
-
-/**
- * 无需请求体的方法（GET/HEAD/OPTIONS）却声明了 body 时，强制关闭连接。
- *
- * GET/HEAD/OPTIONS 的 handler 不读取 body；Node 的 HTTP parser 会继续等待/解析该
- * body，连接停在 keep-alive 上会被未发完的 body 占住，或把后续请求字节当作 body
- * 消费（keep-alive 污染）。回 `Connection: close` 并关闭 socket，既不消费不可信
- * body，也不影响正常无 body 的 GET（保持 keep-alive）。
- * @param {object} req HTTP 请求
- * @param {object} res HTTP 响应
- * @returns {void}
- */
-function guardBodylessRequest(req, res) {
-  if (!req || !BODYLESS_METHODS.has(req.method) || !hasRequestBody(req)) return
-  if (res && typeof res.setHeader === 'function') {
-    try { res.setHeader('connection', 'close') } catch { /* headers already sent: best effort */ }
-  }
-  if (res && typeof res === 'object') {
-    try { res.shouldKeepAlive = false } catch { /* 旧/桩响应对象没有该属性：忽略 */ }
-  }
 }
 
 function bodyError(message, status, closeConnection) {
   const error = new OpsError(message, status)
   if (closeConnection) error.closeConnection = true
   return error
-}
-
-function jsonDepthExceeds(value, maxDepth) {
-  const stack = [[value, 0]]
-  while (stack.length > 0) {
-    const [node, depth] = stack.pop()
-    if (node === null || typeof node !== 'object') continue
-    if (depth >= maxDepth) return true
-    if (Array.isArray(node)) {
-      for (const item of node) stack.push([item, depth + 1])
-    } else {
-      for (const key of Object.keys(node)) stack.push([node[key], depth + 1])
-    }
-  }
-  return false
 }
 
 /**

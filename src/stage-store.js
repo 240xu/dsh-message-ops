@@ -28,6 +28,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { resolveDshHome } from './dsh-home.js'
+import { ensurePrivateDir } from './private-dir.js'
 
 /** 允许的动作类型：revert（回撤到某条）/ delete（遮蔽单条）/ restore（重放恢复）。 */
 export const STAGE_KINDS = Object.freeze(['revert', 'delete', 'restore'])
@@ -120,17 +121,6 @@ function readBoundedUtf8(fd, maxBytes) {
   return Buffer.concat(chunks, total).toString('utf8')
 }
 
-/** 目录权限收紧到 0700（既有目录可能由更宽松 umask 创建）。 */
-function tightenPrivateDir(dir) {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  if (process.platform === 'win32') return
-  try {
-    fs.chmodSync(dir, 0o700)
-  } catch (err) {
-    if (!(err && err.code === 'ENOENT')) throw err
-  }
-}
-
 export function readStage(sessionId, options = {}) {
   let file
   try {
@@ -200,8 +190,8 @@ let tmpSequence = 0
 export function writeStage(input) {
   const stage = validateStage(input)
   const file = stagePath(stage.sessionId)
-  tightenPrivateDir(path.dirname(stageDir()))
-  tightenPrivateDir(stageDir())
+  ensurePrivateDir(path.dirname(stageDir()))
+  ensurePrivateDir(stageDir())
   // tmp 名必须**进程内唯一且可重入**：旧实现只用 `pid + Date.now()`，
   // 同一毫秒内两次 stage（两个标签页几乎同时点回滚）会撞同一路径，
   // 第二个 `open(...,'wx')` 抛 EEXIST —— 表现为随机的 500，且第一次的
