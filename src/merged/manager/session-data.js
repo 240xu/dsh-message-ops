@@ -11,7 +11,7 @@
  *
  * @module dsh-session-manager/session-data
  */
-import { lstat, readdir, stat, realpath, rm, rmdir } from 'node:fs/promises'
+import { lstat, readdir, stat, realpath, rmdir } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { resolveDshHome } from '../../dsh-home.js'
 

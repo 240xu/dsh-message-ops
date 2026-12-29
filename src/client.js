@@ -1799,7 +1799,6 @@ window.__ModuleLoader__.load({
       'panel.purgedForced': '已强制删除（无需重启宿主）',
       'panel.expires': '到期',
       'panel.busy': '处理中…',
-      'panel.purgedDirect': '已永久删除（未进入回收站）',
       // 0.79.0：pending steering（next-step 队列）气泡的撤回入口（官方 QueueDock 只覆盖 next-turn）。
       'pending.withdraw': '撤回',
       'pending.withdrawHint': '撤回这条尚未发送的插话（不会写入会话日志）',
@@ -2006,7 +2005,6 @@ window.__ModuleLoader__.load({
       'panel.purgedForced': 'Force-deleted (no host restart needed)',
       'panel.expires': 'expires',
       'panel.busy': 'Working…',
-      'panel.purgedDirect': 'Permanently deleted (not moved to trash)',
       'pending.withdraw': 'Withdraw',
       'pending.withdrawHint': 'Withdraw this pending message before it is sent (does not edit the session log)',
       'pending.withdrawing': 'Withdrawing…',
@@ -2164,7 +2162,7 @@ window.__ModuleLoader__.load({
       border: 'none',
       borderRadius: 4,
       background: 'transparent',
-      color: 'var(--dsw-alias-label-tertiary, #8a8a8e)',
+      color: 'var(--dsw-alias-label-secondary, #61666b)',
       cursor: 'pointer',
       flex: 'none',
     }
@@ -2337,7 +2335,9 @@ window.__ModuleLoader__.load({
           '.mopsTab.on .mopsTabCount{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 16%,transparent);color:var(--dsw-alias-brand-primary,#4d6bfe)}',
           // 工具栏：搜索框圆角 + 放大镜底色，筛选做成胶囊、开关右对齐
           '.mopsSearchRow{padding:12px 14px 6px}',
-          '.mopsSearch{height:34px;border-radius:9px;background:var(--dsw-alias-bg-base,rgba(128,128,128,.06));padding:0 10px 0 30px;font-size:12.5px;background-image:url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'14\' height=\'14\' viewBox=\'0 0 16 16\' fill=\'none\'%3E%3Ccircle cx=\'7\' cy=\'7\' r=\'4.5\' stroke=\'%238b8b90\' stroke-width=\'1.3\'/%3E%3Cpath d=\'M10.5 10.5L14 14\' stroke=\'%238b8b90\' stroke-width=\'1.3\' stroke-linecap=\'round\'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:10px center;transition:border-color .12s,background-color .12s}',
+          '.mopsSearchField{position:relative;display:flex;flex:1;min-width:0}',
+          '.mopsSearchIcon{position:absolute;left:10px;top:50%;transform:translateY(-50%);display:inline-flex;align-items:center;justify-content:center;color:var(--dsw-alias-label-secondary,#61666b);pointer-events:none}',
+          '.mopsSearch{height:34px;width:100%;border-radius:9px;background:var(--dsw-alias-bg-base,rgba(128,128,128,.06));padding:0 10px 0 30px;font-size:12.5px;transition:border-color .12s,background-color .12s}',
           '.mopsSearch:focus{background-color:var(--dsw-alias-bg-layer-1,#fff)}',
           '.mopsChips{gap:6px;padding:2px 14px 10px;align-items:center;flex-wrap:wrap}',
           '.mopsChip{height:26px;padding:0 11px;border-radius:999px;border:1px solid transparent;background:var(--dsw-alias-bg-base,rgba(128,128,128,.1));color:var(--dsw-alias-label-secondary,#61666b);font-size:12px;cursor:pointer;transition:background .12s,color .12s}',
@@ -4618,7 +4618,20 @@ window.__ModuleLoader__.load({
                   React.createElement(
                     'div',
                     { className: 'mopsSearchRow' },
-                    React.createElement('input', {
+                    React.createElement(
+                      'div',
+                      { className: 'mopsSearchField' },
+                      React.createElement(
+                        'span',
+                        { className: 'mopsSearchIcon', 'aria-hidden': 'true' },
+                        React.createElement(
+                          'svg',
+                          { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true', focusable: 'false' },
+                          React.createElement('circle', { cx: 7, cy: 7, r: 4.5, stroke: 'currentColor', strokeWidth: 1.3 }),
+                          React.createElement('path', { d: 'M10.5 10.5L14 14', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' }),
+                        ),
+                      ),
+                      React.createElement('input', {
                       ref: searchRef,
                       className: 'mopsSearch',
                       value: query,
@@ -4646,6 +4659,7 @@ window.__ModuleLoader__.load({
                         if (listRef.current) listRef.current.scrollTop = 0
                       },
                     }),
+                    ),
                   ),
                   React.createElement(
                     'div',
@@ -8269,7 +8283,7 @@ window.__ModuleLoader__.load({
             { className: 'mopsRdIcon' },
             React.createElement(
               'svg',
-              { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none' },
+              { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true', focusable: 'false' },
               React.createElement('path', {
                 d: 'M2.5 8a5.5 5.5 0 1 0 1.6-3.9',
                 stroke: 'currentColor',
@@ -8374,6 +8388,11 @@ window.__ModuleLoader__.load({
     var __mopsSlotRunRevert = null
     var __mopsSlotRunEdit = null
     var __mopsRequestScan = null
+    // 0.80.28：动作行/贴条共用的图标几何，SVG 统一 aria-hidden（按钮自身有 label）。
+    const REVERT_ICON_SVG =
+      '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9" stroke="currentColor" stroke-width="1.2"/><path d="M2.2 2.8v3h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    const EDIT_ICON_SVG =
+      '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="none" aria-hidden="true" focusable="false"><path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M11.9 1.4a1.6 1.6 0 0 1 2.3 0l.4.4a1.6 1.6 0 0 1 0 2.3l-1 1-2.7-2.7 1-1ZM9.8 3.5l2.7 2.7-6.9 6.9a1 1 0 0 1-.4.2l-2.6.7a.5.5 0 0 1-.6-.6l.7-2.6a1 1 0 0 1 .2-.4l6.9-6.9Z"/></svg>'
     // 0.80.7：槽按钮共享受限状态（partial 只读尾窗 / 行表加载失败）。槽组件与注入器
     // 不在同一个函数作用域，用最小订阅表在状态切换时触发槽重渲染（返回空）；
     // 同时 removeUserActions 不再直接摘除 React 槽按钮，只摘插件自建 DOM 按钮。
@@ -8433,10 +8452,6 @@ window.__ModuleLoader__.load({
           __mopsSlotRunEdit(btn, block, sid)
         }
       }
-      const revertSvg =
-        '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9" stroke="currentColor" stroke-width="1.2"/><path d="M2.2 2.8v3h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-      const editSvg =
-        '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="none"><path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M11.9 1.4a1.6 1.6 0 0 1 2.3 0l.4.4a1.6 1.6 0 0 1 0 2.3l-1 1-2.7-2.7 1-1ZM9.8 3.5l2.7 2.7-6.9 6.9a1 1 0 0 1-.4.2l-2.6.7a.5.5 0 0 1-.6-.6l.7-2.6a1 1 0 0 1 .2-.4l6.9-6.9Z"/></svg>'
       return React.createElement(
         React.Fragment,
         null,
@@ -8448,7 +8463,7 @@ window.__ModuleLoader__.load({
           title: t('slot.revertPrivacyHint'),
           'aria-label': t('slot.revert'),
           onClick: e => click('revert', e),
-          dangerouslySetInnerHTML: { __html: revertSvg },
+          dangerouslySetInnerHTML: { __html: REVERT_ICON_SVG },
         }),
         React.createElement('button', {
           type: 'button',
@@ -8457,7 +8472,7 @@ window.__ModuleLoader__.load({
           title: t('slot.editHint'),
           'aria-label': t('slot.edit'),
           onClick: e => click('edit', e),
-          dangerouslySetInnerHTML: { __html: editSvg },
+          dangerouslySetInnerHTML: { __html: EDIT_ICON_SVG },
         }),
       )
     }
@@ -9496,8 +9511,7 @@ window.__ModuleLoader__.load({
         btn.className = 'mopsPendingWithdraw'
         btn.title = __t('pending.withdrawHint')
         btn.setAttribute('aria-label', __t('pending.withdraw'))
-        btn.innerHTML =
-          '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9" stroke="currentColor" stroke-width="1.2"/><path d="M2.2 2.8v3h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        btn.innerHTML = REVERT_ICON_SVG
         btn.addEventListener('click', e => {
           if (e && typeof e.preventDefault === 'function') e.preventDefault()
           if (e && typeof e.stopPropagation === 'function') e.stopPropagation()
@@ -9653,10 +9667,7 @@ window.__ModuleLoader__.load({
         btn.title = __t('slot.editHint')
         btn.setAttribute('aria-label', __t('slot.edit'))
         // 铅笔：官方 edit-outline 的几何（与分支图标同为 fill 几何，不用 stroke）
-        btn.innerHTML =
-          '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="none">' +
-          '<path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M11.9 1.4a1.6 1.6 0 0 1 2.3 0l.4.4a1.6 1.6 0 0 1 0 2.3l-1 1-2.7-2.7 1-1ZM9.8 3.5l2.7 2.7-6.9 6.9a1 1 0 0 1-.4.2l-2.6.7a.5.5 0 0 1-.6-.6l.7-2.6a1 1 0 0 1 .2-.4l6.9-6.9Z"/>' +
-          '</svg>'
+        btn.innerHTML = EDIT_ICON_SVG
         btn.addEventListener('click', e => {
           e.preventDefault()
           e.stopPropagation()
@@ -9739,8 +9750,7 @@ window.__ModuleLoader__.load({
         // 0.21.0：行内回滚按钮不经过面板确认框，隐私告知必须挂在这里（hover 可见）
         btn.title = __t('slot.revertPrivacyHint')
         btn.setAttribute('aria-label', __t('slot.revert'))
-        btn.innerHTML =
-          '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9" stroke="currentColor" stroke-width="1.2"/><path d="M2.2 2.8v3h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        btn.innerHTML = REVERT_ICON_SVG
         btn.addEventListener('click', e => {
           e.preventDefault()
           e.stopPropagation()
@@ -11168,9 +11178,7 @@ window.__ModuleLoader__.load({
 
     // --- icons -------------------------------------------------------------------
     /** Inline fallback icon paths, used when the primitives package is absent. */
-    const ICON_TRASH = 'M14.4782 4.8407L14.2138 10.1152C14.1102 12.1872 14.067 13.0115 13.3866 13.9607C13.1044 14.3546 12.7498 14.6912 12.3424 14.9535C11.8239 15.2872 11.2415 15.4316 10.5585 15.4998C9.88727 15.5668 9.04946 15.5656 7.99998 15.5656C6.95051 15.5656 6.1127 15.5668 5.44142 15.4998C4.75851 15.4316 4.17602 15.2872 3.65753 14.9535C3.25012 14.6912 2.89559 14.3546 2.61332 13.9607C1.93296 13.0115 1.88979 12.1872 1.78619 10.1152L1.52179 4.84067L2.89006 4.77277L3.15343 10.0463C3.26221 12.2218 3.32452 12.6015 3.72646 13.1624C3.90825 13.4161 4.13686 13.6334 4.39927 13.8023C4.66204 13.9714 5.00263 14.0792 5.57825 14.1367C6.16562 14.1953 6.92298 14.1963 7.99998 14.1963C9.07699 14.1963 9.83434 14.1953 10.4217 14.1367C10.9973 14.0792 11.3379 13.9714 11.6007 13.8023C11.8631 13.6334 12.0917 13.4161 12.2735 13.1624C12.6755 12.6015 12.7378 12.2218 12.8465 10.0463L13.1099 4.77277L14.4782 4.84067ZM5.43011 6.22849H6.7994V11.3909H5.43011V6.22849ZM9.20056 6.22849H10.5699V11.3909H9.20056V6.22849ZM8.53597 0.434431C9.17976 0.434431 9.6522 0.426926 10.0966 0.571258C10.2357 0.616451 10.3717 0.672554 10.502 0.738948C10.9182 0.951107 11.2464 1.29099 11.7015 1.74612L12.4978 2.54136H15.3742V3.91169H0.625732V2.54136H3.50218L4.29845 1.74612C4.75358 1.29099 5.08174 0.951107 5.49801 0.738948C5.62831 0.672554 5.76425 0.616451 5.90334 0.571258C6.34776 0.426926 6.82021 0.434431 7.46399 0.434431H8.53597ZM7.46399 1.80476C6.73208 1.80476 6.51641 1.81187 6.32617 1.87369C6.25545 1.89667 6.18668 1.92533 6.12041 1.95907C5.96398 2.03878 5.82348 2.16253 5.44142 2.54136H10.5585C10.1765 2.16253 10.036 2.03878 9.87955 1.95907C9.81329 1.92533 9.74452 1.89667 9.6738 1.87369C9.48356 1.81187 9.26789 1.80476 8.53597 1.80476H7.46399Z'
     const ICON_CHEVRON = 'M5.5 2.5L10 8L5.5 13.5'
-    const ICON_CHECK = 'M3 8.2l3.1 3.1L13 4.4'
 
     /**
      * Take an icon component from the primitives package when one exists.
@@ -11251,9 +11259,7 @@ window.__ModuleLoader__.load({
       }))
     }
 
-    const TrashIcon = pickIcon(['IconTrashOutlineRegular', 'IconTrashOutline', 'IconTrashOutlineMedium'])
     const ChevronIcon = pickIcon(['IconTriangleRightFillRegular', 'IconTriangleRightFill', 'IconTriangleRightFill16'])
-    const CheckIcon = pickIcon(['IconCheckOutlineRegular', 'IconCheckOutline', 'IconCheckOutline16'])
 
     // --- styles ------------------------------------------------------------------
     const css = `
@@ -11719,17 +11725,7 @@ window.__ModuleLoader__.load({
                   title: translate('copyPath'),
                   'aria-label': translate('copyPath'),
                   onClick: () => void copyPath(file.path),
-                }, React.createElement('svg', {
-                  width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true',
-                },
-                React.createElement('path', {
-                  d: 'M3.5 10.5V3.5a1 1 0 0 1 1-1h5',
-                  fill: 'none', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round',
-                }),
-                React.createElement('rect', {
-                  x: 5.5, y: 5.5, width: 7, height: 8, rx: 1.2,
-                  fill: 'none', stroke: 'currentColor', strokeWidth: 1.2,
-                }))))
+                }, React.createElement(CopyIcon, { size: 12 })))
             ))
           , fileNotice !== null ? React.createElement('div', { className: 'ssm-notice' }, fileNotice) : null)
       )

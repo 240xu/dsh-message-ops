@@ -25,6 +25,11 @@
     var __mopsSlotRunRevert = null
     var __mopsSlotRunEdit = null
     var __mopsRequestScan = null
+    // 0.80.28：动作行/贴条共用的图标几何，SVG 统一 aria-hidden（按钮自身有 label）。
+    const REVERT_ICON_SVG =
+      '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9" stroke="currentColor" stroke-width="1.2"/><path d="M2.2 2.8v3h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    const EDIT_ICON_SVG =
+      '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="none" aria-hidden="true" focusable="false"><path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M11.9 1.4a1.6 1.6 0 0 1 2.3 0l.4.4a1.6 1.6 0 0 1 0 2.3l-1 1-2.7-2.7 1-1ZM9.8 3.5l2.7 2.7-6.9 6.9a1 1 0 0 1-.4.2l-2.6.7a.5.5 0 0 1-.6-.6l.7-2.6a1 1 0 0 1 .2-.4l6.9-6.9Z"/></svg>'
     // 0.80.7：槽按钮共享受限状态（partial 只读尾窗 / 行表加载失败）。槽组件与注入器
     // 不在同一个函数作用域，用最小订阅表在状态切换时触发槽重渲染（返回空）；
     // 同时 removeUserActions 不再直接摘除 React 槽按钮，只摘插件自建 DOM 按钮。
@@ -84,10 +89,6 @@
           __mopsSlotRunEdit(btn, block, sid)
         }
       }
-      const revertSvg =
-        '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9" stroke="currentColor" stroke-width="1.2"/><path d="M2.2 2.8v3h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-      const editSvg =
-        '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="none"><path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M11.9 1.4a1.6 1.6 0 0 1 2.3 0l.4.4a1.6 1.6 0 0 1 0 2.3l-1 1-2.7-2.7 1-1ZM9.8 3.5l2.7 2.7-6.9 6.9a1 1 0 0 1-.4.2l-2.6.7a.5.5 0 0 1-.6-.6l.7-2.6a1 1 0 0 1 .2-.4l6.9-6.9Z"/></svg>'
       return React.createElement(
         React.Fragment,
         null,
@@ -99,7 +100,7 @@
           title: t('slot.revertPrivacyHint'),
           'aria-label': t('slot.revert'),
           onClick: e => click('revert', e),
-          dangerouslySetInnerHTML: { __html: revertSvg },
+          dangerouslySetInnerHTML: { __html: REVERT_ICON_SVG },
         }),
         React.createElement('button', {
           type: 'button',
@@ -108,7 +109,7 @@
           title: t('slot.editHint'),
           'aria-label': t('slot.edit'),
           onClick: e => click('edit', e),
-          dangerouslySetInnerHTML: { __html: editSvg },
+          dangerouslySetInnerHTML: { __html: EDIT_ICON_SVG },
         }),
       )
     }
@@ -1147,8 +1148,7 @@
         btn.className = 'mopsPendingWithdraw'
         btn.title = __t('pending.withdrawHint')
         btn.setAttribute('aria-label', __t('pending.withdraw'))
-        btn.innerHTML =
-          '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9" stroke="currentColor" stroke-width="1.2"/><path d="M2.2 2.8v3h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        btn.innerHTML = REVERT_ICON_SVG
         btn.addEventListener('click', e => {
           if (e && typeof e.preventDefault === 'function') e.preventDefault()
           if (e && typeof e.stopPropagation === 'function') e.stopPropagation()
@@ -1304,10 +1304,7 @@
         btn.title = __t('slot.editHint')
         btn.setAttribute('aria-label', __t('slot.edit'))
         // 铅笔：官方 edit-outline 的几何（与分支图标同为 fill 几何，不用 stroke）
-        btn.innerHTML =
-          '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="none">' +
-          '<path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M11.9 1.4a1.6 1.6 0 0 1 2.3 0l.4.4a1.6 1.6 0 0 1 0 2.3l-1 1-2.7-2.7 1-1ZM9.8 3.5l2.7 2.7-6.9 6.9a1 1 0 0 1-.4.2l-2.6.7a.5.5 0 0 1-.6-.6l.7-2.6a1 1 0 0 1 .2-.4l6.9-6.9Z"/>' +
-          '</svg>'
+        btn.innerHTML = EDIT_ICON_SVG
         btn.addEventListener('click', e => {
           e.preventDefault()
           e.stopPropagation()
@@ -1390,8 +1387,7 @@
         // 0.21.0：行内回滚按钮不经过面板确认框，隐私告知必须挂在这里（hover 可见）
         btn.title = __t('slot.revertPrivacyHint')
         btn.setAttribute('aria-label', __t('slot.revert'))
-        btn.innerHTML =
-          '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9" stroke="currentColor" stroke-width="1.2"/><path d="M2.2 2.8v3h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        btn.innerHTML = REVERT_ICON_SVG
         btn.addEventListener('click', e => {
           e.preventDefault()
           e.stopPropagation()

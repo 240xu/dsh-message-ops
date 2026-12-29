@@ -145,7 +145,7 @@
       border: 'none',
       borderRadius: 4,
       background: 'transparent',
-      color: 'var(--dsw-alias-label-tertiary, #8a8a8e)',
+      color: 'var(--dsw-alias-label-secondary, #61666b)',
       cursor: 'pointer',
       flex: 'none',
     }
@@ -318,7 +318,9 @@
           '.mopsTab.on .mopsTabCount{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 16%,transparent);color:var(--dsw-alias-brand-primary,#4d6bfe)}',
           // 工具栏：搜索框圆角 + 放大镜底色，筛选做成胶囊、开关右对齐
           '.mopsSearchRow{padding:12px 14px 6px}',
-          '.mopsSearch{height:34px;border-radius:9px;background:var(--dsw-alias-bg-base,rgba(128,128,128,.06));padding:0 10px 0 30px;font-size:12.5px;background-image:url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'14\' height=\'14\' viewBox=\'0 0 16 16\' fill=\'none\'%3E%3Ccircle cx=\'7\' cy=\'7\' r=\'4.5\' stroke=\'%238b8b90\' stroke-width=\'1.3\'/%3E%3Cpath d=\'M10.5 10.5L14 14\' stroke=\'%238b8b90\' stroke-width=\'1.3\' stroke-linecap=\'round\'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:10px center;transition:border-color .12s,background-color .12s}',
+          '.mopsSearchField{position:relative;display:flex;flex:1;min-width:0}',
+          '.mopsSearchIcon{position:absolute;left:10px;top:50%;transform:translateY(-50%);display:inline-flex;align-items:center;justify-content:center;color:var(--dsw-alias-label-secondary,#61666b);pointer-events:none}',
+          '.mopsSearch{height:34px;width:100%;border-radius:9px;background:var(--dsw-alias-bg-base,rgba(128,128,128,.06));padding:0 10px 0 30px;font-size:12.5px;transition:border-color .12s,background-color .12s}',
           '.mopsSearch:focus{background-color:var(--dsw-alias-bg-layer-1,#fff)}',
           '.mopsChips{gap:6px;padding:2px 14px 10px;align-items:center;flex-wrap:wrap}',
           '.mopsChip{height:26px;padding:0 11px;border-radius:999px;border:1px solid transparent;background:var(--dsw-alias-bg-base,rgba(128,128,128,.1));color:var(--dsw-alias-label-secondary,#61666b);font-size:12px;cursor:pointer;transition:background .12s,color .12s}',

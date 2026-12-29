@@ -82,10 +82,13 @@ test('1.1 ensureEditBtn 存在，注入 .mopsUserEdit，并挂进官方动作行
 
 test('1.2 铅笔图标是官方 edit-outline 几何，不是复制/时钟/分叉', () => {
   const body = mustFn('ensureEditBtn')
-  assert.match(body, /M11\.9 1\.4/, '图标必须是官方 edit-outline 的 path 前缀（铅笔）')
-  assert.doesNotMatch(body, /M13\.0762 1\.37207/, '不能复用分叉图标（BranchIcon 几何）')
-  assert.doesNotMatch(body, /IconCopyOutlineRegular/, '不能是复制图标')
-  assert.doesNotMatch(body, /M2\.5 8a5\.5 5\.5 0 1 0 1\.6-3\.9/, '不能是时钟/回撤图标')
+  assert.match(body, /EDIT_ICON_SVG/, 'ensureEditBtn 应复用共享铅笔图标常量')
+  const at = src.indexOf('const EDIT_ICON_SVG =')
+  const icon = at >= 0 ? src.slice(at, at + 600) : ''
+  assert.match(icon, /M11\.9 1\.4/, '图标必须是官方 edit-outline 的 path 前缀（铅笔）')
+  assert.doesNotMatch(icon, /M13\.0762 1\.37207/, '不能复用分叉图标（BranchIcon 几何）')
+  assert.doesNotMatch(icon, /IconCopyOutlineRegular/, '不能是复制图标')
+  assert.doesNotMatch(icon, /M2\.5 8a5\.5 5\.5 0 1 0 1\.6-3\.9/, '不能是时钟/回撤图标')
 })
 
 test('0.23 动作行顺序：回撤 → 编辑（分叉让位官方）', () => {

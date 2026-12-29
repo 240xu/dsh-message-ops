@@ -203,7 +203,6 @@
       'panel.purgedForced': '已强制删除（无需重启宿主）',
       'panel.expires': '到期',
       'panel.busy': '处理中…',
-      'panel.purgedDirect': '已永久删除（未进入回收站）',
       // 0.79.0：pending steering（next-step 队列）气泡的撤回入口（官方 QueueDock 只覆盖 next-turn）。
       'pending.withdraw': '撤回',
       'pending.withdrawHint': '撤回这条尚未发送的插话（不会写入会话日志）',
@@ -410,7 +409,6 @@
       'panel.purgedForced': 'Force-deleted (no host restart needed)',
       'panel.expires': 'expires',
       'panel.busy': 'Working…',
-      'panel.purgedDirect': 'Permanently deleted (not moved to trash)',
       'pending.withdraw': 'Withdraw',
       'pending.withdrawHint': 'Withdraw this pending message before it is sent (does not edit the session log)',
       'pending.withdrawing': 'Withdrawing…',

@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.27
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.28
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,14 +50,14 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.27**：修复代码审查发现——`sessionsPathEscapeProblem` 精确路径包含判断（不误判 `..proj` 等根内名称）并要求
-> 已存在目标必须为真实目录（普通文件/FIFO 目标 purge/restore 409 保留）；`runBatches` 单在途保护覆盖尾部 `/list` 刷新；
-> 新增 4 条回收站边界测试 + 1 条批量刷新窗口测试。详见
-> [验证报告](docs/verification/2026-12-29-0.80.27-review-fixes.md)。
+> **最新版本 0.80.28**：图标/UI 显示修复——搜索图标改 currentColor SVG（去除硬编码灰 data-URI，深浅主题跟随）、
+> 会话头 `OpsButton` 改 `label-secondary` 与宿主一致、贴条图标统一 14px+aria-hidden、动作行 SVG 共享常量+aria-hidden、
+> 删除 manager 死图标并复用 `CopyIcon`；代码质量修复 CLI 脚本错误捕获与未使用 import、README `bench:derive` 命令。
+> 详见 [验证报告](docs/verification/2026-12-29-0.80.28-icons-quality.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.27 验证报告](docs/verification/2026-12-29-0.80.27-review-fixes.md)。
-> 版本摘要按版本倒序 → [0.80.27](#08027-变更摘要) · [0.80.26](#08026-变更摘要) · [0.80.25](#08025-变更摘要) · [0.80.24](#08024-变更摘要) · [0.80.23](#08023-变更摘要) · [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.28 验证报告](docs/verification/2026-12-29-0.80.28-icons-quality.md)。
+> 版本摘要按版本倒序 → [0.80.28](#08028-变更摘要) · [0.80.27](#08027-变更摘要) · [0.80.26](#08026-变更摘要) · [0.80.25](#08025-变更摘要) · [0.80.24](#08024-变更摘要) · [0.80.23](#08023-变更摘要) · [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -205,7 +205,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Wind
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.27
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.28
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -279,7 +279,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.27
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.28
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2321,7 +2321,7 @@ applyScriptLive`），replace 语义由 `applySurfaceReplace` 唯一拥有。旧
 基准：`npm run bench:incremental`（离线合成事件，可复现增量派生成本）；CI 每次在
 Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5ms / restore 批 1.9ms，
 全量重算 49ms 是增量合并的 14.4×）。冷读路径的组件成本可用
-`npm run bench:derive -- <会话日志路径>`（需设 `DSH_HOME`）复现。
+`npm run bench -- <会话日志路径>`（需设 `DSH_HOME`）复现。
 
 0.48.0 摘要生成改为「边扫描边折叠、凑满上限即停」：`listMessages` 在 20k 事件 / 9.1MB
 文本的会话上从 **132ms → 43ms**，冷 `/messages` 从 528ms → 473ms；新旧实现逐字符等价
@@ -2359,6 +2359,28 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.28 变更摘要
+
+- **图标/UI 显示修复**：
+  - 搜索框图标由硬编码 `#8b8b90` data-URI 改为 `.mopsSearchField` 内的内联 SVG（`.mopsSearchIcon`，`currentColor` +
+    `label-secondary`），深/浅主题跟随；移除 `.mopsSearch` background-image。
+  - 会话头 `OpsButton` `color` 由 `label-tertiary` 改为 `label-secondary`，与相邻宿主图标按钮（#61666b）一致。
+  - 回撤贴条恢复图标 15×15 → 14×14，并加 `aria-hidden`/`focusable=false`。
+  - `80-inject.js` 的 revert/edit SVG 收敛为 `REVERT_ICON_SVG`/`EDIT_ICON_SVG` 共享常量（统一 `aria-hidden="true"`），
+    移除重复内联字符串；槽与 DOM 注入共用同一常量。
+  - manager client 删除未使用死图标 `ICON_TRASH`/`ICON_CHECK`/`TrashIcon`/`CheckIcon`；行内复制 SVG 改用
+    `CopyIcon size=12`；`10-i18n.js` 清理无引用 `panel.purgedDirect`（`panel.all` 保留，`t('panel.'+key)` 动态使用）。
+  - 新增 `client-icons-0.80.28.test.js`（6 条：搜索图标 currentColor/no data-URI、OpsButton 色、贴条图标 14+aria、
+    共享 SVG 常量、manager 死图标/复制复用、i18n 清理）；更新 `pencil-edit-overlay.test.js` 兼容共享常量。
+- **代码质量检查修复**：`scripts/update-ci-host-lockfiles.mjs` 捕获参数解析/执行异常（一行错误 + exit 2/1，不再裸堆栈）；
+  删除 `src/index.js`（`liveAgentOf`/`pendingRestoreTurns`/`resolveDeleteConfirmation`）与 `session-data.js`（`rm`）未使用
+  import（新增 `code-quality-28.test.js` 4 条含未使用 import 静态扫描）；README `npm run bench:derive`（不存在）
+  更正为 `npm run bench --`。
+- **真机审查（0.3 浅色桌面）**：用户消息行 `.mopsUserRevert`/`.mopsUserEdit` 各 1（无双图标），均 28×28、SVG 14×14、
+  与宿主 Copy 同排对齐、aria-label/title 完整；面板标签/搜索/chips/详情正常；发现的头部按钮偏淡（label-tertiary）与
+  搜索图标硬编码色已修。深色/375×812/0.4/贴条/编辑器/回收站/manager 真机视觉留待后续批次。
+- 全量测试 2084 pass / 0 fail / 0 skip；`verify:i18n` warning 6→5（`panel.purgedDirect` 移除）。
 
 ## 0.80.27 变更摘要
 

@@ -922,7 +922,7 @@
             { className: 'mopsRdIcon' },
             React.createElement(
               'svg',
-              { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none' },
+              { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true', focusable: 'false' },
               React.createElement('path', {
                 d: 'M2.5 8a5.5 5.5 0 1 0 1.6-3.9',
                 stroke: 'currentColor',

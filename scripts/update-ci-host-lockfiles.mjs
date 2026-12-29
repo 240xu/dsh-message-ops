@@ -104,7 +104,13 @@ function updateLeg(leg, { registry, proxy }) {
   console.log(`updated .github/ci-host/${leg}/package-lock.json`)
 }
 
-const args = parseArgs(process.argv.slice(2))
+let args
+try {
+  args = parseArgs(process.argv.slice(2))
+} catch (error) {
+  console.error(`update-ci-host-lockfiles: ${error.message}`)
+  process.exit(2)
+}
 if (args.help) {
   console.log('usage: node scripts/update-ci-host-lockfiles.mjs [--leg <leg>]... [--registry <url>] [--proxy <url>]')
   process.exit(0)
@@ -121,6 +127,11 @@ for (const leg of legs) {
     process.exit(1)
   }
 }
-for (const leg of legs) {
-  updateLeg(leg, args)
+try {
+  for (const leg of legs) {
+    updateLeg(leg, args)
+  }
+} catch (error) {
+  console.error(`update-ci-host-lockfiles: ${error.message}`)
+  process.exit(1)
 }

@@ -2159,7 +2159,20 @@
                   React.createElement(
                     'div',
                     { className: 'mopsSearchRow' },
-                    React.createElement('input', {
+                    React.createElement(
+                      'div',
+                      { className: 'mopsSearchField' },
+                      React.createElement(
+                        'span',
+                        { className: 'mopsSearchIcon', 'aria-hidden': 'true' },
+                        React.createElement(
+                          'svg',
+                          { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true', focusable: 'false' },
+                          React.createElement('circle', { cx: 7, cy: 7, r: 4.5, stroke: 'currentColor', strokeWidth: 1.3 }),
+                          React.createElement('path', { d: 'M10.5 10.5L14 14', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' }),
+                        ),
+                      ),
+                      React.createElement('input', {
                       ref: searchRef,
                       className: 'mopsSearch',
                       value: query,
@@ -2187,6 +2200,7 @@
                         if (listRef.current) listRef.current.scrollTop = 0
                       },
                     }),
+                    ),
                   ),
                   React.createElement(
                     'div',
