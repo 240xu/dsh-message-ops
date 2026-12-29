@@ -21,8 +21,37 @@ function clauses(range) {
   return String(range ?? '').split('||').map(part => part.trim()).filter(Boolean)
 }
 
-test('engines.dsh 同时覆盖 0.3 与 0.4，node 下界保持不变', () => {
-  assert.equal(manifest.engines?.node, '>=23.5')
+/** 仅用于本测试的 Node engines 判定：支持 `^X.Y.Z` 与 `>=X.Y.Z` 两种子句。 */
+function satisfiesNode(range, version) {
+  const v = version.split('.').map(Number)
+  const cmp = (a, b) => {
+    for (let i = 0; i < 3; i++) {
+      if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) - (b[i] ?? 0)
+    }
+    return 0
+  }
+  return String(range)
+    .split('||')
+    .map(part => part.trim())
+    .filter(Boolean)
+    .some(clause => {
+      if (clause.startsWith('>=')) return cmp(v, clause.slice(2).split('.').map(Number)) >= 0
+      if (clause.startsWith('^')) {
+        const base = clause.slice(1).split('.').map(Number)
+        return v[0] === base[0] && cmp(v, base) >= 0
+      }
+      return false
+    })
+}
+
+test('engines.dsh 同时覆盖 0.3 与 0.4；engines.node 覆盖含 zstd 的版本且排除 23.0–23.7', () => {
+  assert.equal(manifest.engines?.node, '^22.15.0 || >=23.8.0')
+  for (const version of ['22.15.0', '22.20.0', '22.24.0', '23.8.0', '23.9.1', '24.0.0', '24.22.3']) {
+    assert.equal(satisfiesNode(manifest.engines.node, version), true, `Node ${version} 应被 engines.node 接受`)
+  }
+  for (const version of ['22.14.9', '23.0.0', '23.7.9']) {
+    assert.equal(satisfiesNode(manifest.engines.node, version), false, `Node ${version} 缺 zstd，应被 engines.node 拒绝`)
+  }
   assert.equal(typeof manifest.engines?.dsh, 'string', 'engines.dsh 必须存在，0.4 兼容闸以它为准')
   const parts = clauses(manifest.engines.dsh)
   assert.ok(parts.includes('^0.3.0-alpha.1'), `engines.dsh 必须包含 ^0.3.0-alpha.1：${manifest.engines.dsh}`)

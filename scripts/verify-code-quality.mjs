@@ -13,6 +13,12 @@
  *                  它们由生成物 `src/client.js` 的语法检查兜底（构建漂移另有测试锁）。
  *   - unused-import `src/**` 静态 import 的本地绑定在代码/模板插值中至少被引用一次；
  *                  注释与普通字符串里的同名文字不算引用；副作用 import 不检查。
+ *                  同一规则也覆盖 `scripts/**` 与 `bench/**`（不含测试夹具字符串）。
+ *   - unused-declaration
+ *                  非导出的顶层 `const/let/function` 在整个扫描集中无任何引用
+ *                  （排除声明自身；导出、跨文件引用、模板插值、对象简写都算引用）。
+ *                  不扫客户端源片段（`src/client/*.js`、`src/merged/<name>/client.js`）：
+ *                  片段会拼进同一作用域，且有并行改动，按单文件判定易误报。
  *   - no-debugger    禁止 `debugger` 语句。
  *   - todo-marker    注释中不得残留遗留任务标记。
  *   - no-tmp-path    `src/**` 不得硬编码 `/tmp/` 路径。
@@ -45,7 +51,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { tokenize } from './lib/scan-js.mjs'
+import { tokenize, tokenDepths } from './lib/scan-js.mjs'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -288,6 +294,109 @@ function checkUnusedImports(rel, tokens, errors) {
         line: binding.line,
         rule: 'unused-import',
         message: `未使用的 import：${binding.name}`,
+        severity: 'error',
+      })
+    }
+  }
+}
+
+/** 声明前 3 个 token 内出现 `export` 即视为导出（覆盖 default/async 组合）。 */
+function isExportedDeclaration(tokens, index) {
+  for (let j = index - 1, steps = 0; steps < 3 && j >= 0; steps++, j--) {
+    const tk = tokens[j]
+    if (tk.type !== 'id') return false
+    if (tk.value === 'export') return true
+    if (tk.value !== 'default' && tk.value !== 'async') return false
+  }
+  return false
+}
+
+/**
+ * 收集顶层简单声明：`const/let NAME = ...` 与 `function NAME(...)`。
+ * 跳过长解构、匿名/具名函数表达式与导出声明（保守策略，避免误报）。
+ */
+function collectTopLevelDeclarations(rel, tokens, depths) {
+  const declarations = []
+  for (let i = 0; i < tokens.length; i++) {
+    const tk = tokens[i]
+    if (tk.type !== 'id' || depths[i] !== 0) continue
+    if (tk.value === 'const' || tk.value === 'let') {
+      if (isExportedDeclaration(tokens, i)) continue
+      const name = tokens[i + 1]
+      const after = tokens[i + 2]
+      if (!name || name.type !== 'id') continue
+      if (!after || after.type !== 'punct' || !['=', ';', ','].includes(after.value)) continue
+      declarations.push({ rel, name: name.value, line: name.line, index: i + 1 })
+      continue
+    }
+    if (tk.value !== 'function') continue
+    if (isExportedDeclaration(tokens, i)) continue
+    const prev = tokens[i - 1]
+    if (prev && prev.type === 'punct' && prev.value !== '}' && prev.value !== ';') continue
+    if (prev && prev.type === 'id' && prev.value === 'async') {
+      const beforeAsync = tokens[i - 2]
+      if (beforeAsync && beforeAsync.type === 'punct' && beforeAsync.value !== '}' && beforeAsync.value !== ';') {
+        continue
+      }
+    }
+    let j = i + 1
+    if (tokens[j] && tokens[j].type === 'punct' && tokens[j].value === '*') j++
+    const name = tokens[j]
+    const paren = tokens[j + 1]
+    if (!name || name.type !== 'id') continue
+    if (!paren || paren.type !== 'punct' || paren.value !== '(') continue
+    declarations.push({ rel, name: name.value, line: name.line, index: j })
+  }
+  return declarations
+}
+
+/** 全仓标识符使用表：每个文件的计数 + 名字出现过的文件集合（模板插值按标识符词法展开）。 */
+function collectIdentifierUsage(sources) {
+  const fileCounts = new Map()
+  const filesByName = new Map()
+  for (const [rel, entry] of sources) {
+    const counts = new Map()
+    const add = name => {
+      counts.set(name, (counts.get(name) ?? 0) + 1)
+      let files = filesByName.get(name)
+      if (!files) {
+        files = new Set()
+        filesByName.set(name, files)
+      }
+      files.add(rel)
+    }
+    for (const tk of entry.tokens) {
+      if (tk.type === 'id') add(tk.value)
+      else if (tk.type === 'tmpl') {
+        for (const match of tk.value.matchAll(/[A-Za-z_$][\w$]*/g)) add(match[0])
+      }
+    }
+    fileCounts.set(rel, counts)
+  }
+  return { fileCounts, filesByName }
+}
+
+function checkUnusedDeclarations(sources, errors) {
+  const { fileCounts, filesByName } = collectIdentifierUsage(sources)
+  for (const [rel, entry] of sources) {
+    if (isClientSource(rel)) continue
+    const depths = tokenDepths(entry.tokens)
+    for (const decl of collectTopLevelDeclarations(rel, entry.tokens, depths)) {
+      const ownReferences = (fileCounts.get(rel)?.get(decl.name) ?? 0) - 1
+      if (ownReferences > 0) continue
+      let referencedElsewhere = false
+      for (const other of filesByName.get(decl.name) ?? []) {
+        if (other !== rel) {
+          referencedElsewhere = true
+          break
+        }
+      }
+      if (referencedElsewhere) continue
+      errors.push({
+        file: rel,
+        line: decl.line,
+        rule: 'unused-declaration',
+        message: `未使用的顶层声明：${decl.name}`,
         severity: 'error',
       })
     }
@@ -607,8 +716,8 @@ export async function scanCodeQuality(options = {}) {
     if (!entry) continue
     const { rel } = file
     const { text, tokens } = entry
+    checkUnusedImports(rel, tokens, errors)
     if (rel.startsWith('src/')) {
-      checkUnusedImports(rel, tokens, errors)
       checkTmpPaths(rel, tokens, errors)
       checkEvalUsage(rel, tokens, errors)
       checkConsoleLog(rel, tokens, errors)
@@ -620,6 +729,7 @@ export async function scanCodeQuality(options = {}) {
     checkTodoMarkers(rel, text, errors)
     collectTrashPathDefinitions(rel, tokens, trashPathDefinitions)
   }
+  checkUnusedDeclarations(sources, errors)
   checkTrashPathDuplicates(trashPathDefinitions, warnings)
 
   const syntaxViolations = await syntaxPromise
@@ -664,7 +774,7 @@ export function formatQualityReport(report) {
 const HELP = [
   'usage: node scripts/verify-code-quality.mjs [--root <dir>] [--json] [--help]',
   '',
-  'rules: syntax, unused-import, no-debugger, todo-marker, no-tmp-path, no-eval,',
+  'rules: syntax, unused-import, unused-declaration, no-debugger, todo-marker, no-tmp-path, no-eval,',
   '       no-console-log, svg-data-uri, svg-aria-hidden, i18n-dead-key,',
   '       i18n-missing-key, dead-icon-constant, trash-path-duplicate (warning)',
   'exit:  0 ok (warnings allowed), 1 lint errors, 2 usage error',

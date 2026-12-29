@@ -4,6 +4,8 @@
  * 锁住门禁「能抓真问题、不误报合法写法」：
  *  - 当前仓库扫描 0 error（warning 不失败）；
  *  - 未使用 import（注释/字符串不算引用；默认/命名/别名/命名空间/模板插值/副作用 import）；
+ *  - scripts/** 与 bench/** 同样做未使用 import 检查；
+ *  - 未使用顶层 const/let/function（导出/跨文件引用/模板插值/简写等不误报）；
  *  - debugger / TODO / 硬编码 /tmp/ / eval / new Function / 裸 console.log；
  *  - 客户端 CSP 卫生（data:image/svg+xml、SVG 缺 aria-hidden）；
  *  - i18n 死键 panel.purgedDirect、保留 panel.all；
@@ -63,7 +65,7 @@ import { templated } from './t.js'
 
 export const value = [fs.constants, renamed, ns.x, \`\${templated}\`]
 // deadImport unusedNamed 只出现在注释里
-const words = 'deadImport unusedNamed'
+export const words = 'deadImport unusedNamed'
 `,
     'src/dep.js': 'export const used = 1\nexport const unusedNamed = 2\n',
     'src/ns.js': 'export const x = 1\n',
@@ -74,6 +76,58 @@ const words = 'deadImport unusedNamed'
   assert.deepEqual(report.errors.map(v => v.file), ['src/mod.js', 'src/mod.js'])
   assert.match(report.errors[0].message, /\bdeadImport\b/)
   assert.match(report.errors[1].message, /\bunusedNamed\b/)
+})
+
+test('未使用 import 扫描覆盖 scripts/** 与 bench/**', async () => {
+  const root = makeFixture({
+    'scripts/tool.mjs': `import path from 'node:path'
+import { used } from './dep.mjs'
+export const value = used
+`,
+    'scripts/dep.mjs': 'export const used = 1\n',
+    'bench/bench.mjs': `import fs from 'node:fs'
+const x = 1
+console.warn(x)
+`,
+  })
+  const report = await scanCodeQuality({ root })
+  assert.deepEqual(rulesOf(report).sort(), ['unused-import', 'unused-import'])
+  assert.deepEqual(report.errors.map(v => v.file).sort(), ['bench/bench.mjs', 'scripts/tool.mjs'])
+  assert.ok(report.errors.some(v => v.message.includes('path')))
+  assert.ok(report.errors.some(v => v.message.includes('fs')))
+})
+
+test('未使用顶层声明：检出确无引用的 const/let/function，不误报导出/跨文件/模板/简写', async () => {
+  const root = makeFixture({
+    'src/mod.js': `const deadConst = 1
+let deadLet = 2
+function deadFn() {}
+const usedConst = 3
+let usedLet = 4
+function usedFn() {}
+export const exportedConst = 5
+export function exportedFn() {}
+export async function exportedAsync() {}
+export default function exportedDefault() {}
+const exportedLater = 10
+export { exportedLater }
+const crossFile = 6
+const templated = 7
+const shorthand = 9
+export const out = [usedConst, usedLet, usedFn(), \`x \${templated}\`, { shorthand }]
+// deadConst 只出现在注释里
+export const words = 'deadLet deadFn'
+`,
+    'scripts/use.mjs': 'export const seen = crossFile\n',
+  })
+  const report = await scanCodeQuality({ root })
+  assert.deepEqual(rulesOf(report), ['unused-declaration', 'unused-declaration', 'unused-declaration'])
+  assert.deepEqual(report.errors.map(v => v.file), ['src/mod.js', 'src/mod.js', 'src/mod.js'])
+  assert.deepEqual(report.errors.map(v => v.message), [
+    '未使用的顶层声明：deadConst',
+    '未使用的顶层声明：deadLet',
+    '未使用的顶层声明：deadFn',
+  ])
 })
 
 test('debugger / TODO / /tmp/ / eval / new Function / 裸 console.log 均被检出', async () => {

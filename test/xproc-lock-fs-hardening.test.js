@@ -159,6 +159,7 @@ test('symlink 锁文件：不跟随、不删除 symlink 或目标，按锁忙 fa
   const dead = await exitedChildPid()
   const victimText = JSON.stringify(lockRecord({ pid: dead, token: 'badbadba' }))
   fs.writeFileSync(victim, victimText)
+  const victimMode = modeOf(victim)
   fs.symlinkSync(victim, lockPath)
 
   let ran = false
@@ -174,7 +175,7 @@ test('symlink 锁文件：不跟随、不删除 symlink 或目标，按锁忙 fa
   assert.equal(fs.lstatSync(lockPath).isSymbolicLink(), true, 'symlink 本身不得被删除或替换')
   assert.equal(fs.readlinkSync(lockPath), victim)
   assert.equal(fs.readFileSync(victim, 'utf8'), victimText, 'symlink 目标文件不得被改写或删除')
-  assert.equal(modeOf(victim), 0o644, '不得对目标执行 chmod')
+  assert.equal(modeOf(victim), victimMode, '不得对目标执行 chmod')
 })
 
 test('symlink 抢占声明 .steal：不跟随、不重命名、不删除，陈旧锁保持原样', async () => {

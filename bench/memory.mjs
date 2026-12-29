@@ -159,7 +159,6 @@ if (!found) {
 }
 process.env.DSH_HOME = home
 // 超大夹具只跑单份：复制 6 份 100MB+ 派生结果不是「缓存压力」而是自杀。
-const copyCount = Number(argOf('copies') || 6)
 const guardCopies = !argv.includes('--force') && found.size && found.size > 64 * 1024 * 1024
 
 const sessionId = found.sessionId

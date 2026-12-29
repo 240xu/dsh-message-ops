@@ -2,10 +2,10 @@
     //
     // 面板的回收站 Tab 与回收站快捷入口都管理同一批回收站条目。这里只放共用的事实
     // 与动作，状态机各自持有：
-    //   · 界面偏好（目前只有“回收站入口显示位置”）的读写与缓存；
-    //   · 回收站条目的读 / 恢复 / 永久删除（含 force）三个网络出口；
+    //   · 界面偏好（目前只有“回收站入口显示位置”）的读取与缓存；
+    //   · 回收站条目的读取 / 永久删除（含 force）网络出口（恢复由面板内 `restoreEntry` 直发 POST）；
     //   · `TrashRows` 纯渲染：行标题、到期/状态注记、恢复与永久删除按钮（两击确认）。
-    // 面板把它当渲染器；设置分区把它当列表本体 —— 文案与 a11y 名称不会漂成两套。
+    // 面板与侧栏/浮层入口共用这套事实层 —— 文案与 a11y 名称不会漂成两套。
 
     /** 三个显示位置（与服务端 `src/prefs.js` 的枚举同源；`settings` 仅作旧值兼容）。 */
     var TRASH_LOCATIONS = ['settings', 'sidebar', 'floating']
@@ -28,11 +28,6 @@
     function normalizeTrashLocation(value) {
       if (!value || TRASH_LOCATIONS.indexOf(value) < 0) return null
       return value === 'settings' ? 'floating' : value
-    }
-
-    /** 当前偏好（同步读缓存；组件用 `useUiPrefs()` 订阅变化）。 */
-    function uiPrefs() {
-      return __uiPrefs
     }
 
     /** 偏好是否已经完成首次读取（组件据此决定要不要按默认值提前拉取回收站）。 */
@@ -65,20 +60,6 @@
       } finally {
         if (__uiPrefsInflight === request) __uiPrefsInflight = null
       }
-    }
-
-    /** 写偏好（POST /prefs）；成功后更新缓存并广播失效（其它标签页/胶囊跟着换位置）。 */
-    async function saveUiPrefs(patch) {
-      const r = await postWithLockRetry('/api/message-ops/prefs', patch)
-      if (!r.ok) throw opsError(r.status, r.data)
-      const next = r.data && r.data.prefs
-      const location = next ? normalizeTrashLocation(next.trashLocation) : null
-      if (location !== null) {
-        __uiPrefs = { v: 1, trashLocation: location }
-      }
-      __uiPrefsLoaded = true
-      emitChanged({ kind: 'prefs' })
-      return __uiPrefs
     }
 
     /** 订阅偏好变化（本页事件 + 其它标签页广播），返回当前偏好。 */
@@ -159,18 +140,13 @@
       return out
     }
 
-    /** POST restore；返回 readOpsJson 结果（调用方判 `ok`）。 */
-    function postRestoreEntry(trashId) {
-      return postWithLockRetry('/api/message-ops/session/restore', { trashId })
-    }
-
     /** POST purge；`force` 只在宿主仍加载着会话时使用（删整个会话目录，不可撤销）。 */
     function postPurgeEntry(trashId, options) {
       const body = options && options.force === true ? { trashId, force: true } : { trashId }
       return postWithLockRetry('/api/message-ops/session/purge', body)
     }
 
-    /** 回收站计数与条目：面板/设置分区/胶囊共用同一套读取与失效订阅。 */
+    /** 回收站计数与条目：面板/侧栏入口/胶囊共用同一套读取与失效订阅。 */
     // ── 0.80.3（P2-8）：共享条目存储 ────────────────────────────────────────
     // 旧实现每个挂载的 hook 各自拉一次 `/session/trash`、各自挂 5 分钟一次性定时器；
     // 回收站胶囊与侧栏入口同时挂载 → 双份请求。同时入口组件即使当前位置不匹配，

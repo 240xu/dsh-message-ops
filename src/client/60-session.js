@@ -554,24 +554,6 @@
       }
     }
 
-    /** 元素是否位于宿主聊天 composer 区域（稳定属性优先）。 */
-    function isComposerRegion(el) {
-      let node = el
-      while (node && node.nodeType === 1) {
-        if (node.hasAttribute) {
-          if (
-            node.hasAttribute('data-composer-seat') ||
-            node.hasAttribute('data-composer') ||
-            node.hasAttribute('data-conversation-content')
-          ) {
-            return true
-          }
-        }
-        node = node.parentElement
-      }
-      return false
-    }
-
     /** 元素是否可作为 composer 回焦目标（textarea 或 contenteditable 输入区）。 */
     function isComposerInputElement(el) {
       const tag = String(el.tagName || '').toUpperCase()

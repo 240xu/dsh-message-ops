@@ -4,8 +4,8 @@
  * DSH 的 JSONL 持久化格式：一份会话日志 = 多个独立 zstd 帧的串联，
  *   帧 0 = 恰好一行 session header JSON（以 \n 结尾，帧带 checksum）
  *   之后每帧 = 一批以 \n 分隔的事件行（NDJSON）
- * 回写 = 重排帧：header 帧 + 事件帧。node:zlib 自 Node 23.5 起暴露
- * zstdCompressSync / zstdDecompressSync，零依赖即可压缩/解压，
+ * 回写 = 重排帧：header 帧 + 事件帧。node:zlib 自 Node 22.15 / 23.8 起暴露
+ * zstdCompressSync / zstdDecompressSync（^22.15.0 || >=23.8.0），零依赖即可压缩/解压，
  * Windows / Termux / Linux 行为一致。旧格式 session.jsonl.zstd（单帧
  * 整文件）读取走同一帧扫描路径，单帧等效于解压整份。
  * @module dsh-message-ops/session-file

@@ -65,7 +65,9 @@ test('面板写入口：503 → 一次 600ms 退避重试，最终用本地化�
   // 0.68.0：+2 —— 批量删除、一键清空回收站 = 13；0.68.1：+1 批量还原 = 14。
   // 0.74.0：侧栏删除对话框移除（它的 1 个写入口随之消失）。
   // 0.80.3：+3 —— 贴条 restore（1）+ discard（1）+ /redo 的 /restore（1）= 17。
-  assert.equal((flatBundleFor503.match(/postWithLockRetry\(/g) || []).length, 17, '写入口必须全部走 postWithLockRetry（面板 4 + 偏好 1 + 回收站 2 + stage 3 + stage 回退 1 + 批量/清空 2 + 批量还原 1 + 贴条/redo restore 3）')
+  // 0.80.32：-2 —— 删除零引用的 saveUiPrefs（偏好保存）与 postRestoreEntry（共享恢复；
+  // 面板内恢复一直直发 POST）= 15。
+  assert.equal((flatBundleFor503.match(/postWithLockRetry\(/g) || []).length, 15, '写入口必须全部走 postWithLockRetry（面板 4 + stage 3 + stage 回退 1 + 批量/清空 2 + 批量还原 1 + 贴条/discard/redo restore 3 + 侧栏 1）')
   // 0.68.2：这些出口改成**多行**调用（第三个参数 opId），按 URL 片段断言即可。
   for (const stageUrl of ["'/api/message-ops/stage'", "'/api/message-ops/stage/commit'", "'/api/message-ops/stage/cancel'"]) {
     assert.ok(flatBundleFor503.includes(stageUrl), stageUrl + ' 必须存在且有写出口')

@@ -1,15 +1,5 @@
     // ══ 80-inject · DOM 注入：用户消息动作行 / 可见性 / 扫描 ══
 
-    // --- 侧栏行菜单注入（DOM 级，同 session-delete 模式） ------------------------
-
-    function findOpenSessionRow() {
-      var rows = document.querySelectorAll('[class*=sessionRow]')
-      for (var i = 0; i < rows.length; i++) {
-        if (String(rows[i].className || '').indexOf('menuOpen') >= 0) return rows[i]
-      }
-      return null
-    }
-
     // --- 0.7.0 用户消息「回滚」按钮（DOM 注入，挂在官方动作行内）-------------------
     // 官方用户消息的动作行 = .xzv4MW_actions（含 Copy，height28，位于消息下方 16px），
     // 可见性由宿主 [data-actions-reveal] 控制。把按钮 append 进该行、与 Copy 同级同层，

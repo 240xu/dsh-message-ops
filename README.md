@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.32
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.33
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,15 +50,14 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.32**：代码整洁性与静态质量门禁——新增 `npm run verify:quality`（63 文件 0 error/0 warning：语法、
-> 未使用 import、debugger/TODO、/tmp、eval、裸 console.log、SVG data-URI/aria-hidden、i18n 死 key、死图标、TRASH_PATH
-> 重复）；拆分复用 `http-body.js`/`private-dir.js`，统一 `sourceExpansionBudgetError`/`purgedChildrenNote`，删除死 helper/
-> 导入/重复 JSDoc，`TRASH_PATH` 改名 `TRASH_FILL_PATH`；新增 9 条门禁测试。详见
-> [验证报告](docs/verification/2026-12-29-0.80.32-cleanliness-gate.md)。
+> **最新版本 0.80.33**：`engines.node` 对齐真实 zstd 最低版本 `^22.15.0 || >=23.8.0`（Node 22.15/23.8 引入 zstd，
+> 排除 23.0–23.7；README/session-file/test 同步）；`verify:quality` 扩展到 scripts/bench 未使用 import 并新增
+> `unused-declaration` 规则（抓到 `bench/memory.mjs copyCount` 死声明）；客户端删除 6 个零引用死 helper 与过时注释。
+> 详见 [验证报告](docs/verification/2026-12-29-0.80.33-engines-deadcode-gate.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.32 验证报告](docs/verification/2026-12-29-0.80.32-cleanliness-gate.md)。
-> 版本摘要按版本倒序 → [0.80.32](#08032-变更摘要) · [0.80.31](#08031-变更摘要) · [0.80.30](#08030-变更摘要) · [0.80.29](#08029-变更摘要) · [0.80.28](#08028-变更摘要) · [0.80.27](#08027-变更摘要) · [0.80.26](#08026-变更摘要) · [0.80.25](#08025-变更摘要) · [0.80.24](#08024-变更摘要) · [0.80.23](#08023-变更摘要) · [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.33 验证报告](docs/verification/2026-12-29-0.80.33-engines-deadcode-gate.md)。
+> 版本摘要按版本倒序 → [0.80.33](#08033-变更摘要) · [0.80.32](#08032-变更摘要) · [0.80.31](#08031-变更摘要) · [0.80.30](#08030-变更摘要) · [0.80.29](#08029-变更摘要) · [0.80.28](#08028-变更摘要) · [0.80.27](#08027-变更摘要) · [0.80.26](#08026-变更摘要) · [0.80.25](#08025-变更摘要) · [0.80.24](#08024-变更摘要) · [0.80.23](#08023-变更摘要) · [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -201,12 +200,13 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 > 不构成 npm 安装的许可。
 
 运行时只使用 Node 内建模块（`node:fs` / `node:zlib` / `node:path` / `node:url`；
-zstd 压缩走 `zlib.zstdCompressSync`，需 **Node ≥ 23.5**，Termux 与 Windows 通用）。
+zstd 压缩走 `zlib.zstdCompressSync`，需 **Node `^22.15.0 || >=23.8.0`**
+（zstd 于 Node 22.15.0 / 23.8.0 引入，23.0–23.7 不可用；CI 覆盖 Node 22/24），Termux 与 Windows 通用）。
 0.77.0 把 manager/delete 的源码并入本包，不再有额外的 npm 插件依赖。
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.32
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.33
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -280,7 +280,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.32
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.33
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2317,7 +2317,7 @@ applyScriptLive`），replace 语义由 `applySurfaceReplace` 唯一拥有。旧
 | 0.46.1 | 围栏在 `admit` 抛隔离错误时降级到静态围栏（不再全站 401） |
 | 0.47.1 | 新增 `config.trustedHosts`：0.2.3 + `inject=[]` 时部署方可显式声明可信 Host（同源 + BrowserAuth cookie 条件不放宽），非回环站点重新可用 |
 
-当前规模：**744 tests / 740 pass / 4 skip / 0 todo / 0 fail**（`npm test`）。
+0.47.1 时规模：**744 tests / 740 pass / 4 skip / 0 todo / 0 fail**（`npm test`）。
 
 基准：`npm run bench:incremental`（离线合成事件，可复现增量派生成本）；CI 每次在
 Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5ms / restore 批 1.9ms，
@@ -2361,16 +2361,43 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
 
+## 0.80.33 变更摘要
+
+- **engines.node 对齐**：官方发布说明 Node 23.8.0 / 22.15.0 引入 `zlib` zstd（PR #52100），v22 zlib 文档标注常量
+  `Added in: v22.15.0`；`package.json` 由 `>=23.5` 改为 `^22.15.0 || >=23.8.0`（覆盖 Node 22.15+ 与 23.8+，排除缺
+  zstd 的 23.0–23.7，与 CI 22/24 矩阵一致）；README 运行时要求与 `src/session-file.js` 头注释同步；`package-compat-range`
+  测试增加 semver 判定（22.15/22.20/22.24/23.8/23.9/24.0/24.22 接受，22.14.9/23.0/23.7.9 拒绝）。本地 Node22.20/24
+  zstd 压缩+解压 roundtrip 实测通过。
+- **质量门禁扩展**：`verify:quality` 的 unused-import 覆盖全部扫描文件（src+scripts+bench）；新增
+  `unused-declaration`（非导出、本文件/跨文件零引用且非模板/简写/导出的顶层 const/let/function）并抓到删除
+  `bench/memory.mjs` 死声明 `copyCount`（实际使用 `requestedCopies`）；门禁测试 9→11；当前 63 files 0 error/0 warning，
+  约 1.6s；Node22.20 测试通过。README 两处“当前规模”改为历史版本口径。
+- **客户端死代码清理**：删除全仓零调用 `roleCode`（20-host-state）、`isComposerRegion`（60-session）、
+  `findOpenSessionRow`（80-inject）、`uiPrefs`/`saveUiPrefs`/`postRestoreEntry`（87-trash-shared）及已移除设置分区的
+  过时注释；`client-lock-busy` postWithLockRetry 调用计数 17→15；新增 `client-clean-33.test.js`（2 条，锁死 helper 不复活
+  与保留接缝）；客户端 643 pass。保留 `focusComposer`（测试真执行/文档引用）、`.mopsRow`/`.mopsSearch` 基础+覆盖样式
+  （属性互补非重复）、merged 两个独立 IIFE 的重复 helper（共享需改构建契约，收益低）。
+- **测试稳健性**：`xproc-lock-fs-hardening` symlink 用例原硬编码目标 0644，本轮运行环境实际 umask 0 导致文件 0666
+  误报；改为记录写入时 mode 并与操作后比较（不执行 chmod），9/9 pass。
+- 残余：测试文件仍有约 60 处历史未使用 import 与少量可疑顶层常量未清理（fixture/客户端测试混杂）；门禁未扫客户端片段
+  （由生成物 build-sync 保障）；Node 22.15–22.19 未本地实测（依据官方发布说明）。
+- 集成全量 **2109 tests / 0 fail / 0 skip**（约 65.7s）。
+
 ## 0.80.32 变更摘要
 
 - **静态代码质量门禁**：新增 `scripts/verify-code-quality.mjs`（零外部依赖，仅 Node 标准库 + 现有 scan-js 词法扫描器）与
   `npm run verify:quality`；支持 `--root/--json/--help`，退出码 0 通过/1 error/2 参数错；扫描 `src/**`、`scripts/**`、
   `bench/**` 63 文件（排除生成物 client.js/86-merged-clients.js）；规则：独立模块语法（node --check）、未使用 import
-  （词法跳注释/字符串，覆盖 default/named/alias/namespace/template）、无 debugger/TODO 注释/运行时 eval/new Function/
+  （词法跳注释/字符串，覆盖 default/named/alias/namespace/template；`src/**` 与 `scripts/**`、`bench/**` 同规则）、
+  未使用顶层声明（非导出、无本文件引用且无跨文件引用/模板插值的简单 `const/let/function`；不扫客户端源片段）、
+  无 debugger/TODO 注释/运行时 eval/new Function/
   src 字符串 `/tmp`、裸 console.log 白名单（debug 出口/功能性启动日志）、SVG data-URI、客户端 SVG aria-hidden、
   i18n 死 key（panel.purgedDirect 禁用、panel.all 必留）、manager 死图标、TRASH_PATH 重复（warning）。当前 0 error /
-  0 warning / 63 files；约 1.5s。新增 `code-quality-gate-32.test.js` 9 条（当前仓库正样本、各规则负样本、CLI flags、
+  0 warning / 63 files；约 1.6s。新增 `code-quality-gate-32.test.js` 11 条（当前仓库正样本、各规则负样本、CLI flags、
   性能）；`clean-test-residue` 加 `iso-qg32-`。
+- **Node engines 对齐 zstd 真实下限**：`engines.node` 由 `>=23.5` 改为 `^22.15.0 || >=23.8.0`
+  （zstd 在 Node 22.15.0 / 23.8.0 引入，排除缺 zstd 的 23.0–23.7；与 CI Node 22/24 矩阵一致）；
+  同步 README 运行时要求与 `package-compat-range.test.js` 范围断言；Node 22.20.0 / 24.22.3 本地实测 zstd 压缩解压正常。
 - **整洁性清理与安全去重**：删除无引用 `test/_source.js blockOrThrow`、`src/ops-core.js` 未使用 import
   `computeShadowed`、`ops-core.js` 悬空 JSDoc、`errors.js` 复制粘贴重复 JSDoc；`bench/tail-cache.mjs` 删未使用
   `import os`；manager/delete 的 `TRASH_PATH` 改名 `TRASH_FILL_PATH`（与 20-host-state 描边几何区分，门禁 warning 清零）。
@@ -2428,7 +2455,7 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 - **代码质量**：`DSH_MESSAGE_OPS_DEBUG` 解析单点化到 `host-services.js` 导出 `parseDebugFlag`/`debugEnabled`，`index.js` 复用
   （纯空白由开改关；其余 truthy/falsy 语义保持，`maybe` 等非 falsy 仍开）；新增 `code-quality-29.test.js`（4 条，先 RED）。
   删除 index.js 残留重复启动清扫注释。Node 22.20 实测 zstd API/压缩+解压 roundtrip 正常、相关测试 12 pass；`engines.node`
-  仍为 `>=23.5` 与 CI Node22 不一致，建议统一改 `>=22.15` 或 `>=22.20`（需同步 README/test），本轮未改列为残余。
+  已在 0.80.32 对齐为 `^22.15.0 || >=23.8.0` 并同步 README/test。
   死代码/export 扫描无零引用导出；无 TODO/FIXME/debugger；硬编码 `/tmp` 仅 bench fixture 数据。
 - 完整真机暗色 375 下回收站非空/胶囊/侧栏入口/Delete forever 弹窗、0.4 页面、浅色复测尚未做（后续批次）。
 - 集成全量 **2092 tests / 0 fail / 0 skip**（约 63.2s）。
@@ -3450,7 +3477,7 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | 0.58.0 | `GET /messages?since=<cursor>` 增量协议（重复打开 437B vs 全量 6.25MB）；写锁等待超时/断开取消（503 + `Retry-After`，`config.lockWaitTimeoutMs` 默认 10s）；Chrome 真机验收把面板 Lighthouse 从 96 拉到 **100**、console 0 warn |
 | 0.59.0 | 跨标签页失效同步（BroadcastChannel + 250ms 防抖，其它标签页面板走 `since` 增量，真机 +457ms）；横幅正文对比度 1.99→5.16:1（深色 9.51）；并发写坏日志**拒写**（seq 稠密/唯一校验，重复或缺口 → 409 且零字节变化） |
 
-当前规模：**1242 tests / 1238 pass / 4 skip / 0 todo / 0 fail**（`npm test`）；
+0.59.0 时规模：**1242 tests / 1238 pass / 4 skip / 0 todo / 0 fail**（`npm test`）；
 `npm run bench:gate` 14 项性能/内存闸全绿（派生缓存 4/48 条、热读 p50 <1ms、
 尾窗命中 ~0.5ms、增量 4.6ms 且 10× 于全量、compact 504B/行）。
 

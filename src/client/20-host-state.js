@@ -207,13 +207,6 @@
       }
     }
 
-    function roleCode(role) {
-      if (role === 'user') return 'U'
-      if (role === 'assistant') return 'A'
-      if (role === 'tool') return 'T'
-      return 'S'
-    }
-
     function focusablesIn(root) {
       if (!root || typeof root.querySelectorAll !== 'function') return []
       const selector =
