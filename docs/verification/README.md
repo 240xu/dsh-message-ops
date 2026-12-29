@@ -29,6 +29,7 @@
 
 | 日期 | 版本 | 主题 | 报告 |
 | --- | --- | --- | --- |
+| 2026-12-29 | 0.80.31 | 图标/UI 不变量静态锁、chevron aria-hidden、0.80.28–30 图标/UI/回收站/代码质量收尾汇总 | [2026-12-29-0.80.31-ui-invariants-final.md](2026-12-29-0.80.31-ui-invariants-final.md) |
 | 2026-12-29 | 0.80.30 | 375 溢出复验、回收站胶囊/面板/Delete forever 真机、窄屏条目不挤压标题列 | [2026-12-29-0.80.30-trash-375-verify.md](2026-12-29-0.80.30-trash-375-verify.md) |
 | 2026-12-29 | 0.80.29 | 375 列表行溢出（width:auto）、暗色 375 图标/贴条/编辑器/面板真机复核、label-secondary 与 color-mix fallback、debug 解析单点 | [2026-12-29-0.80.29-ui-375-contrast-debug.md](2026-12-29-0.80.29-ui-375-contrast-debug.md) |
 | 2026-12-29 | 0.80.28 | 图标/UI 显示（搜索图标 currentColor、按钮配色、贴条 14px、共享 SVG、死图标/复制复用）、CLI 错误、未使用 import | [2026-12-29-0.80.28-icons-quality.md](2026-12-29-0.80.28-icons-quality.md) |

@@ -882,6 +882,8 @@
             height: 14,
             viewBox: '0 0 16 16',
             fill: 'none',
+            'aria-hidden': 'true',
+            focusable: 'false',
             // 折叠态朝下（点它展开）、展开态朝上（点它收起）—— 旧实现是反的。
             style: { transform: open ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform .15s ease' },
           },
