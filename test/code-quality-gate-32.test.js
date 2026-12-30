@@ -48,7 +48,7 @@ test('当前仓库扫描通过（0 error），且全仓扫描耗时合理', asyn
   const elapsed = performance.now() - started
   assert.equal(result.status, 0, `当前仓库应通过质量门禁：\n${result.stdout}\n${result.stderr}`)
   assert.match(result.stdout, /\[quality\] summary: 0 error/)
-  assert.ok(elapsed < 6000, `全仓扫描应 < 6s（并行 agent 负载下留余量），实际 ${Math.round(elapsed)}ms`)
+  assert.ok(elapsed < 9000, `全仓扫描应 < 9s（并行测试/高负载下仍留余量；独立 CLI 约 2–3s），实际 ${Math.round(elapsed)}ms`)
 
   const report = await scanCodeQuality({ root: REPO_ROOT })
   assert.deepEqual(report.errors, [], `scanCodeQuality 当前仓库应无 error：\n${JSON.stringify(report.errors, null, 2)}`)
