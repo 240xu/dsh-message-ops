@@ -41,7 +41,7 @@ const chipOf = h =>
   h.findAll(n => n.props && String(n.props.className || '').includes('mopsTrashChip'))[0]
 const warnCount = h => h.findAll(n => n.props && n.props.className === 'mopsTrashWarn').length
 
-test('失败态卸载后 5s 内重挂载：保留 stale 计数并补回 10s 自动重试，恢复后清除警告', async () => {
+test('失败态卸载后 5s 内重挂载：保留普通计数并补回 10s 自动重试，恢复后更新计数', async () => {
   const timers = captureTimers({ minDelay: 5000, maxDelay: 12000 })
   const be = makeBackend()
   const h = mountClient(src, { fetch: be.fetch })
@@ -53,8 +53,8 @@ test('失败态卸载后 5s 内重挂载：保留 stale 计数并补回 10s 自�
     be.state.fail = true
     h.g.window.dispatchEvent(new h.g.CustomEvent(CHANGED_EVENT, { detail: { kind: 'restore' } }))
     await h.settle()
-    assert.equal(String(chipOf(h).props['data-stale']), 'true')
-    assert.equal(warnCount(h), 1)
+    assert.equal(chipOf(h).props['data-stale'], undefined, '不再显示 stale 错误态')
+    assert.equal(warnCount(h), 0, '不再显示警告徽标')
     assert.equal(timers.live.filter(e => e.delay === RETRY_MS).length, 1)
 
     h.unmount()
@@ -66,9 +66,10 @@ test('失败态卸载后 5s 内重挂载：保留 stale 计数并补回 10s 自�
     h.mount(h.component(CHIP_ID), {})
     await h.settle()
     assert.equal(be.state.calls, callsBefore, '5s 新鲜窗口内不重复请求')
-    assert.equal(String(chipOf(h).props['data-stale']), 'true', '仍显示 stale 状态')
-    assert.match(String(chipOf(h).props['aria-label']), /回收站 · 1 · .*trash down/)
-    assert.equal(warnCount(h), 1)
+    assert.equal(chipOf(h).props['data-stale'], undefined, '仍保持普通入口状态')
+    assert.match(String(chipOf(h).props['aria-label']), /回收站 · 1/)
+    assert.doesNotMatch(String(chipOf(h).props['aria-label']), /trash down|读取失败/)
+    assert.equal(warnCount(h), 0)
     const retry = timers.live.find(e => e.delay === RETRY_MS)
     assert.ok(retry, '重挂载后必须补回 10s 自动重试定时器')
 

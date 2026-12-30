@@ -11,7 +11,6 @@ import fs from 'node:fs'
 const managerSrc = fs.readFileSync(new URL('../src/merged/manager/client.js', import.meta.url), 'utf8')
 const deleteSrc = fs.readFileSync(new URL('../src/merged/delete/client.js', import.meta.url), 'utf8')
 const revertSrc = fs.readFileSync(new URL('../src/client/70-revert.js', import.meta.url), 'utf8')
-const hostStateSrc = fs.readFileSync(new URL('../src/client/20-host-state.js', import.meta.url), 'utf8')
 
 const toRgb = hex => [0, 2, 4].map(i => parseInt(hex.replace('#', '').slice(i, i + 2), 16))
 const mixRgb = (a, b, p) => {
@@ -66,12 +65,5 @@ test('面板贴条: .mopsRdDanger 使用 75% 混色实底', () => {
   assert.ok(
     revertSrc.includes(`.mopsRdDanger{flex:none;font:inherit;font-size:12px;line-height:18px;padding:2px 10px;border-radius:6px;cursor:pointer;color:#fff;background:var(--dsw-alias-state-error-primary,#e5484d);background:${SOLID_BG};border:1px solid transparent}`),
     '70-revert .mopsRdDanger 必须改用 75% 混色实底（保留纯色回落）',
-  )
-})
-
-test('侧栏回收站小警告徽标 .mopsTrashWarn 使用 75% 混色实底', () => {
-  assert.ok(
-    hostStateSrc.includes(`.mopsTrashWarn{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border-radius:50%;background:var(--dsw-alias-state-error-primary,#e5484d);background:${SOLID_BG};color:#fff;font-size:10px;font-weight:600;line-height:1;flex:none}`),
-    '20-host-state .mopsTrashWarn 必须改用 75% 混色实底（保留纯色回落）',
   )
 })

@@ -29,6 +29,7 @@
 
 | 日期 | 版本 | 主题 | 报告 |
 | --- | --- | --- | --- |
+| 2026-12-29 | 0.80.36 | 移除回收站读取失败胶囊/警告（静默重试）、面板重设计为居中悬浮卡片不全屏 | [2026-12-29-0.80.36-trash-chip-panel-redesign.md](2026-12-29-0.80.36-trash-chip-panel-redesign.md) |
 | 2026-12-29 | 0.80.35 | 门禁性能阈值稳健化、Node22/24 全量 2110 pass 最终复核、0.80.32–35 整洁性汇总 | [2026-12-29-0.80.35-final-cleanliness-verification.md](2026-12-29-0.80.35-final-cleanliness-verification.md) |
 | 2026-12-29 | 0.80.34 | 测试文件未使用 import/死声明清理（121 文件）、门禁 test/** unused-import 扩展（376 文件） | [2026-12-29-0.80.34-tests-clean-gate.md](2026-12-29-0.80.34-tests-clean-gate.md) |
 | 2026-12-29 | 0.80.33 | engines.node ^22.15||>=23.8（zstd 版本证据）、门禁扩 scripts/bench+unused-declaration、客户端死 helper 清理 | [2026-12-29-0.80.33-engines-deadcode-gate.md](2026-12-29-0.80.33-engines-deadcode-gate.md) |

@@ -483,7 +483,7 @@ function trashFailBackend({ location = 'floating' } = {}) {
   return { state, fetch }
 }
 
-test('回收站胶囊：刷新失败保留旧计数但显示警告与最后一次错误，后续成功恢复', async () => {
+test('回收站胶囊：刷新失败保留旧计数但不显示错误胶囊/警告，后续成功恢复', async () => {
   const be = trashFailBackend({ location: 'floating' })
   const h = mountClient(src, { fetch: be.fetch })
   try {
@@ -500,10 +500,9 @@ test('回收站胶囊：刷新失败保留旧计数但显示警告与最后一�
     chip = h.findAll(n => n.props && n.props.className && String(n.props.className).includes('mopsTrashChip'))[0]
     assert.ok(chip, '刷新失败时仍保留旧条目入口')
     assert.match(String(chip.props['aria-label']), /2/, '旧计数仍显示')
-    const warn = h.findAll(n => n.props && n.props.className === 'mopsTrashWarn')[0]
-    assert.ok(warn, '失败态必须显示可见警告标记')
-    assert.match(String(chip.props.title || ''), /trash down/, '胶囊 title 必须暴露最后一次错误')
-    assert.equal(String(chip.props['data-stale']), 'true')
+    assert.equal(h.findAll(n => n.props && n.props.className === 'mopsTrashWarn').length, 0, '失败态不再显示警告标记')
+    assert.doesNotMatch(String(chip.props.title || ''), /trash down|读取失败/, '胶囊 title 不再暴露错误')
+    assert.equal(String(chip.props['data-stale'] || ''), '', '不再标记 stale 错误态')
 
     be.state.fail = false
     be.state.entries = [trashEntry(1)]
@@ -518,7 +517,7 @@ test('回收站胶囊：刷新失败保留旧计数但显示警告与最后一�
   }
 })
 
-test('回收站侧栏入口：刷新失败同样显示警告与错误，不静默保留旧计数', async () => {
+test('回收站侧栏入口：刷新失败不显示警告/错误，保留旧计数', async () => {
   const be = trashFailBackend({ location: 'sidebar' })
   const h = mountClient(src, { fetch: be.fetch })
   try {
@@ -530,8 +529,8 @@ test('回收站侧栏入口：刷新失败同样显示警告与错误，不静�
     const btn = h.findAll(n => n.type === 'button' && n.props.className && String(n.props.className).includes('mopsTrashShortcut'))[0]
     assert.ok(btn)
     assert.match(String(btn.props['aria-label']), /2/)
-    assert.match(String(btn.props.title || ''), /trash down/, '侧栏入口 title 暴露最后一次错误')
-    assert.ok(h.findAll(n => n.props && n.props.className === 'mopsTrashWarn')[0], '侧栏入口失败也显示警告')
+    assert.doesNotMatch(String(btn.props.title || ''), /trash down|读取失败/, '侧栏入口 title 不暴露错误')
+    assert.equal(h.findAll(n => n.props && n.props.className === 'mopsTrashWarn').length, 0, '侧栏入口失败不再显示警告')
   } finally {
     h.dispose()
   }

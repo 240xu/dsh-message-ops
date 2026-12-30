@@ -195,7 +195,7 @@ test('侧栏入口同样享有回焦刷新（按偏好 sidebar 时）', async ()
   }
 })
 
-test('回焦刷新失败：保留旧条目并显示 stale 警告；下次恢复成功后清除', async () => {
+test('回焦刷新失败：保留旧条目但无警告/错误态；下次恢复成功后更新计数', async () => {
   const timers = quarantineTimers()
   const realNow = Date.now
   let now = 1_800_000_000_000
@@ -215,9 +215,9 @@ test('回焦刷新失败：保留旧条目并显示 stale 警告；下次恢复�
     const chip = chipOf(h)
     assert.ok(chip, '失败时保留旧条目入口')
     assert.match(String(chip.props['aria-label']), /2/, '旧计数仍显示')
-    assert.equal(String(chip.props['data-stale']), 'true')
-    assert.match(String(chip.props.title || ''), /trash down/)
-    assert.ok(h.findAll(n => n.props && n.props.className === 'mopsTrashWarn')[0], '失败警告可见')
+    assert.equal(chip.props['data-stale'], undefined, '不再标记 stale 错误态')
+    assert.doesNotMatch(String(chip.props.title || ''), /trash down|读取失败/)
+    assert.equal(h.findAll(n => n.props && n.props.className === 'mopsTrashWarn').length, 0, '不显示失败警告')
 
     be.state.fail = false
     be.state.entries = [entry(1), entry(2), entry(3)]

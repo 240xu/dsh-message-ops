@@ -11,7 +11,6 @@ import fs from 'node:fs'
 const managerSrc = fs.readFileSync(new URL('../src/merged/manager/client.js', import.meta.url), 'utf8')
 const deleteSrc = fs.readFileSync(new URL('../src/merged/delete/client.js', import.meta.url), 'utf8')
 const revertSrc = fs.readFileSync(new URL('../src/client/70-revert.js', import.meta.url), 'utf8')
-const hostStateSrc = fs.readFileSync(new URL('../src/client/20-host-state.js', import.meta.url), 'utf8')
 
 const ERROR_FALLBACK = 'var(--dsw-alias-state-error-primary,#e5484d)'
 const SOLID_MIX = 'color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 75%,#000)'
@@ -53,9 +52,4 @@ test('delete: .sdel-dangerSolid 背景/边框与 hover 保留纯色回落', () =
 test('贴条: .mopsRdDanger 背景保留纯色回落', () => {
   assertFallbackThenMix(revertSrc, '.mopsRdDanger', 'background')
   assert.match(revertSrc, /\.mopsRdDanger\{[^}]*color:#fff/, '基础规则仍保留白字')
-})
-
-test('侧栏回收站徽标: .mopsTrashWarn 背景保留纯色回落', () => {
-  assertFallbackThenMix(hostStateSrc, '.mopsTrashWarn', 'background')
-  assert.match(hostStateSrc, /\.mopsTrashWarn\{[^}]*color:#fff/, '基础规则仍保留白字')
 })

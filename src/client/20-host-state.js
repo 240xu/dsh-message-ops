@@ -223,18 +223,16 @@
         const tag = document.createElement('style')
         tag.id = 'dsh-message-ops-panel-style'
         tag.textContent = [
-          '.mopsPanelScrim{position:fixed;inset:0;z-index:1200;background:var(--dsw-alias-bg-mask-1,rgba(15,17,21,.28));display:flex;align-items:center;justify-content:center;padding:24px;animation:mopsFade .12s ease-out}',
+          '.mopsPanelScrim{position:fixed;inset:0;z-index:1200;background:var(--dsw-alias-bg-mask-1,rgba(15,17,21,.34));display:flex;align-items:center;justify-content:center;padding:20px;animation:mopsFade .12s ease-out}',
           '@keyframes mopsFade{from{opacity:0}to{opacity:1}}',
           '@keyframes mopsRise{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:none}}',
-          '.mopsPanel{width:560px;max-width:min(560px,100%);height:min(760px,100%);max-height:100%;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);border:1px solid var(--dsw-alias-border-l2,#e6e6e6);box-shadow:0 24px 64px rgba(15,17,21,.24);font-family:inherit;font-size:13px;line-height:1.45;animation:mopsRise .16s cubic-bezier(.2,.8,.3,1)}',
+          '.mopsPanel{width:min(600px,calc(100vw - 32px));max-width:600px;height:min(720px,calc(100vh - 32px));max-height:calc(100vh - 32px);display:flex;flex-direction:column;overflow:hidden;border-radius:18px;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);border:1px solid var(--dsw-alias-border-l2,#e6e6e6);box-shadow:0 24px 72px rgba(15,17,21,.3);font-family:inherit;font-size:13px;line-height:1.45;animation:mopsRise .18s cubic-bezier(.2,.8,.3,1)}',
           '@media(prefers-reduced-motion:reduce){.mopsPanelScrim,.mopsPanel{animation:none}}',
           '.mopsPanel *{box-sizing:border-box}',
           // 0.54.0：回收站入口胶囊（shell.overlay，常驻可用；仅在回收站非空时渲染）
           '.mopsTrashChip{position:fixed;right:16px;bottom:16px;z-index:40;display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,#e6e6e6);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);box-shadow:0 6px 20px rgba(15,17,21,.16);font:inherit;font-size:12px;line-height:1.2;cursor:pointer}',
           '.mopsTrashChip:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14))}',
           '.mopsTrashChip:focus-visible{outline:2px solid var(--dsw-alias-interactive-border-focus,#2f6feb);outline-offset:2px}',
-          '.mopsTrashStale{border-color:var(--dsw-alias-state-error-primary,#c63b32)}',
-          '.mopsTrashWarn{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border-radius:50%;background:var(--dsw-alias-state-error-primary,#e5484d);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 75%,#000);color:#fff;font-size:10px;font-weight:600;line-height:1;flex:none}',
           '.mopsPanel button{font:inherit;color:inherit;border-radius:0}',
           '.mopsPanelHead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 18px 12px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6e6e6)}',
           // 0.58.0：面板内 10–12px 小字原先用 `label-tertiary`（宿主浅色下 #81858c
@@ -282,12 +280,10 @@
           // .mopsAction/.mopsChip/.mopsDanger/.mopsPanelClose 的 height、
           // .mopsRow.shadowed 的 opacity、.mopsPanel/.mopsList/.mopsDetail 的骨架）
           // 一律保留原值，这里只加颜色/圆角/间距/层次。
-          '.mopsPanelScrim{align-items:stretch;justify-content:flex-end;padding:0;background:color-mix(in srgb,var(--dsw-alias-bg-mask-1,rgba(15,17,21,.28)) 78%,transparent);backdrop-filter:blur(1.5px)}',
-          '.mopsPanel{height:100%;max-height:100%;border:0;border-left:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.22));border-radius:16px 0 0 16px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff));box-shadow:-32px 0 72px rgba(15,17,21,.26);animation:mopsSlideIn .18s cubic-bezier(.22,.8,.28,1)}',
-          '@keyframes mopsSlideIn{from{transform:translateX(24px);opacity:.4}to{transform:none;opacity:1}}',
-          '@media(prefers-reduced-motion:reduce){.mopsPanel{animation:none}}',
+          '.mopsPanelScrim{background:var(--dsw-alias-bg-mask-1,rgba(15,17,21,.34));backdrop-filter:blur(6px)}',
+          '.mopsPanel{background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff))}',
           // 头部：标题为主、id 收成可点复制的 chip，去掉「一行大写 kicker + 两行 id」的噪音
-          '.mopsPanelHead{align-items:center;gap:10px;padding:14px 14px 12px 18px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff));border-radius:16px 0 0 0}',
+          '.mopsPanelHead{align-items:center;gap:10px;padding:14px 14px 12px 18px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff));border-radius:0}',
           '.mopsPanelKicker{display:none}',
           '.mopsPanelHead>div:first-child{flex:1;min-width:0}',
           '.mopsSeqStack{display:flex;flex-direction:column;gap:2px;line-height:1;min-width:0;overflow:hidden}',
@@ -341,13 +337,13 @@
           '.mopsDetailText{margin-top:6px;font-size:13px;line-height:22px;color:var(--dsw-alias-label-primary,#0f1115)}',
           '.mopsDetailHint{margin:8px 12px 10px;padding:10px 12px;border-radius:12px;border:1px dashed var(--dsw-alias-border-l2,rgba(128,128,128,.28));font-size:12px;color:var(--dsw-alias-label-secondary,#61666b);text-align:center}',
           // 底栏：贴底工具条，计数做胶囊，危险动作用填充红
-          '.mopsPanelFoot{gap:10px;padding:10px 14px;border-top:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff));border-radius:0 0 0 16px}',
+          '.mopsPanelFoot{gap:10px;padding:10px 14px;border-top:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff));border-radius:0}',
           '.mopsCount{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--dsw-alias-label-secondary,#61666b);font-variant-numeric:tabular-nums}',
           '.mopsDanger{height:30px;padding:0 14px;border-radius:9px;border:1px solid var(--dsw-alias-state-error-primary,#e5484d);border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 34%,transparent);background:rgba(229,72,77,.1);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 10%,transparent);color:var(--dsw-alias-state-error-primary,#e5484d);font-size:12px;font-weight:500;cursor:pointer;transition:background .12s}',
           '.mopsDanger:hover:not([disabled]){background:rgba(229,72,77,.18);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 18%,transparent)}',
           '.mopsDanger[disabled]{opacity:.5;cursor:default}',
-          // 小屏：整宽抽屉、头部/底栏圆角归零、详情区封顶（原规则已封 42%）
-          '@media(max-width:720px){.mopsPanel{width:100%;border-radius:0}.mopsPanelHead,.mopsPanelFoot{border-radius:0}}',
+          // 小屏：保留外边距与圆角的悬浮卡片（不再整屏铺满）
+          '@media(max-width:560px){.mopsPanelScrim{padding:12px}.mopsPanel{width:calc(100vw - 24px);max-width:calc(100vw - 24px);height:min(720px,calc(100vh - 24px));max-height:calc(100vh - 24px);border-radius:14px}.mopsDetail{max-height:40%}}',
           '.mopsEmpty{padding:28px 18px;color:var(--dsw-alias-label-secondary,#61666b);font-size:12px}',
           '.mopsErrorState{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;color:var(--dsw-alias-state-error-primary,#c63b32)}',
           '.mopsErrorState .mopsAction{flex:none}',
@@ -424,7 +420,6 @@
           '@media(max-width:520px){.mopsTrashItem{flex-wrap:wrap;align-items:flex-start}.mopsTrashMain{flex:1 1 100%}.mopsTrashNote{max-width:none;text-align:left}}',
           // 0.42.0：异常态条目（moving / corrupt）不提供 Restore，改显一行说明
           '.mopsTrashNote{flex:none;max-width:150px;font-size:10px;line-height:1.4;text-align:right;color:var(--dsw-alias-label-secondary,#61666b)}',
-          '@media(max-width:760px){.mopsPanelScrim{padding:0}.mopsPanel{width:100%;height:100%;max-width:100%;max-height:100%;border:0}.mopsDetail{max-height:42%}}',
           // 0.56.0（a11y）：只给读屏的常驻播报区/文案。clip 方案保留文本进入可访问树，
           // 不占布局、不改变任何可见尺寸。
           '.mopsSrOnly{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}',

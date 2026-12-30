@@ -434,20 +434,20 @@ test('减少动效：prefers-reduced-motion:reduce 关掉面板/遮罩的全部�
 // ═══════════════════════════════════════════════════════════════════════════
 // 5 · 窄屏 / 触控目标
 // ═══════════════════════════════════════════════════════════════════════════
-test('窄屏：≤760px 全屏无溢出，滚动交给列表/详情区；按钮命中目标 ≥ 24px', () => {
+test('窄屏：≤560px 悬浮卡片不溢出，滚动交给列表/详情区；按钮命中目标 ≥ 24px', () => {
   const panel = cssRule('mopsPanel')
-  assert.match(panel, /width:560px/, '桌面宽度 560px')
-  assert.match(panel, /max-width:min\(560px,100%\)/, '宽度必须受视口约束（否则 560px 以下横向溢出）')
-  assert.match(panel, /height:min\(760px,100%\)/, '高度必须受视口约束')
-  assert.match(panel, /max-height:100%/, '需要 max-height:100% 兜底')
+  assert.match(panel, /width:min\(600px,calc\(100vw - 32px\)\)/, '宽度受视口约束（600px 上限）')
+  assert.match(panel, /height:min\(720px,calc\(100vh - 32px\)\)/, '高度受视口约束')
+  assert.match(panel, /max-height:calc\(100vh - 32px\)/, '需要 max-height 兜底且保留边距')
 
-  // 560px 视口落在 760px 断点内 → 变全屏；scrim padding 归零，不再有 24px 外边距挤压
-  const media = src.match(/'@media\(max-width:760px\)\{([^']*)\}'/)
+  // 窄屏保留 12px 外边距与圆角，不再全屏
+  const media = src.match(/'@media\(max-width:560px\)\{([^']*)\}'/)
   assert.ok(media, '缺少小屏媒体查询（560px 会溢出）')
   const smallCss = media[1]
-  assert.match(smallCss, /\.mopsPanelScrim\{padding:0\}/, '小屏遮罩必须去掉 24px 内边距')
-  assert.match(smallCss, /\.mopsPanel\{width:100%;height:100%;max-width:100%;max-height:100%/, '小屏面板必须占满且不超出视口')
-  assert.ok(760 > 560, '断点必须大于 560px，否则 560px 以下仍是固定宽度布局')
+  assert.match(smallCss, /\.mopsPanelScrim\{padding:12px\}/, '小屏保留 12px 外边距')
+  assert.match(smallCss, /\.mopsPanel\{width:calc\(100vw - 24px\);max-width:calc\(100vw - 24px\)/, '小屏宽度不占满')
+  assert.match(smallCss, /border-radius:14px/, '小屏保留圆角')
+  assert.doesNotMatch(smallCss, /width:100%|height:100%/, '不得全屏铺满')
 
   // 溢出必须由内部滚动承接
   const list = cssRule('mopsList')
@@ -456,7 +456,7 @@ test('窄屏：≤760px 全屏无溢出，滚动交给列表/详情区；按钮�
   const detail = cssRule('mopsDetail')
   assert.match(detail, /max-height:37%/, '详情区高度封顶（否则长全文把面板顶出视口）')
   assert.match(detail, /overflow-y:auto/, '详情区自己滚动')
-  assert.match(smallCss, /\.mopsDetail\{max-height:42%\}/, '小屏详情区也要封顶')
+  assert.match(smallCss, /\.mopsDetail\{max-height:40%\}/, '小屏详情区也要封顶')
 
   // 触控目标：WCAG 2.5.8 最小 24×24 CSS px
   const heightOf = (rule, label) => {

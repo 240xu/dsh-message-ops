@@ -23,17 +23,22 @@ test('面板是屏幕中央悬浮，不是右侧抽屉', () => {
 test('面板本体不再满高贴边', () => {
   const panel = cssLine('mopsPanel')
   assert.doesNotMatch(panel, /(^|;)height:100%/, '不应再有独立的 height:100% 拉满整屏（max-height 不算）')
-  assert.match(panel, /height:min\(760px,100%\)/, '应限制最大高度')
-  assert.match(panel, /max-width:min\(560px,100%\)/, '应限制最大宽度')
+  assert.match(panel, /width:min\(600px,calc\(100vw - 32px\)\)/, '悬浮卡片宽度随视口收缩')
+  assert.match(panel, /max-width:600px/, '宽度上限 600px')
+  assert.match(panel, /height:min\(720px,calc\(100vh - 32px\)\)/, '应限制最大高度并保留外边距')
+  assert.match(panel, /max-height:calc\(100vh - 32px\)/, '高度受视口约束')
+  assert.match(panel, /border-radius:18px/, '悬浮卡片圆角')
   assert.doesNotMatch(panel, /border-left:1px/, '不再是抽屉，左侧描边应去掉')
   assert.match(panel, /box-shadow/, '悬浮需要有投影')
 })
 
-test('小屏回落为全屏（否则 560px 会溢出）', () => {
-  const media = src.match(/@media\(max-width:760px\)\{([^']*)\}/)
+test('小屏保留外边距与圆角，不再全屏', () => {
+  const media = src.match(/@media\(max-width:560px\)\{([^']*)\}/)
   assert.ok(media, '缺少小屏媒体查询')
-  assert.match(media[1], /\.mopsPanelScrim\{padding:0\}/, '小屏去掉外边距')
-  assert.match(media[1], /\.mopsPanel\{width:100%;height:100%/, '小屏占满')
+  assert.match(media[1], /\.mopsPanelScrim\{padding:12px\}/, '小屏仍保留外边距')
+  assert.match(media[1], /\.mopsPanel\{width:calc\(100vw - 24px\)/, '小屏宽度不占满')
+  assert.match(media[1], /border-radius:14px/, '小屏保留圆角')
+  assert.doesNotMatch(media[1], /width:100%|height:100%/, '不得再全屏铺满')
 })
 
 test('尊重 prefers-reduced-motion', () => {

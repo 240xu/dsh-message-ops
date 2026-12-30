@@ -5,9 +5,9 @@
  * `panel.loadFail`（「读取失败：」）作为可见标签，看起来像空错误；失败后也只在
  * 5 分钟兜底或回焦时才重试，可能长时间停在错误胶囊。
  *
- * 期望：
- *   · entries=0 且 error → 简短新 key（「回收站读取失败」），title/aria 仍带错误详情；
- *   · 有旧 entries → 保留「回收站 · N」+ 可见警告（0.80.7 语义）；
+ * 0.80.36 起：错误态不再渲染任何错误胶囊/警告（后台静默重试）；
+ *   · entries=0 且 error → 胶囊隐藏，不出现「回收站读取失败」；
+ *   · 有旧 entries → 保留普通「回收站 · N」入口，无警告/错误详情；
  *   · 有订阅者时失败排程一次 10s 重试（单 timer、不叠加），成功/卸载/无订阅者清除；
  *   · 不与 5min 兜底或 3s 回焦节流共用 timer。
  */
@@ -62,25 +62,26 @@ async function fireRetry(timers, h) {
   await h.settle()
 }
 
-test('entries=0 且失败：胶囊用简短新文案，aria/title 仍带错误详情（不是「读取失败：」）', async () => {
+test('entries=0 且失败：不显示错误胶囊（静默重试），恢复后出现正常入口', async () => {
   const timers = captureTimers({ minDelay: 5000, maxDelay: 12000 })
   const be = makeBackend({ entries: [], fail: true })
   const h = mountClient(src, { fetch: be.fetch })
   try {
     h.mount(h.component(CHIP_ID), {})
     await h.settle()
+    assert.equal(chipOf(h), undefined, '零条目失败时不得渲染错误胶囊')
+    assert.doesNotMatch(h.text(), /回收站读取失败|Trash failed|读取失败：/, '页面不得出现错误文案')
+    assert.equal(timers.live.filter(e => e.delay === RETRY_MS).length, 1, '仍应排程 10s 静默重试')
+
+    // 10s 自动重试成功后，正常入口出现。
+    be.state.fail = false
+    be.state.entries = [entry(1)]
+    await fireRetry(timers, h)
     const chip = chipOf(h)
-    assert.ok(chip, '失败且无旧条目时也必须显示错误入口')
-    const label = String(chip.props['aria-label'] || '')
-    assert.match(label, /回收站读取失败/, '可见/可访问名称必须使用简短新 key')
-    assert.match(label, /trash down/, 'aria-label 必须继续带错误详情')
-    assert.doesNotMatch(label, /读取失败：/, '不得继续使用带冒号的 panel.loadFail')
-    assert.match(String(chip.props.title || ''), /trash down/, 'title 暴露错误详情')
-    assert.equal(String(chip.props['data-stale']), 'true')
-    const text = h.textOf(chip)
-    assert.match(text, /回收站读取失败/)
-    assert.doesNotMatch(text, /回收站 · 0/, '没有旧条目时不应显示 0 计数')
-    assert.equal(warnCount(h), 0, '零条目错误态由文案本身表达，不再叠加空错误警告标记')
+    assert.ok(chip, '恢复后应出现正常胶囊')
+    assert.match(String(chip.props['aria-label']), /回收站 · 1/)
+    assert.equal(chip.props['data-stale'], undefined)
+    assert.equal(warnCount(h), 0)
   } finally {
     h.unmount()
     timers.restore()
@@ -88,7 +89,7 @@ test('entries=0 且失败：胶囊用简短新文案，aria/title 仍带错误�
   }
 })
 
-test('已有旧 entries 时保持「回收站 · N」+ 警告，并自动重试恢复后更新计数清除警告', async () => {
+test('已有旧 entries 时保持普通「回收站 · N」（无警告），自动重试恢复后更新计数', async () => {
   const timers = captureTimers({ minDelay: 5000, maxDelay: 12000 })
   const be = makeBackend({ entries: [entry(1), entry(2)], fail: false })
   const h = mountClient(src, { fetch: be.fetch })
@@ -103,9 +104,10 @@ test('已有旧 entries 时保持「回收站 · N」+ 警告，并自动重试�
     await h.settle()
     let chip = chipOf(h)
     assert.ok(chip, '失败时保留旧条目入口')
-    assert.match(String(chip.props['aria-label']), /回收站 · 2 · .*trash down/, '旧计数 + 错误详情保留')
-    assert.equal(String(chip.props['data-stale']), 'true')
-    assert.equal(warnCount(h), 1, '有旧条目时仍显示可见警告')
+    assert.match(String(chip.props['aria-label']), /回收站 · 2/, '旧计数保留')
+    assert.doesNotMatch(String(chip.props['aria-label']), /trash down|读取失败/, '不暴露错误详情')
+    assert.equal(chip.props['data-stale'], undefined)
+    assert.equal(warnCount(h), 0, '不再显示可见警告')
 
     // 自动重试：推进 10s 定时器，backend 恢复后计数更新、警告清除。
     be.state.fail = false
