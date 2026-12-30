@@ -10,7 +10,7 @@ import test from 'node:test'
 import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { readSource, blockAt, flat } from './_source.js'
+import { readSource, blockAt } from './_source.js'
 import { findHost } from './_host.js'
 
 const client = readSource('../src/client.js')

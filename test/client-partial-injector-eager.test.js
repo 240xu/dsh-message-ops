@@ -7,7 +7,6 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mountClient } from './_render.js'
 import { readSource } from './_source.js'
 
 const src = readSource()

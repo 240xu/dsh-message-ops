@@ -21,7 +21,6 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { constants, zstdCompressSync } from 'node:zlib'
-import { isDeepStrictEqual } from 'node:util'
 import { makeTempDir } from './_tmp.js'
 
 process.env.DSH_HOME = makeTempDir('iso-cf19-')

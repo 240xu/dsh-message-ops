@@ -12,7 +12,6 @@ import test from 'node:test'
 import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 
 // index.js 的 findSessionDirs 在 import 时/调用时按 DSH_HOME 定位，必须先设。

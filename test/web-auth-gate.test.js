@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, createHmac } from 'node:crypto'
-import { webAuthGate, browserAuthPayload, loadBrowserAuthSecret, _resetWebAuth, _setWebAuthSecret } from '../src/ops-core.js'
+import { webAuthGate, loadBrowserAuthSecret, _resetWebAuth, _setWebAuthSecret } from '../src/ops-core.js'
 
 const req = { headers: { host: 'example.test' } }
 

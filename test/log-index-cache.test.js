@@ -15,7 +15,6 @@ import test from 'node:test'
 import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { constants, zstdCompressSync } from 'node:zlib'
 
@@ -255,9 +254,6 @@ function assertPlanParity(entry, events, label) {
 }
 
 /** 去掉 time（同一操作两次落盘的时间戳可能差 1ms，其余字段必须逐字节等价）。 */
-function stripTime(events) {
-  return events.map(event => ({ ...event, time: 0 }))
-}
 
 /** 落盘事件里由实现随机生成的 UUID（message.id 等）；对拍时归一化。 */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

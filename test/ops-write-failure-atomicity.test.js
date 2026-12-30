@@ -15,7 +15,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { _resetReplaceShape, planNoticeWindow } from '../src/ops-core.js'
+import { _resetReplaceShape } from '../src/ops-core.js'
 import { applyScriptLive, buildCommitScript, buildRestoreScript } from '../src/ops-write.js'
 import { findHost, loadHostModules } from './_host.js'
 

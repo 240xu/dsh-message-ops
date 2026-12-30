@@ -95,9 +95,6 @@ function bareId(id) {
   return id.startsWith('session-') ? id.slice('session-'.length) : id
 }
 
-function titleOfRow(row) {
-  return row && row.rows && row.rows.title && typeof row.rows.title.val === 'string' ? row.rows.title.val : null
-}
 
 // ---------------------------------------------------------------------------
 // 共享的 purge ctx

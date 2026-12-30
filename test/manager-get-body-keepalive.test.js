@@ -8,7 +8,6 @@
  */
 import test, { beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import { makeTempDir } from './_tmp.js'

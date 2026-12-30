@@ -20,7 +20,6 @@ import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 
 const HOME = makeTempDir('mops-edit-line-')

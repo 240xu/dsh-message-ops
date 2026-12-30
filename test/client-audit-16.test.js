@@ -11,7 +11,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mountClient } from './_render.js'
 import { readSource } from './_source.js'
-import { captureTimers, quarantineTimers } from './_timers.js'
+import { quarantineTimers } from './_timers.js'
 
 const src = readSource()
 const SID = 'session-0a0a0000-1111-4222-8333-444455556666'

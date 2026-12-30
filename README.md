@@ -9,7 +9,7 @@ DSH web 插件：**消息回滚 + 删除 + 恢复**。只补 dsh 官方**没有*
 **一条命令装好；全新安装 DSH 0.3.0-rc.1 实测热加载；从 ≤0.76 升级需重启一次（见下）。** 复制这一行到终端（`--profile` 按实际填：Web 端 `web`，桌面端 `desktop`）：
 
 ```sh
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.33
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.34
 ```
 
 装完先刷新页面；若设置页或 `/api/message-ops/session/trash` 仍未出现，再重启 DSH 进程
@@ -50,14 +50,14 @@ dsh --profile web --dump-config | grep "^# ==" | grep -i message-ops
 
 ## 版本要点
 
-> **最新版本 0.80.33**：`engines.node` 对齐真实 zstd 最低版本 `^22.15.0 || >=23.8.0`（Node 22.15/23.8 引入 zstd，
-> 排除 23.0–23.7；README/session-file/test 同步）；`verify:quality` 扩展到 scripts/bench 未使用 import 并新增
-> `unused-declaration` 规则（抓到 `bench/memory.mjs copyCount` 死声明）；客户端删除 6 个零引用死 helper 与过时注释。
-> 详见 [验证报告](docs/verification/2026-12-29-0.80.33-engines-deadcode-gate.md)。
+> **最新版本 0.80.34**：测试代码整洁性——118 个测试文件删除未使用 import（110 os/5 fs/3 path/7 named）、
+> 3 个死顶层声明（stripTime/titleOfRow/clientFlat）；`verify:quality` 新增 `test/**` unused-import 扫描（376 文件
+> 0 error/0 warning，约 2.5–3.1s，测试 fixture 的 debugger/TODO//tmp/eval/console 不延伸）；门禁测试补 test 负样本。
+> 详见 [验证报告](docs/verification/2026-12-29-0.80.34-tests-clean-gate.md)。
 > 兼容 **DSH 0.2.2-rc.5 / 0.2.3-alpha.x / 0.3.0-alpha.1 / 0.3.0-rc.3 / 0.4.0-alpha.1**，
 > 见 [跨版本兼容性报告](docs/verification/2026-12-12-0.2.2-rc.5-compat.md) 与
-> [0.80.33 验证报告](docs/verification/2026-12-29-0.80.33-engines-deadcode-gate.md)。
-> 版本摘要按版本倒序 → [0.80.33](#08033-变更摘要) · [0.80.32](#08032-变更摘要) · [0.80.31](#08031-变更摘要) · [0.80.30](#08030-变更摘要) · [0.80.29](#08029-变更摘要) · [0.80.28](#08028-变更摘要) · [0.80.27](#08027-变更摘要) · [0.80.26](#08026-变更摘要) · [0.80.25](#08025-变更摘要) · [0.80.24](#08024-变更摘要) · [0.80.23](#08023-变更摘要) · [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
+> [0.80.34 验证报告](docs/verification/2026-12-29-0.80.34-tests-clean-gate.md)。
+> 版本摘要按版本倒序 → [0.80.34](#08034-变更摘要) · [0.80.33](#08033-变更摘要) · [0.80.32](#08032-变更摘要) · [0.80.31](#08031-变更摘要) · [0.80.30](#08030-变更摘要) · [0.80.29](#08029-变更摘要) · [0.80.28](#08028-变更摘要) · [0.80.27](#08027-变更摘要) · [0.80.26](#08026-变更摘要) · [0.80.25](#08025-变更摘要) · [0.80.24](#08024-变更摘要) · [0.80.23](#08023-变更摘要) · [0.80.22](#08022-变更摘要) · [0.80.21](#08021-变更摘要) · [0.80.20](#08020-变更摘要) · [0.80.19](#08019-变更摘要) · [0.80.18](#08018-变更摘要) · [0.80.17](#08017-变更摘要) · [0.80.16](#08016-变更摘要) · [0.80.15](#08015-变更摘要) · [0.80.14](#08014-变更摘要) · [0.80.13](#08013-变更摘要) · [0.80.12](#08012-变更摘要) · [0.80.11](#08011-变更摘要) · [0.80.10](#08010-变更摘要) · [0.80.9](#0809-变更摘要) · [0.80.8](#0808-变更摘要) · [0.80.7](#0807-变更摘要) · [0.80.6](#0806-变更摘要) · [0.80.5](#0805-变更摘要) · [0.80.4](#0804-变更摘要) · [0.80.3](#0803-变更摘要) · [0.80.2](#0802-变更摘要) · [0.80.1](#0801-变更摘要) · [0.80.0](#0800-变更摘要) · [0.79.1](#0791-变更摘要) · [0.79.0](#0790-变更摘要) · [0.78.0](#0780-变更摘要) · [0.77.4](#0774-变更摘要) · [0.77.3](#0773-变更摘要) · [0.77.1](#0771-变更摘要) · [0.77.0](#0770-变更摘要) · [0.76.1](#0761-变更摘要) · [0.76.0](#0760-变更摘要) · [0.75.5](#0755-变更摘要) · [0.75.4](#0754-变更摘要) · [0.75.3](#0753-变更摘要)。
 >
 > **0.9.0 是破坏性变更**：移除了本插件的**磁盘分支实现**与 **Markdown 导出**。
 > 两者 dsh 官方都已有（`session/fork` 与 `/api/session.export`），详见下方「为什么不重复造轮子」。
@@ -206,7 +206,7 @@ zstd 压缩走 `zlib.zstdCompressSync`，需 **Node `^22.15.0 || >=23.8.0`**
 
 ```sh
 # 正确：--profile 必须写在子命令 add 之前；推荐写确切版本
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.33
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.34
 
 # Windows / 本地目录：用绝对路径（dsh 会写成 link:；不要沿用 npm 留下的 file: 写法）
 dsh plugin --profile web add C:/path/to/dsh-message-ops
@@ -280,7 +280,7 @@ dsh plugin --profile web install
 
 # 5) 已装过的包必须先 remove 再 add —— install 和重复 add 都不会把它加回 bundles
 dsh plugin --profile web remove @240xu/dsh-message-ops
-dsh plugin --profile web add @240xu/dsh-message-ops@0.80.33
+dsh plugin --profile web add @240xu/dsh-message-ops@0.80.34
 ```
 
 **第 5 步不能省。** 实测 `dsh plugin install` 之后 bundles 仍是
@@ -2360,6 +2360,22 @@ Node 22/24 上跑 20k 事件档并设 200ms 宽松上限（本地 revert 批 1.5
 | `exposeAgentTool` | `false` | 是否向模型注册 `message_ops` 工具（默认关闭） |
 | `exposeSessionDeleteTool` | `false` | 是否向模型注册 `workbench_session_delete` 工具（0.77.1 起；默认关闭） |
 | `stageCommitDelayMs` | 10000 | 待提交回撤的**自动提交**延迟（0–120000；**0 = 不自动提交**，只靠「立即提交」按钮与发消息前的 `agent/pre-step`） |
+
+## 0.80.34 变更摘要
+
+- **测试文件整洁性**：用 `scripts/lib/scan-js.mjs` 词法扫描 `test/*.js`（含 `_*.js`）并对候选人工核对后，清理 121 个文件：
+  118 个测试文件删除未使用 import（默认 `os` 110 处、`fs` 5 处、`path` 3 处；命名绑定 `flat`/`captureTimers`/
+  `mountClient`/`isDeepStrictEqual`/`planNoticeWindow`/`browserAuthPayload` 等 7 个）；删除 3 个纯死顶层声明
+  （`log-index-cache` `stripTime`、`storage-p2` `titleOfRow`、`contract-hardening` `clientFlat` 及其失效 `flat` import）。
+  保留 `error-surface` 的 `LOG_OK/LOG_CORRUPT/LOG_LIVE` 与 `session-lock-timeout` 的 `LOG_ROUTE`（初始化器 seed 写盘有副作用）。
+- **门禁扩展到 test/**：`verify-code-quality.mjs` 扫描范围加入 `test/**/*.js`，但测试只跑 `unused-import`（不延伸
+  unused-declaration/debugger/TODO//tmp/eval/console/SVG/i18n，避免 fixture 误报）；test 文件不参与跨文件使用表、无 import
+  的文件不 tokenize。当前 **376 files / 0 error / 0 warning**，约 2.5–3.1s；`code-quality-gate-32` 新增 test 目录负样本
+  （unused-import 报错、fixture 规则不延伸），复用 `iso-qg32-` 前缀。
+- 验证：全量（带 DSH_HOST/DSH_040_HOST）2110 tests / 0 fail / 0 skip（agent 无 env 运行时有 29 条件 skip，带环境 0 skip）；
+  `verify:quality` PASS；三闸、bench 14/14、宿主契约 74/74×2 + 模拟 75/75×2 + 0.4 兼容 4/4。
+- 残余：门禁 test 扫描不检查 test 内死顶层声明/其它卫生规则；gate 性能断言阈值 6s 在极端并发下可能贴近；`LOG_*` 夹具
+  保留写盘副作用；`focusComposer` 等保留项同 0.80.33。
 
 ## 0.80.33 变更摘要
 

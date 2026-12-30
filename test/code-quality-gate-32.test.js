@@ -4,7 +4,7 @@
  * 锁住门禁「能抓真问题、不误报合法写法」：
  *  - 当前仓库扫描 0 error（warning 不失败）；
  *  - 未使用 import（注释/字符串不算引用；默认/命名/别名/命名空间/模板插值/副作用 import）；
- *  - scripts/** 与 bench/** 同样做未使用 import 检查；
+ *  - scripts/**、bench/** 与 test/** 同样做未使用 import 检查（test 不套用其余规则）；
  *  - 未使用顶层 const/let/function（导出/跨文件引用/模板插值/简写等不误报）；
  *  - debugger / TODO / 硬编码 /tmp/ / eval / new Function / 裸 console.log；
  *  - 客户端 CSP 卫生（data:image/svg+xml、SVG 缺 aria-hidden）；
@@ -95,6 +95,24 @@ console.warn(x)
   assert.deepEqual(report.errors.map(v => v.file).sort(), ['bench/bench.mjs', 'scripts/tool.mjs'])
   assert.ok(report.errors.some(v => v.message.includes('path')))
   assert.ok(report.errors.some(v => v.message.includes('fs')))
+})
+
+test('未使用 import 扫描覆盖 test/**，但不把其他规则延伸到测试夹具', async () => {
+  const root = makeFixture({
+    'test/sample.test.js': `import used from 'node:path'
+import unused from 'node:os'
+// TODO: fixture marker
+debugger
+const p = '/tmp/fixture'
+eval('1')
+console.log('fixture')
+export const value = [used, p]
+`,
+  })
+  const report = await scanCodeQuality({ root })
+  assert.deepEqual(rulesOf(report), ['unused-import'])
+  assert.equal(report.errors[0].file, 'test/sample.test.js')
+  assert.match(report.errors[0].message, /\bunused\b/)
 })
 
 test('未使用顶层声明：检出确无引用的 const/let/function，不误报导出/跨文件/模板/简写', async () => {

@@ -34,9 +34,6 @@
 import test from 'node:test'
 import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 process.env.DSH_HOME = makeTempDir('dsh-msgops-derived-fuzz-')

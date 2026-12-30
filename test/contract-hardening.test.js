@@ -21,12 +21,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 
-import { flat, blockAt } from './_source.js'
+import { blockAt } from './_source.js'
 
 const readSrc = name => fs.readFileSync(new URL('../src/' + name, import.meta.url), 'utf8')
 const clientSrc = readSrc('client.js')
 const serverSrc = readSrc('index.js')
-const clientFlat = flat(clientSrc)
 
 // ═══════════════════════════════════════════════════════════════════════════
 // A · 「拿不到就跳过」型守卫必须硬失败，且可复用提取器必须真的能提取

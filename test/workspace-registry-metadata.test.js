@@ -15,7 +15,6 @@ import test from 'node:test'
 import { makeTempDir } from './_tmp.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 
 const { encodeSessionFile } = await import('../src/session-file.js')

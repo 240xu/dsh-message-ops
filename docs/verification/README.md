@@ -29,6 +29,7 @@
 
 | 日期 | 版本 | 主题 | 报告 |
 | --- | --- | --- | --- |
+| 2026-12-29 | 0.80.34 | 测试文件未使用 import/死声明清理（121 文件）、门禁 test/** unused-import 扩展（376 文件） | [2026-12-29-0.80.34-tests-clean-gate.md](2026-12-29-0.80.34-tests-clean-gate.md) |
 | 2026-12-29 | 0.80.33 | engines.node ^22.15||>=23.8（zstd 版本证据）、门禁扩 scripts/bench+unused-declaration、客户端死 helper 清理 | [2026-12-29-0.80.33-engines-deadcode-gate.md](2026-12-29-0.80.33-engines-deadcode-gate.md) |
 | 2026-12-29 | 0.80.32 | 静态代码质量门禁 verify:quality、http-body/private-dir 抽取、死代码/JSDoc/未使用 import/常量命名清理 | [2026-12-29-0.80.32-cleanliness-gate.md](2026-12-29-0.80.32-cleanliness-gate.md) |
 | 2026-12-29 | 0.80.31 | 图标/UI 不变量静态锁、chevron aria-hidden、0.80.28–30 图标/UI/回收站/代码质量收尾汇总 | [2026-12-29-0.80.31-ui-invariants-final.md](2026-12-29-0.80.31-ui-invariants-final.md) |

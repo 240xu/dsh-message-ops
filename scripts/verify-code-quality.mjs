@@ -4,8 +4,10 @@
  *
  * 扫描范围：
  *   - `src/**`（排除生成物 `src/client.js`、`src/client/86-merged-clients.js`）；
- *   - `scripts/**`、`bench/**`（`.js` / `.mjs`）。
- *   不扫 `test/**`，避免用例里的 fixture 字符串造成误报。
+ *   - `scripts/**`、`bench/**`（`.js` / `.mjs`）；
+ *   - `test/**`（`.js` / `.mjs`）**仅**做 `unused-import` 检查；用例里的 fixture
+ *     字符串/临时脚本需要其余规则豁免，不套用 debugger/任务标记/eval/console 等规则，
+ *     也不做顶层声明与语法检查（`node --test` 自己会加载并执行用例）。
  *
  * 判定规则（退出码：有 error → 1；只有 warning → 0；参数错误 → 2）：
  *   - syntax       独立模块经 `node --check` 通过。`src/client/*.js` 是拼接片段
@@ -13,11 +15,12 @@
  *                  它们由生成物 `src/client.js` 的语法检查兜底（构建漂移另有测试锁）。
  *   - unused-import `src/**` 静态 import 的本地绑定在代码/模板插值中至少被引用一次；
  *                  注释与普通字符串里的同名文字不算引用；副作用 import 不检查。
- *                  同一规则也覆盖 `scripts/**` 与 `bench/**`（不含测试夹具字符串）。
+ *                  同一规则也覆盖 `scripts/**`、`bench/**` 与 `test/**`。
  *   - unused-declaration
  *                  非导出的顶层 `const/let/function` 在整个扫描集中无任何引用
  *                  （排除声明自身；导出、跨文件引用、模板插值、对象简写都算引用）。
- *                  不扫客户端源片段（`src/client/*.js`、`src/merged/<name>/client.js`）：
+ *                  不扫客户端源片段（`src/client/*.js`、`src/merged/<name>/client.js`）
+ *                  与 `test/**`（用例夹具常含未使用声明/副作用初始化）：
  *                  片段会拼进同一作用域，且有并行改动，按单文件判定易误报。
  *   - no-debugger    禁止 `debugger` 语句。
  *   - todo-marker    注释中不得残留遗留任务标记。
@@ -111,7 +114,7 @@ function listScanFiles(root) {
       files.push({ rel, abs: full })
     }
   }
-  for (const sub of ['src', 'scripts', 'bench']) walk(path.join(root, sub))
+  for (const sub of ['src', 'scripts', 'bench', 'test']) walk(path.join(root, sub))
   files.sort((a, b) => a.rel.localeCompare(b.rel))
   return files
 }
@@ -379,7 +382,7 @@ function collectIdentifierUsage(sources) {
 function checkUnusedDeclarations(sources, errors) {
   const { fileCounts, filesByName } = collectIdentifierUsage(sources)
   for (const [rel, entry] of sources) {
-    if (isClientSource(rel)) continue
+    if (isClientSource(rel) || rel.startsWith('test/')) continue
     const depths = tokenDepths(entry.tokens)
     for (const decl of collectTopLevelDeclarations(rel, entry.tokens, depths)) {
       const ownReferences = (fileCounts.get(rel)?.get(decl.name) ?? 0) - 1
@@ -691,6 +694,11 @@ export async function scanCodeQuality(options = {}) {
   for (const file of files) {
     try {
       const text = fs.readFileSync(file.abs, 'utf8')
+      if (file.rel.startsWith('test/')) {
+        if (!/\bimport\b/.test(text)) continue
+        checkUnusedImports(file.rel, tokenize(text), errors)
+        continue
+      }
       sources.set(file.rel, { text, tokens: tokenize(text) })
     } catch (error) {
       errors.push({
@@ -703,7 +711,9 @@ export async function scanCodeQuality(options = {}) {
     }
   }
 
-  const syntaxTargets = files.filter(file => !file.rel.startsWith('src/client/'))
+  const syntaxTargets = files.filter(
+    file => !file.rel.startsWith('src/client/') && !file.rel.startsWith('test/'),
+  )
   const clientBundle = path.join(root, 'src', 'client.js')
   if (fs.existsSync(clientBundle) && fs.statSync(clientBundle).isFile()) {
     syntaxTargets.push({ rel: 'src/client.js', abs: clientBundle })
@@ -711,10 +721,7 @@ export async function scanCodeQuality(options = {}) {
   const syntaxPromise = runSyntaxChecks(root, syntaxTargets)
 
   const trashPathDefinitions = []
-  for (const file of files) {
-    const entry = sources.get(file.rel)
-    if (!entry) continue
-    const { rel } = file
+  for (const [rel, entry] of sources) {
     const { text, tokens } = entry
     checkUnusedImports(rel, tokens, errors)
     if (rel.startsWith('src/')) {
