@@ -4552,26 +4552,22 @@ export function apply(ctx, config) {
   // 这里用带注入的子作用域拿到可用的 connection，供 fence 使用；老宿主没有
   // connection.authentication 时回调不触发，admitCtx 保持 null，走原有降级路径。
   let admitCtx = null
-  if (typeof ctx.inject === 'function' && typeof ctx.get === 'function') {
-    let hasConnection = false
+  if (typeof ctx.inject === 'function') {
     try {
-      hasConnection = ctx.get('connection') != null
+      // 不要在此预先检查 `ctx.get('connection')`：插件 apply 时宿主的 connection 服务常常
+      // 还没注册（DSH 0.4.0-rc.2 实测为 undefined），预检查失败会让下面的注入永不注册。
+      // Cordis 的 `ctx.inject` 自己会等依赖就绪后再触发回调；老宿主没有
+      // connection.authentication 时回调不触发，admitCtx 保持 null，走原有降级路径。
+      ctx.inject(['connection', 'connection.authentication'], (scope) => {
+        admitCtx = scope
+        if (scope && typeof scope.effect === 'function') {
+          scope.effect(() => () => {
+            if (admitCtx === scope) admitCtx = null
+          }, 'message-ops: connection admission')
+        }
+      })
     } catch {
-      hasConnection = false
-    }
-    if (hasConnection) {
-      try {
-        ctx.inject(['connection', 'connection.authentication'], (scope) => {
-          admitCtx = scope
-          if (scope && typeof scope.effect === 'function') {
-            scope.effect(() => () => {
-              if (admitCtx === scope) admitCtx = null
-            }, 'message-ops: connection admission')
-          }
-        })
-      } catch {
-        /* 老宿主不支持该服务注入：保持原路径 */
-      }
+      /* 老宿主不支持该服务注入：保持原路径 */
     }
   }
   const captured = captureServices(ctx)

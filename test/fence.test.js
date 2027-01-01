@@ -489,3 +489,42 @@ test('DSH Desktop 0.4.0-rc.2：fence 用注入作用域的 connection.admit 接�
   assert.match(resNoCookie.body, /"error":"unauthorized"/, '拒绝来自宿主 admit，而不是 BrowserAuth 兜底')
   assert.doesNotMatch(resNoCookie.body, /browser auth cookie required/)
 })
+
+test('DSH Desktop 0.4.0-rc.2：apply 时 connection 尚未注册也要注册注入，服务就绪后照常走 admit', async () => {
+  // 真机启动顺序：message-ops 的 apply 早于宿主 connection 服务注册，此时
+  // ctx.get('connection') 为 undefined。旧补丁在 apply 里预检查 connection，导致
+  // ctx.inject 根本没注册，admitCtx 永远为 null → 桌面端持续 401。
+  const localRoutes = new Map()
+  let pendingInject = null
+  const scopedConnection = {
+    admit(request) {
+      return request.headers.cookie === 'dsh-desktop-session=desktop-secret'
+        ? { peer: { id: 'desktop-peer' } }
+        : { rejection: 401 }
+    },
+  }
+  const ctx = {
+    get(k) {
+      if (k === 'webServer') return { register: r => localRoutes.set(r.path, r.handler) }
+      return undefined // connection / connection.authentication 都还没注册
+    },
+    inject(deps, callback) {
+      if (Array.isArray(deps) && deps.includes('connection.authentication')) pendingInject = callback
+    },
+    effect(fn) { return fn() },
+  }
+  apply(ctx)
+  assert.equal(typeof pendingInject, 'function', '即使 connection 未就绪也必须注册注入')
+  // 服务随后就绪，Cordis 触发注入回调
+  pendingInject({
+    get(k) { return k === 'connection' ? scopedConnection : undefined },
+    effect(fn) { return fn() },
+  })
+  const handler = localRoutes.get('/api/message-ops/messages')
+  const res = mockRes()
+  await handler(mockReq({
+    url: '/api/message-ops/messages?sessionId=x',
+    headers: { host: '127.0.0.1:3080', cookie: 'dsh-desktop-session=desktop-secret' },
+  }), res)
+  assert.equal(res.status, 400, '桌面 cookie 经宿主 admit 放行到业务层（实际: ' + res.status + ' ' + res.body + '）')
+})
