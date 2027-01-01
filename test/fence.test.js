@@ -432,3 +432,60 @@ test('validateConfig：形状非法 fail loud，合法配置规范化（含端�
   assert.throws(() => validateConfig({ trustedHosts: ['ops.example.com:443'] }), /bare host/)
   assert.throws(() => validateConfig({ trustHost: ['x'] }), /unknown config key/)
 })
+
+
+test('DSH Desktop 0.4.0-rc.2：fence 用注入作用域的 connection.admit 接受 dsh-desktop-session cookie', async () => {
+  // DSH Desktop 0.4.0-rc.2 起，桌面 request 携带每进程私有的 dsh-desktop-session
+  // cookie（不再有 dsh-auth-* BrowserAuth cookie）；宿主 connection.admit 认得它，
+  // 但本插件 inject=[] 直接调用 admit 会触发 Cordis 4 服务隔离报错并降级到
+  // webAuthGate → 桌面端全站 401。修复：apply 用带 connection + connection.authentication
+  // 注入的子作用域取 connection，fence 交给宿主统一 admit 判定。
+  const localRoutes = new Map()
+  const observed = []
+  let injectedDeps = null
+  const scopedConnection = {
+    admit(request) {
+      observed.push(request.headers.cookie)
+      return request.headers.cookie === 'dsh-desktop-session=desktop-secret'
+        ? { peer: { id: 'desktop-peer' } }
+        : { rejection: 401 }
+    },
+  }
+  const ctx = {
+    get(k) {
+      if (k === 'webServer') return { register: r => localRoutes.set(r.path, r.handler) }
+      if (k === 'connection') {
+        return {
+          admit() { throw new Error('cannot get property "connection.authentication" without inject') },
+        }
+      }
+      return undefined
+    },
+    inject(deps, callback) {
+      if (!Array.isArray(deps) || !deps.includes('connection.authentication')) return
+      injectedDeps = deps
+      callback({
+        get(k) { return k === 'connection' ? scopedConnection : undefined },
+        effect(fn) { return fn() },
+      })
+    },
+    effect(fn) { return fn() },
+  }
+  apply(ctx)
+  assert.deepEqual(injectedDeps, ['connection', 'connection.authentication'])
+  const handler = localRoutes.get('/api/message-ops/messages')
+
+  const res = mockRes()
+  await handler(mockReq({
+    url: '/api/message-ops/messages?sessionId=x',
+    headers: { host: '127.0.0.1:3080', cookie: 'dsh-desktop-session=desktop-secret' },
+  }), res)
+  assert.equal(res.status, 400, '桌面 cookie 经宿主 admit 放行到业务层（实际: ' + res.status + ' ' + res.body + '）')
+  assert.deepEqual(observed, ['dsh-desktop-session=desktop-secret'])
+
+  const resNoCookie = mockRes()
+  await handler(mockReq({ url: '/api/message-ops/messages?sessionId=x', headers: { host: '127.0.0.1:3080' } }), resNoCookie)
+  assert.equal(resNoCookie.status, 401)
+  assert.match(resNoCookie.body, /"error":"unauthorized"/, '拒绝来自宿主 admit，而不是 BrowserAuth 兜底')
+  assert.doesNotMatch(resNoCookie.body, /browser auth cookie required/)
+})
