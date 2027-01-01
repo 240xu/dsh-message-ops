@@ -11,7 +11,7 @@ import { zstdCompressSync } from 'node:zlib'
 
 process.env.DSH_HOME = makeTempDir('dsh-msgops-')
 
-const { scanZstdFrames, readSessionFile, readSessionHeader, encodeSessionFile, findSessionDirs, listMessages, computeShadowed } =
+const { scanZstdFrames, readSessionFile, readSessionFileAsync, readSessionHeader, encodeSessionFile, findSessionDirs, listMessages, computeShadowed } =
   await import('../src/session-file.js')
 
 const MAGIC = 0xfd2fb528
@@ -122,4 +122,33 @@ test('findSessionDirs 两种 id 拼写均可定位', () => {
   assert.equal(byFull.length, 1)
   assert.equal(byBare.length, 1)
   assert.equal(byFull[0].dir, byBare[0].dir)
+})
+
+test('readSessionFileAsync closes FileHandle on the success path (issue #14)', async () => {
+  const id = 'session-00000000-0000-0000-0000-000000000014'
+  const p = writeLog(
+    path.join(process.env.DSH_HOME, 'sessions', 'proj-fh-close', id),
+    header(id),
+    [msg('user/message', 0, 'hello')],
+  )
+  const opened = []
+  const origOpen = fs.promises.open
+  fs.promises.open = async (...args) => {
+    const fh = await origOpen(...args)
+    opened.push(fh)
+    return fh
+  }
+  try {
+    const { header: h, events } = await readSessionFileAsync(p)
+    assert.equal(h.id, id)
+    assert.equal(events.length, 1)
+  } finally {
+    fs.promises.open = origOpen
+  }
+  assert.equal(opened.length, 1)
+  try {
+    assert.equal(opened[0].fd, -1, 'FileHandle must be closed after readSessionFileAsync resolves')
+  } finally {
+    if (opened[0].fd !== -1) await opened[0].close()
+  }
 })

@@ -143,8 +143,8 @@ function readRegularLogSync(file, options = {}) {
 /**
  * 安全异步读取整份会话日志：单次 open（O_NOFOLLOW|O_NONBLOCK）+ fstat 校验 +
  * 从同一个 FileHandle 读取，校验与读取之间不按路径重开，消除检查后替换窗口。
- * 读取沿用 `fs.promises.readFile`（FileHandle 形态，完成后自动关闭句柄），
- * 保持既有读盘计数/慢读测试钩子生效。
+ * 读取沿用 `fs.promises.readFile`（FileHandle 形态，不会自动关闭句柄，需在
+ * finally 中显式 close），保持既有读盘计数/慢读测试钩子生效。
  * @param {string} file 日志路径
  * @returns {Promise<Buffer>} 日志字节
  */
@@ -161,15 +161,9 @@ async function readRegularLogAsync(file) {
   try {
     const st = await fh.stat()
     if (!st.isFile()) throw notRegularSessionLog()
-  } catch (err) {
-    try { await fh.close() } catch { /* best effort */ }
-    throw err
-  }
-  try {
     return await fs.promises.readFile(fh)
-  } catch (err) {
-    try { await fh.close() } catch { /* best effort（readFile 可能已关闭） */ }
-    throw err
+  } finally {
+    try { await fh.close() } catch { /* best effort */ }
   }
 }
 
