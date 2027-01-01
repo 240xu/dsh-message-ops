@@ -450,10 +450,16 @@ async function readJsonBody(req, options = {}) {
  * 经 `--trusted-host` 暴露的站点（如 dsh.sepic.space）会整站 403，与 README 的承诺
  * 不符。老宿主没有该服务时退回原有三层信任 + webAuthGate。
  */
-async function fence(targetCtx, req, res) {
+async function fence(targetCtx, req, res, admitCtx) {
   let connection = null
   try {
-    connection = targetCtx && typeof targetCtx.get === 'function' ? targetCtx.get('connection') : null
+    // 桌面端 0.4.0-rc.2：优先从带 `connection` + `connection.authentication` 注入的子作用域取
+    // connection（见 apply 里的 admitCtx）。本插件 inject=[]，直接拿原 ctx 的
+    // connection 调 admit 时，Cordis 4 服务隔离会在 admit 内部读 authentication
+    // 抛错并降级到 BrowserAuth cookie；DSH 0.4.0-rc.2 桌面端改用私有的
+    // dsh-desktop-session cookie，只有宿主 connection.admit 认得它。
+    const connCtx = admitCtx || targetCtx
+    connection = connCtx && typeof connCtx.get === 'function' ? connCtx.get('connection') : null
   } catch {
     connection = null
   }
@@ -539,8 +545,8 @@ function noteAdmitFallback(err) {
 }
 
 /** 写操作围栏：入口信任 + Content-Type 必须 application/json（CSRF 纵深）。 */
-async function writeFence(targetCtx, req, res) {
-  if (!(await fence(targetCtx, req, res))) return false
+async function writeFence(targetCtx, req, res, admitCtx) {
+  if (!(await fence(targetCtx, req, res, admitCtx))) return false
   if (!isJsonContentType(req)) {
     sendJson(res, 415, { ok: false, error: 'content-type must be application/json' }, earlyRejectHeaders(req))
     return false
@@ -4538,6 +4544,32 @@ export function apply(ctx, config) {
   } catch (e) {
     console.log('[message-ops] probe failed: ' + e)
   }
+  // DSH Desktop 0.4.0-rc.2 起改用私有的 dsh-desktop-session cookie（只由宿主
+  // connection admission 认得），BrowserAuth cookie 校验在桌面端必然 401。
+  // connection.admit 是宿主统一鉴权入口，但本插件 inject=[]（tools 是可选增强，
+  // 不能声明硬依赖），Cordis 4 的服务隔离会在 admit 内部读
+  // connection.authentication 时抛 `cannot get property ... without inject`。
+  // 这里用带注入的子作用域拿到可用的 connection，供 fence 使用；老宿主没有
+  // connection.authentication 时回调不触发，admitCtx 保持 null，走原有降级路径。
+  let admitCtx = null
+  if (typeof ctx.inject === 'function') {
+    try {
+      // 不要在此预先检查 `ctx.get('connection')`：插件 apply 时宿主的 connection 服务常常
+      // 还没注册（DSH 0.4.0-rc.2 实测为 undefined），预检查失败会让下面的注入永不注册。
+      // Cordis 的 `ctx.inject` 自己会等依赖就绪后再触发回调；老宿主没有
+      // connection.authentication 时回调不触发，admitCtx 保持 null，走原有降级路径。
+      ctx.inject(['connection', 'connection.authentication'], (scope) => {
+        admitCtx = scope
+        if (scope && typeof scope.effect === 'function') {
+          scope.effect(() => () => {
+            if (admitCtx === scope) admitCtx = null
+          }, 'message-ops: connection admission')
+        }
+      })
+    } catch {
+      /* 老宿主不支持该服务注入：保持原路径 */
+    }
+  }
   const captured = captureServices(ctx)
   if (debugEnabled()) {
     console.log('[message-ops] captured services: sessions=' + !!captured.sessions + ' agents=' + !!captured.agents)
@@ -4565,7 +4597,7 @@ export function apply(ctx, config) {
           path: '/api/message-ops/messages',
           handler: async (req, res) => {
             if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
-            if (!(await fence(targetCtx, req, res))) return
+            if (!(await fence(targetCtx, req, res, admitCtx))) return
             try {
               const url = new URL(req.url, 'http://localhost')
               // 0.58.0（since 增量）：`since` 是客户端上次看到的**日志 seq 水位**。
@@ -4621,7 +4653,7 @@ export function apply(ctx, config) {
           path: '/api/message-ops/search',
           handler: async (req, res) => {
             if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
-            if (!(await fence(targetCtx, req, res))) return
+            if (!(await fence(targetCtx, req, res, admitCtx))) return
             try {
               const url = new URL(req.url, 'http://localhost')
               const limitRaw = url.searchParams.get('limit')
@@ -4658,7 +4690,7 @@ export function apply(ctx, config) {
           path: '/api/message-ops/text',
           handler: async (req, res) => {
             if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
-            if (!(await fence(targetCtx, req, res))) return
+            if (!(await fence(targetCtx, req, res, admitCtx))) return
             try {
               const url = new URL(req.url, 'http://localhost')
               const sessionId = url.searchParams.get('sessionId') || ''
@@ -4689,7 +4721,7 @@ export function apply(ctx, config) {
     // --- POST revert / delete：live-session surface replace ------------------
     const commitHandler = mode => async (req, res) => {
       if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
-      if (!(await writeFence(targetCtx, req, res))) return
+      if (!(await writeFence(targetCtx, req, res, admitCtx))) return
       const body = await readFencedBody(req, res)
       if (body === undefined) return
       if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(res, 400, { ok: false, error: INVALID_BODY_COPY })
@@ -4747,7 +4779,7 @@ export function apply(ctx, config) {
           path: '/api/message-ops/restore',
           handler: async (req, res) => {
             if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
-            if (!(await writeFence(targetCtx, req, res))) return
+            if (!(await writeFence(targetCtx, req, res, admitCtx))) return
             const body = await readFencedBody(req, res)
             if (body === undefined) return
             if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(res, 400, { ok: false, error: INVALID_BODY_COPY })
@@ -4803,7 +4835,7 @@ export function apply(ctx, config) {
     // 交互路径只写一个 JSON 元数据文件（实测 p95 < 0.05ms），日志写留到提交时；
     // 提交由三个时机驱动：显式提交、`agent/pre-step`、stageCommitDelayMs 定时。
     const stageBody = async (req, res) => {
-      if (!(await writeFence(targetCtx, req, res))) return undefined
+      if (!(await writeFence(targetCtx, req, res, admitCtx))) return undefined
       const body = await readFencedBody(req, res)
       if (body === undefined) return undefined
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -4864,7 +4896,7 @@ export function apply(ctx, config) {
           path: '/api/message-ops/stage/state',
           handler: async (req, res) => {
             if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
-            if (!(await fence(targetCtx, req, res))) return
+            if (!(await fence(targetCtx, req, res, admitCtx))) return
             try {
               const url = new URL(req.url, 'http://localhost')
               const sid = url.searchParams.get('sessionId') || ''
@@ -4958,7 +4990,7 @@ export function apply(ctx, config) {
           path: '/api/message-ops/session/trash',
           handler: async (req, res) => {
             if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
-            if (!(await fence(targetCtx, req, res))) return
+            if (!(await fence(targetCtx, req, res, admitCtx))) return
             try {
               // 0.33.7（sec L2）：GET 不得有删除副作用。过期条目的清理改在
               // 会话删除/回收站动作（POST）里做。
@@ -5007,7 +5039,7 @@ export function apply(ctx, config) {
             path,
             handler: async (req, res) => {
               if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
-              if (!(await writeFence(targetCtx, req, res))) return
+              if (!(await writeFence(targetCtx, req, res, admitCtx))) return
               const body = await readFencedBody(req, res)
               if (body === undefined) return
               if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(res, 400, { ok: false, error: INVALID_BODY_COPY })
@@ -5093,10 +5125,10 @@ export function apply(ctx, config) {
                 return sendJson(res, 405, { ok: false, error: 'method not allowed' }, earlyRejectHeaders(req))
               }
               if (req.method === 'GET') {
-                if (!(await fence(targetCtx, req, res))) return
+                if (!(await fence(targetCtx, req, res, admitCtx))) return
                 return sendJson(res, 200, { ok: true, prefs: readPrefs() })
               }
-              if (!(await writeFence(targetCtx, req, res))) return
+              if (!(await writeFence(targetCtx, req, res, admitCtx))) return
               const body = await readFencedBody(req, res)
               if (body === undefined) return
               if (!body || typeof body !== 'object' || Array.isArray(body)) {
